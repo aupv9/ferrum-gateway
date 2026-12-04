@@ -1,0 +1,74 @@
+# Ferrum Gateway — Engineering Roadmap
+
+Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks contingency. Estimates are not delivery commitments. AI assistance may reduce boilerplate, not validation and production risk.
+
+## Milestones
+| Weeks | Release | Deliverable | Exit gate |
+|---|---|---|---|
+| 1–2 | M0 | Feasibility and baseline | H1/H2/TLS prototype, patched dependency, NGINX baseline |
+| 3–6 | v0.1-alpha | Standalone routing proxy | Config, routing, TLS, streaming, weighted LB tests |
+| 7–10 | v0.1-beta | Reliable standalone | Health checks, retries, reload, drain, telemetry, failure tests |
+| 11–14 | v0.1 | Stable candidate | 72h soak, security review, benchmark report, docs, pilot |
+| 15–20 | v0.2 | API gateway | JWT, quota, admin, circuit breaker, OTel, protocol qualification |
+| 21–28 | v0.3 | Kubernetes | Controller, permissions, status, ACK/NACK, conformance |
+| 29–32 | v0.4-alpha | Tenant foundations | Scoped config, quotas, isolation tests |
+| 33–36 | Buffer | Remediation | Resolve security, performance and conformance gaps |
+
+## Backlog and dependencies
+| Epic / issue | Estimate (engineer days) | Depends on | Done when |
+|---|---:|---|---|
+| F-001 workspace, CI, lint, ADRs | 2 | none | clean build and CI |
+| F-002 Pingora TLS/H1/H2 spike | 5 | F-001 | protocol matrix and advisory review |
+| F-003 baseline load harness | 3 | F-001 | repeatable Linux results |
+| F-004 schema and CLI validation | 4 | F-001 | FR-01 tests |
+| F-005 router compiler | 4 | F-004 | FR-03 tests and property cases |
+| F-006 proxy adapter/streaming | 5 | F-002,F-005 | FR-02,FR-04 |
+| F-007 weighted LB | 3 | F-006 | FR-05 |
+| F-008 initial examples and smoke tests | 4 | F-006 | Docker smoke works |
+| F-009 health and pool lifecycle | 4 | F-007 | FR-06 |
+| F-010 timeouts, caps, safe retries | 5 | F-006,F-009 | FR-07,FR-08 |
+| F-011 atomic config and rollback | 4 | F-004,F-005 | FR-09 |
+| F-012 graceful drain | 2 | F-006 | FR-10 |
+| F-013 metrics and logs | 3 | F-006 | FR-11 |
+| F-014 chaos, soak and regression | 6 | F-009–013 | published failure matrix |
+| F-015 security review and fuzz | 5 | F-006,F-010 | no critical findings |
+| F-016 performance tuning | 5 | F-003,F-013 | target comparison documented |
+| F-017 release docs and pilot | 6 | F-014–016 | v0.1 gate |
+| F-018 JWT/JWKS | 5 | F-017 | FR-12 |
+| F-019 local quota | 4 | F-017 | FR-13 |
+| F-020 admin API and audit | 6 | F-011,F-017 | FR-14 |
+| F-021 circuit breaker and LB options | 4 | F-009 | failure recovery tests |
+| F-022 OTel and gRPC/WebSocket | 6 | F-013,F-017 | FR-15 and bounded exporters |
+| F-023 v0.2 qualification | 5 | F-018–022 | release gates |
+| F-024 kube controller and watch | 8 | F-017 | idempotent reconcile |
+| F-025 Gateway API mapping | 8 | F-024 | route semantics tests |
+| F-026 references, Secret and EndpointSlice | 7 | F-024,F-025 | auth and rotation tests |
+| F-027 revision distribution and status | 7 | F-024,F-011 | ACK/NACK convergence |
+| F-028 Helm and conformance | 10 | F-025–027 | FR-16 |
+| F-029 tenant ownership and budgets | 10 | F-020,F-028 | FR-17 |
+| F-030 tenant regression/pilot | 10 | F-029 | no cross-tenant leakage |
+
+Backlog totals approximately 160 engineer days; work can be reprioritized, estimates exclude contingency. Weekly sprint review; no later feature begins if earlier security gate fails.
+
+## First sprint: implementation order
+Day 1: workspace, dependency policy, ADRs, CI. Day 2–3: minimal Pingora proxy with local echo server; H1/TLS. Day 4–5: H2 compatibility and security patch verification. Day 6–7: streaming, failure behavior and graceful lifecycle spike. Day 8–9: baseline NGINX/Pingora benchmark harness. Day 10: publish ADR results, decide TLS backend and pin dependencies, go/no-go.
+
+## Definition of done
+Reviewed implementation, tests linked to requirement IDs, no new critical vulnerabilities, docs/examples updated, telemetry and failure behavior documented, no uncontrolled memory growth, reproducible CI, acceptance gate evidence attached to release. Benchmark targets are hypotheses until measured.
+
+## Post-MVP options (not committed)
+HTTP cache 4–8 weeks; distributed quota 3–5 weeks; WASM 6–10 weeks; L4 TCP/UDP 4–8 weeks; HTTP/3 6–12+ weeks depending on feasibility. Do not attempt simultaneously as solo engineer. Prioritize based on pilot demand. HTTP/3 and TLS dynamic reload must pass protocol feasibility before commitments.
+
+## Risk register
+| Risk | Impact | Mitigation / trigger |
+|---|---|---|
+| Pingora vulnerability | Critical | patch gate and advisory monitoring |
+| HTTP interoperability | High | protocol matrix before advertising |
+| Hot reload inconsistency | High | atomic per-process snapshots, ACK and rollback |
+| Poor performance | High | early baseline, profiling, no unverified claims |
+| K8s conformance delay | High | separate release gate and buffer |
+| Feature creep | High | freeze P0 until stable candidate |
+| Solo-maintainer burnout | High | limit simultaneous epics; defer optional capabilities |
+
+## Go/no-go criteria
+M0: no blocker in core library, build and protocol path. v0.1: reliable standalone under measurable load, security and stability gates. v0.2: demonstrably safe auth/quota behavior. v0.3: official conformance evidence for advertised profile. If gates fail, delay milestone rather than relax requirements silently.

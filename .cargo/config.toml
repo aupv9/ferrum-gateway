@@ -1,0 +1,3 @@
+[env]
+# Pingora's bundled OpenSSL source is behind upstream security releases.
+OPENSSL_NO_VENDOR = "1"

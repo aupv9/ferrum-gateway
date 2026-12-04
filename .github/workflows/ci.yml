@@ -1,0 +1,39 @@
+name: CI
+
+'on':
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Rust (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Pingora build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y cmake libssl-dev pkg-config
+
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --workspace --all-features --locked
+      - run: ./target/debug/ferrum --version
+      - run: python3 -B tests/integration/standalone_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/health_smoke.py target/debug/ferrum
+      - name: Test Pingora HTTP and TLS
+        run: |
+          cargo build --locked -p ferrum-proxy --example pingora_spike
+          python3 tests/integration/pingora_smoke.py target/debug/examples/pingora_spike

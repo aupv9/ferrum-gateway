@@ -1,0 +1,28 @@
+[workspace]
+members = [
+    "crates/ferrum-admin",
+    "crates/ferrum-bin",
+    "crates/ferrum-config",
+    "crates/ferrum-controller",
+    "crates/ferrum-model",
+    "crates/ferrum-policy",
+    "crates/ferrum-proxy",
+    "crates/ferrum-router",
+    "crates/ferrum-telemetry",
+    "crates/ferrum-upstream",
+]
+default-members = ["crates/ferrum-bin"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+
+[workspace.dependencies]
+async-trait = "0.1"
+pingora = { version = "=0.9.1", default-features = false, features = ["openssl", "proxy"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

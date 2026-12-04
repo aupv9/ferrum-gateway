@@ -1,0 +1,21 @@
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public-https
+    bind: '0.0.0.0:8443'
+    protocol: https
+    tls:
+      # Supply a PEM chain and its private key alongside this configuration.
+      certFile: server-chain.pem
+      keyFile: server-key.pem
+routes:
+  - id: orders
+    listener: public-https
+    host: api.example.com
+    pathPrefix: /orders
+    upstream: order-service
+    timeoutMs: 30000
+upstreams:
+  - id: order-service
+    endpoints:
+      - address: '127.0.0.1:9001'
+        weight: 1

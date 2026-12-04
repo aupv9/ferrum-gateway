@@ -1,0 +1,475 @@
+//! Read and validate a standalone Ferrum configuration without binding sockets.
+
+mod revision;
+
+pub use revision::{Revision, RevisionError, RevisionManager};
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use ferrum_model::{
+    API_VERSION, Config, Listener, ListenerProtocol, ListenerTls, Upstream, dns_name,
+    validate_route_path,
+};
+use ferrum_router::RouteIndex;
+use openssl::{
+    asn1::Asn1Time,
+    pkey::{PKey, Private},
+    x509::X509,
+};
+use serde_saphyr::{Error as YamlError, MergeKeyPolicy};
+
+pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+pub const MAX_ROUTES: usize = 10_000;
+const MAX_PEM_BYTES: usize = 1024 * 1024;
+const MAX_IN_FLIGHT: usize = usize::MAX >> 3;
+
+#[derive(Debug)]
+pub struct ConfigError {
+    field: String,
+    message: String,
+}
+
+impl ConfigError {
+    fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn field(&self) -> &str {
+        &self.field
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Load one UTF-8 YAML document; relative TLS paths are relative to the config file.
+pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
+    let path = path.as_ref();
+    let bytes = read_limited(path, MAX_CONFIG_BYTES, "$")?;
+    let mut config = decode(&bytes)?;
+    if let Some(base) = path.parent() {
+        for listener in &mut config.listeners {
+            if let Some(tls) = &mut listener.tls {
+                resolve_path(base, &mut tls.cert_file);
+                resolve_path(base, &mut tls.key_file);
+            }
+        }
+        for upstream in &mut config.upstreams {
+            if let Some(ca_file) = &mut upstream.ca_file {
+                resolve_path(base, ca_file);
+            }
+        }
+    }
+    validate(&config)?;
+    Ok(config)
+}
+
+/// Parse and validate an in-memory configuration. Relative file references use the working directory.
+pub fn parse(bytes: &[u8]) -> Result<Config, ConfigError> {
+    let config = decode(bytes)?;
+    validate(&config)?;
+    Ok(config)
+}
+
+fn resolve_path(base: &Path, path: &mut PathBuf) {
+    if path.is_relative() && !path.as_os_str().is_empty() {
+        *path = base.join(&*path);
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<Config, ConfigError> {
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(ConfigError::new(
+            "$",
+            format!("config exceeds {MAX_CONFIG_BYTES} bytes"),
+        ));
+    }
+    let input = std::str::from_utf8(bytes)
+        .map_err(|_| ConfigError::new("$", "expected a UTF-8 YAML document"))?;
+    let options = serde_saphyr::options! {
+        merge_keys: MergeKeyPolicy::Error,
+        reject_unsupported_tags: true,
+        strict_booleans: true,
+        with_snippet: false,
+    };
+    let mut field = String::new();
+    serde_saphyr::with_deserializer_from_str_with_options(input, options, |deserializer| {
+        serde_path_to_error::deserialize(deserializer).map_err(|error| {
+            field = error.path().to_string();
+            error.into_inner()
+        })
+    })
+    .map_err(|error| schema_error(&field, error))
+}
+
+fn schema_error(path: &str, error: YamlError) -> ConfigError {
+    let path = path.strip_suffix(".?").unwrap_or(path);
+    let path = if matches!(path, "" | "." | "?") {
+        "$"
+    } else {
+        path
+    };
+    let (key, summary) = match &error {
+        YamlError::SerdeUnknownField { field, .. } => (Some(field.as_str()), "unknown field"),
+        YamlError::SerdeMissingField { field, .. } => (Some(*field), "required field missing"),
+        YamlError::DuplicateMappingKey { key, .. } => (key.as_deref(), "duplicate field"),
+        YamlError::MultipleDocuments { .. } => (None, "expected exactly one YAML document"),
+        YamlError::MergeKeyNotAllowed { .. } => (None, "YAML merge keys are unsupported"),
+        _ => (None, "invalid YAML or value for this field"),
+    };
+    let field = match key {
+        // Report an unknown field without printing arbitrary text or secret material.
+        Some(key) if is_field_name(key) && path == "$" => key.to_owned(),
+        Some(key) if is_field_name(key) && path.rsplit('.').next() != Some(key) => {
+            format!("{path}.{key}")
+        }
+        _ => path.to_owned(),
+    };
+    let message = match error.location() {
+        Some(location) => format!(
+            "{summary} at line {}, column {}",
+            location.line(),
+            location.column()
+        ),
+        None => summary.to_owned(),
+    };
+    ConfigError::new(field, message)
+}
+
+fn is_field_name(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 80
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Validate references, route precedence, and TLS assets without starting the proxy.
+pub fn validate(config: &Config) -> Result<(), ConfigError> {
+    if config.api_version != API_VERSION {
+        return Err(ConfigError::new(
+            "apiVersion",
+            format!("expected {API_VERSION}"),
+        ));
+    }
+    if config.routes.len() > MAX_ROUTES {
+        return Err(ConfigError::new(
+            "routes",
+            format!("expected at most {MAX_ROUTES} routes"),
+        ));
+    }
+    validate_limits(config)?;
+    let listeners = validate_listeners(&config.listeners)?;
+    let upstreams = validate_upstreams(&config.upstreams)?;
+    let mut route_ids = HashSet::new();
+    for (index, route) in config.routes.iter().enumerate() {
+        let base = format!("routes[{index}]");
+        unique_id(&mut route_ids, &route.id, format!("{base}.id"))?;
+        if !listeners.contains(route.listener.as_str()) {
+            return Err(ConfigError::new(
+                format!("{base}.listener"),
+                "listener does not exist",
+            ));
+        }
+        if !upstreams.contains(route.upstream.as_str()) {
+            return Err(ConfigError::new(
+                format!("{base}.upstream"),
+                "upstream does not exist",
+            ));
+        }
+        if route.timeout_ms == Some(0) {
+            return Err(ConfigError::new(
+                format!("{base}.timeoutMs"),
+                "expected a positive timeout",
+            ));
+        }
+    }
+    RouteIndex::compile(&config.routes).map_err(|error| {
+        ConfigError::new(
+            format!("routes[{}].{}", error.route_index, error.field),
+            error.message,
+        )
+    })?;
+    Ok(())
+}
+
+fn validate_limits(config: &Config) -> Result<(), ConfigError> {
+    for (field, bytes) in [
+        ("limits.maxHeaderBytes", config.limits.max_header_bytes),
+        ("limits.maxBodyBytes", config.limits.max_body_bytes),
+    ] {
+        if bytes == 0 {
+            return Err(ConfigError::new(field, "expected a positive byte limit"));
+        }
+    }
+    for (field, limit) in [
+        ("limits.maxInFlight", config.limits.max_in_flight),
+        ("limits.maxConnections", config.limits.max_connections),
+    ] {
+        if !(1..=MAX_IN_FLIGHT).contains(&limit) {
+            return Err(ConfigError::new(
+                field,
+                format!("expected between 1 and {MAX_IN_FLIGHT}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_listeners(listeners: &[Listener]) -> Result<HashSet<&str>, ConfigError> {
+    if listeners.is_empty() {
+        return Err(ConfigError::new(
+            "listeners",
+            "expected at least one listener",
+        ));
+    }
+    let mut names = HashSet::new();
+    let mut addresses = HashSet::new();
+    let mut bindings = HashMap::new();
+    for (index, listener) in listeners.iter().enumerate() {
+        let base = format!("listeners[{index}]");
+        unique_id(&mut names, &listener.name, format!("{base}.name"))?;
+        let bind = listener.bind;
+        if bind.port() == 0 {
+            return Err(ConfigError::new(
+                format!("{base}.bind"),
+                "expected a nonzero port",
+            ));
+        }
+        let wildcard = bind.ip().is_unspecified();
+        let group = (bind.is_ipv6(), bind.port());
+        let overlaps = bindings
+            .insert(group, wildcard)
+            .is_some_and(|prior| prior || wildcard);
+        if overlaps || !addresses.insert(bind) {
+            return Err(ConfigError::new(
+                format!("{base}.bind"),
+                "listener binding conflicts",
+            ));
+        }
+        match (&listener.protocol, &listener.tls) {
+            (ListenerProtocol::Http, None) => {}
+            (ListenerProtocol::Https, Some(tls)) => {
+                read_listener_credentials(tls, &format!("{base}.tls"))?;
+            }
+            (ListenerProtocol::Http, Some(_)) => {
+                return Err(ConfigError::new(
+                    format!("{base}.tls"),
+                    "TLS requires HTTPS",
+                ));
+            }
+            (ListenerProtocol::Https, None) => {
+                return Err(ConfigError::new(
+                    format!("{base}.tls"),
+                    "HTTPS requires certFile and keyFile",
+                ));
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn validate_upstreams(upstreams: &[Upstream]) -> Result<HashSet<&str>, ConfigError> {
+    let mut ids = HashSet::new();
+    for (index, upstream) in upstreams.iter().enumerate() {
+        let base = format!("upstreams[{index}]");
+        unique_id(&mut ids, &upstream.id, format!("{base}.id"))?;
+        if upstream.endpoints.is_empty() {
+            return Err(ConfigError::new(
+                format!("{base}.endpoints"),
+                "expected at least one endpoint",
+            ));
+        }
+        let mut addresses = HashSet::new();
+        for (endpoint_index, endpoint) in upstream.endpoints.iter().enumerate() {
+            let endpoint_base = format!("{base}.endpoints[{endpoint_index}]");
+            if endpoint.address.port() == 0 || endpoint.address.ip().is_unspecified() {
+                return Err(ConfigError::new(
+                    format!("{endpoint_base}.address"),
+                    "expected a destination IP address and nonzero port",
+                ));
+            }
+            if !addresses.insert(endpoint.address) {
+                return Err(ConfigError::new(
+                    format!("{endpoint_base}.address"),
+                    "duplicate endpoint address",
+                ));
+            }
+            if endpoint.weight == 0 {
+                return Err(ConfigError::new(
+                    format!("{endpoint_base}.weight"),
+                    "expected a positive weight",
+                ));
+            }
+        }
+        validate_upstream_tls(upstream, &base)?;
+        if let Some(health) = &upstream.health_check {
+            let base = format!("{base}.healthCheck");
+            validate_route_path(&health.path)
+                .map_err(|error| ConfigError::new(format!("{base}.path"), error))?;
+            for (field, value) in [
+                ("intervalMs", health.interval_ms),
+                ("timeoutMs", health.timeout_ms),
+                ("unhealthyThreshold", u64::from(health.unhealthy_threshold)),
+                ("healthyThreshold", u64::from(health.healthy_threshold)),
+            ] {
+                if value == 0 {
+                    return Err(ConfigError::new(
+                        format!("{base}.{field}"),
+                        "expected a positive value",
+                    ));
+                }
+            }
+            if health.timeout_ms > health.interval_ms {
+                return Err(ConfigError::new(
+                    format!("{base}.timeoutMs"),
+                    "health check timeout exceeds interval",
+                ));
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn unique_id<'a>(
+    values: &mut HashSet<&'a str>,
+    value: &'a str,
+    field: String,
+) -> Result<(), ConfigError> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|char| char.is_whitespace() || char.is_control())
+    {
+        return Err(ConfigError::new(
+            field,
+            "expected an identifier without whitespace",
+        ));
+    }
+    if !values.insert(value) {
+        return Err(ConfigError::new(field, "duplicate identifier"));
+    }
+    Ok(())
+}
+
+fn validate_upstream_tls(upstream: &Upstream, base: &str) -> Result<(), ConfigError> {
+    if upstream.tls {
+        if upstream.tls_name.as_deref().and_then(dns_name).is_none() {
+            return Err(ConfigError::new(
+                format!("{base}.tlsName"),
+                "upstream TLS requires a valid verification hostname",
+            ));
+        }
+        if let Some(ca_file) = &upstream.ca_file {
+            read_certificates(ca_file, &format!("{base}.caFile"))?;
+        }
+    } else if upstream.tls_name.is_some() {
+        return Err(ConfigError::new(
+            format!("{base}.tlsName"),
+            "tlsName requires upstream TLS",
+        ));
+    } else if upstream.ca_file.is_some() {
+        return Err(ConfigError::new(
+            format!("{base}.caFile"),
+            "caFile requires upstream TLS",
+        ));
+    }
+    Ok(())
+}
+
+/// Read a size-bounded PEM chain and its matching, unencrypted private key.
+pub fn read_listener_credentials(
+    tls: &ListenerTls,
+    base: &str,
+) -> Result<(Vec<X509>, PKey<Private>), ConfigError> {
+    let cert_field = format!("{base}.certFile");
+    let certificates = read_certificates(&tls.cert_file, &cert_field)?;
+    let leaf = &certificates[0];
+    let now = Asn1Time::days_from_now(0)
+        .map_err(|_| ConfigError::new(&cert_field, "could not read current certificate time"))?;
+    let is_valid = leaf
+        .not_before()
+        .compare(&now)
+        .is_ok_and(|order| !order.is_gt())
+        && leaf
+            .not_after()
+            .compare(&now)
+            .is_ok_and(|order| order.is_gt());
+    if !is_valid {
+        return Err(ConfigError::new(
+            &cert_field,
+            "certificate is outside its validity period",
+        ));
+    }
+    let public_key = leaf
+        .public_key()
+        .map_err(|_| ConfigError::new(&cert_field, "certificate has no usable public key"))?;
+    let key_field = format!("{base}.keyFile");
+    let key_bytes = read_limited(&tls.key_file, MAX_PEM_BYTES, &key_field)?;
+    let private_key = PKey::private_key_from_pem_callback(&key_bytes, |_| Ok(0))
+        .map_err(|_| ConfigError::new(&key_field, "expected an unencrypted PEM private key"))?;
+    if !public_key.public_eq(&private_key) {
+        return Err(ConfigError::new(
+            key_field,
+            "private key does not match certificate",
+        ));
+    }
+    Ok((certificates, private_key))
+}
+
+/// Read one regular PEM certificate file, capped at one MiB.
+pub fn read_certificates(path: &Path, field: &str) -> Result<Vec<X509>, ConfigError> {
+    let bytes = read_limited(path, MAX_PEM_BYTES, field)?;
+    let certificates = X509::stack_from_pem(&bytes)
+        .map_err(|_| ConfigError::new(field, "could not parse PEM certificates"))?;
+    if certificates.is_empty() {
+        return Err(ConfigError::new(
+            field,
+            "expected at least one PEM certificate",
+        ));
+    }
+    Ok(certificates)
+}
+
+fn read_limited(path: &Path, limit: usize, field: &str) -> Result<Vec<u8>, ConfigError> {
+    let metadata = path
+        .metadata()
+        .map_err(|error| ConfigError::new(field, format!("cannot access file ({error})")))?;
+    if !metadata.is_file() {
+        return Err(ConfigError::new(field, "expected a regular file"));
+    }
+    if metadata.len() > limit as u64 {
+        return Err(ConfigError::new(
+            field,
+            format!("file exceeds {limit} bytes"),
+        ));
+    }
+    let mut file = File::open(path)
+        .map_err(|error| ConfigError::new(field, format!("cannot open file ({error})")))?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ConfigError::new(field, format!("cannot read file ({error})")))?;
+    if bytes.len() > limit {
+        return Err(ConfigError::new(
+            field,
+            format!("file exceeds {limit} bytes"),
+        ));
+    }
+    Ok(bytes)
+}

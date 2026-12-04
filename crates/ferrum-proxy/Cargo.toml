@@ -1,0 +1,22 @@
+[package]
+name = "ferrum-proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes = "1"
+ferrum-config = { path = "../ferrum-config" }
+ferrum-model = { path = "../ferrum-model" }
+ferrum-router = { path = "../ferrum-router" }
+ferrum-telemetry = { path = "../ferrum-telemetry" }
+ferrum-upstream = { path = "../ferrum-upstream" }
+http = "1"
+pingora.workspace = true
+socket2 = "0.6"
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "signal", "sync", "time"] }
+
+[lints]
+workspace = true

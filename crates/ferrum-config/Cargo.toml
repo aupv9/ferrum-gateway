@@ -1,0 +1,20 @@
+[package]
+name = "ferrum-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap = "1"
+ferrum-model = { path = "../ferrum-model" }
+ferrum-router = { path = "../ferrum-router" }
+openssl = "0.10"
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+serde_path_to_error = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
