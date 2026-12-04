@@ -87,8 +87,78 @@ impl RequestCounts {
     }
 }
 
+/// Fixed, bounded set of policy rejection reasons (label `reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyRejectReason {
+    MissingCredentials,
+    InvalidToken,
+    Expired,
+    NotYetValid,
+    Issuer,
+    Audience,
+    Signature,
+    Algorithm,
+    MissingClaim,
+    Other,
+}
+
+const POLICY_REASONS: [(PolicyRejectReason, &str); 10] = [
+    (
+        PolicyRejectReason::MissingCredentials,
+        "missing_credentials",
+    ),
+    (PolicyRejectReason::InvalidToken, "invalid_token"),
+    (PolicyRejectReason::Expired, "expired"),
+    (PolicyRejectReason::NotYetValid, "not_yet_valid"),
+    (PolicyRejectReason::Issuer, "issuer"),
+    (PolicyRejectReason::Audience, "audience"),
+    (PolicyRejectReason::Signature, "signature"),
+    (PolicyRejectReason::Algorithm, "algorithm"),
+    (PolicyRejectReason::MissingClaim, "missing_claim"),
+    (PolicyRejectReason::Other, "other"),
+];
+
+impl PolicyRejectReason {
+    pub fn as_str(self) -> &'static str {
+        POLICY_REASONS[self as usize].1
+    }
+
+    /// Map an arbitrary string onto the fixed set; unknown values become `Other`.
+    pub fn from_label(label: &str) -> Self {
+        POLICY_REASONS
+            .iter()
+            .find(|(_, name)| *name == label)
+            .map_or(Self::Other, |(reason, _)| *reason)
+    }
+}
+
+/// Circuit breaker state exported as a gauge (0 closed, 1 half-open, 2 open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakerState {
+    Closed = 0,
+    HalfOpen = 1,
+    Open = 2,
+}
+
+/// Why a span never reached the collector (label `reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanDropReason {
+    QueueFull = 0,
+    ExportFailed = 1,
+    Shutdown = 2,
+}
+
+const SPAN_DROP_REASONS: [&str; 3] = ["queue_full", "export_failed", "shutdown"];
+
+/// New upstream or route IDs beyond this lifetime limit use the overflow series.
+pub const MAX_UPSTREAM_LABELS: usize = 128;
+
 #[derive(Clone, Default)]
 struct Observations {
+    rate_limited: BTreeMap<String, u64>,
+    rate_limited_overflow: u64,
+    breakers: BTreeMap<String, u8>,
+    breaker_overflow: u8,
     routes: BTreeMap<String, RequestCounts>,
     unmatched: RequestCounts,
     overflow: RequestCounts,
@@ -122,6 +192,9 @@ struct State {
     reload_success: AtomicU64,
     reload_failure: AtomicU64,
     dropped_logs: AtomicU64,
+    policy_rejects: [AtomicU64; POLICY_REASONS.len()],
+    spans_exported: AtomicU64,
+    spans_dropped: [AtomicU64; SPAN_DROP_REASONS.len()],
     observations: Mutex<Observations>,
 }
 
@@ -192,6 +265,52 @@ impl Metrics {
 
     pub fn set_healthy_endpoints(&self, count: u64) {
         self.0.healthy_endpoints.store(count, Relaxed);
+    }
+
+    /// Count a request rejected by a policy (auth, claims, ...).
+    pub fn record_policy_reject(&self, reason: PolicyRejectReason) {
+        self.0.policy_rejects[reason as usize].fetch_add(1, Relaxed);
+    }
+
+    /// Count a request rejected by a rate limit, per bounded route label.
+    pub fn record_rate_limited(&self, route: Option<&str>) {
+        let mut observations = self.observations();
+        match safe_id(route) {
+            Some(id) if observations.rate_limited.contains_key(id) => {
+                if let Some(count) = observations.rate_limited.get_mut(id) {
+                    *count += 1;
+                }
+            }
+            Some(id) if observations.rate_limited.len() < MAX_ROUTE_LABELS => {
+                observations.rate_limited.insert(id.to_owned(), 1);
+            }
+            _ => observations.rate_limited_overflow += 1,
+        }
+    }
+
+    /// Set a circuit breaker gauge, per bounded upstream label.
+    pub fn set_circuit_breaker_state(&self, upstream: &str, state: BreakerState) {
+        let value = state as u8;
+        let mut observations = self.observations();
+        match safe_id(Some(upstream)) {
+            Some(id) if observations.breakers.contains_key(id) => {
+                observations.breakers.insert(id.to_owned(), value);
+            }
+            Some(id) if observations.breakers.len() < MAX_UPSTREAM_LABELS => {
+                observations.breakers.insert(id.to_owned(), value);
+            }
+            _ => {
+                observations.breaker_overflow = observations.breaker_overflow.max(value);
+            }
+        }
+    }
+
+    pub fn record_span_exported(&self, count: u64) {
+        self.0.spans_exported.fetch_add(count, Relaxed);
+    }
+
+    pub fn record_span_dropped(&self, reason: SpanDropReason, count: u64) {
+        self.0.spans_dropped[reason as usize].fetch_add(count, Relaxed);
     }
 
     pub(crate) fn record_dropped_access_log(&self) {
@@ -270,6 +389,77 @@ impl Metrics {
             self.0.reload_failure.load(Relaxed)
         )
         .unwrap();
+        metadata(
+            &mut output,
+            "policy_reject_total",
+            "counter",
+            "Requests rejected by policy.",
+        );
+        for ((_, label), count) in POLICY_REASONS.iter().zip(&self.0.policy_rejects) {
+            let count = count.load(Relaxed);
+            if count != 0 {
+                writeln!(output, "policy_reject_total{{reason=\"{label}\"}} {count}").unwrap();
+            }
+        }
+        metadata(
+            &mut output,
+            "rate_limited_total",
+            "counter",
+            "Requests rejected by rate limiting.",
+        );
+        for (route, count) in &observations.rate_limited {
+            writeln!(output, "rate_limited_total{{route=\"{route}\"}} {count}").unwrap();
+        }
+        if observations.rate_limited_overflow != 0 {
+            writeln!(
+                output,
+                "rate_limited_total{{route=\"<overflow>\"}} {}",
+                observations.rate_limited_overflow
+            )
+            .unwrap();
+        }
+        metadata(
+            &mut output,
+            "circuit_breaker_state",
+            "gauge",
+            "Circuit breaker state per upstream: 0 closed, 1 half-open, 2 open.",
+        );
+        for (upstream, state) in &observations.breakers {
+            writeln!(
+                output,
+                "circuit_breaker_state{{upstream=\"{upstream}\"}} {state}"
+            )
+            .unwrap();
+        }
+        if observations.breaker_overflow != 0 {
+            writeln!(
+                output,
+                "circuit_breaker_state{{upstream=\"<overflow>\"}} {}",
+                observations.breaker_overflow
+            )
+            .unwrap();
+        }
+        scalar(
+            &mut output,
+            "otel_spans_exported_total",
+            "counter",
+            "Spans accepted by the OTLP collector.",
+            &self.0.spans_exported,
+        );
+        metadata(
+            &mut output,
+            "otel_spans_dropped_total",
+            "counter",
+            "Spans dropped before export.",
+        );
+        for (label, count) in SPAN_DROP_REASONS.iter().zip(&self.0.spans_dropped) {
+            writeln!(
+                output,
+                "otel_spans_dropped_total{{reason=\"{label}\"}} {}",
+                count.load(Relaxed)
+            )
+            .unwrap();
+        }
         output
     }
 
@@ -330,6 +520,38 @@ mod tests {
         }
         drop(request);
         assert!(metrics.render_prometheus().contains("active_requests 0\n"));
+    }
+
+    #[test]
+    fn v02_metrics_are_bounded_and_rendered() {
+        let metrics = Metrics::new(1);
+        metrics.record_policy_reject(PolicyRejectReason::Expired);
+        metrics.record_policy_reject(PolicyRejectReason::from_label("attacker-chosen"));
+        metrics.record_rate_limited(Some("orders"));
+        metrics.record_rate_limited(Some("orders"));
+        metrics.record_rate_limited(Some("bad?label"));
+        metrics.set_circuit_breaker_state("api", BreakerState::Open);
+        metrics.set_circuit_breaker_state("api", BreakerState::HalfOpen);
+        for index in 0..MAX_UPSTREAM_LABELS + 5 {
+            metrics.set_circuit_breaker_state(&format!("u{index}"), BreakerState::Open);
+        }
+        let output = metrics.render_prometheus();
+        for line in [
+            "policy_reject_total{reason=\"expired\"} 1",
+            "policy_reject_total{reason=\"other\"} 1",
+            "rate_limited_total{route=\"orders\"} 2",
+            "rate_limited_total{route=\"<overflow>\"} 1",
+            "circuit_breaker_state{upstream=\"api\"} 1",
+            "circuit_breaker_state{upstream=\"<overflow>\"} 2",
+        ] {
+            assert!(output.lines().any(|l| l == line), "missing {line}");
+        }
+        assert_eq!(
+            output.matches("circuit_breaker_state{upstream=\"").count(),
+            MAX_UPSTREAM_LABELS + 1
+        );
+        assert!(!output.contains("attacker"));
+        assert!(!output.contains("bad?label"));
     }
 
     #[test]

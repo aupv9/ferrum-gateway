@@ -5,5 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+openssl.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tokio-openssl.workspace = true
+ferrum-model = { path = "../ferrum-model" }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true

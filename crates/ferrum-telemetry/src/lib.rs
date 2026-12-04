@@ -2,9 +2,19 @@
 
 mod access;
 mod metrics;
+mod otlp;
+mod trace;
 
 pub use access::{AccessLog, AccessLogger, ErrorClass};
-pub use metrics::{ActiveRequest, MAX_ROUTE_LABELS, Metrics, PROMETHEUS_CONTENT_TYPE};
+pub use metrics::{
+    ActiveRequest, BreakerState, MAX_ROUTE_LABELS, MAX_UPSTREAM_LABELS, Metrics,
+    PROMETHEUS_CONTENT_TYPE, PolicyRejectReason, SpanDropReason,
+};
+pub use otlp::{MAX_QUEUE_SIZE, Tracer, TracingConfig, TracingError};
+pub use trace::{
+    AttrValue, RequestSpanInfo, RequestTrace, Sampler, SpanData, TraceContext, format_traceparent,
+    parse_traceparent,
+};
 
 /// Treat only short ASCII configuration identifiers as safe telemetry labels.
 fn safe_id(value: Option<&str>) -> Option<&str> {

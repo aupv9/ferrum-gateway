@@ -9,7 +9,9 @@ publish.workspace = true
 arc-swap = "1"
 ferrum-model = { path = "../ferrum-model" }
 ferrum-router = { path = "../ferrum-router" }
-openssl = "0.10"
+openssl.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 serde_path_to_error = "0.1"
 

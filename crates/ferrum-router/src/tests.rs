@@ -9,6 +9,7 @@ fn route(id: &str, listener: &str, host: &str, path: &str, exact: bool) -> Route
         path_prefix: (!exact).then(|| path.into()),
         upstream: id.into(),
         timeout_ms: None,
+        ..Route::default()
     }
 }
 

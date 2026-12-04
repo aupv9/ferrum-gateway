@@ -71,7 +71,10 @@ impl ProbeTarget {
     async fn request(&self, connector: &Connector) -> Result<bool> {
         let mut request = RequestHeader::build("GET", self.path.as_bytes(), Some(2))?;
         request.insert_header("Host", &self.host)?;
-        request.insert_header("Connection", "close")?;
+        // `Connection` is illegal on h2; the probe connection is not reused either way.
+        if !matches!(self.peer.options.alpn, pingora::protocols::ALPN::H2) {
+            request.insert_header("Connection", "close")?;
+        }
         let (mut session, _) = connector.get_http_session(&self.peer).await?;
         session.write_request_header(Box::new(request)).await?;
         session.finish_request_body().await?;

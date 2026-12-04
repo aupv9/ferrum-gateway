@@ -1,5 +1,14 @@
 //! Endpoint health, balancing weights and pool identity.
 
+pub mod breaker;
+pub mod least_active;
+
+pub use breaker::{
+    BreakerConfig, BreakerPermit, BreakerState, CircuitBreaker, CircuitOpen, Clock, ManualClock,
+    SystemClock,
+};
+pub use least_active::{ActiveGuard, Lease, LeastActivePool, SelectError};
+
 use std::{collections::HashMap, net::SocketAddr, num::NonZeroU32, sync::Mutex};
 
 /// Smooth weighted round robin for one upstream.
@@ -96,6 +105,15 @@ impl WeightedPool {
             .count()
     }
 
+    /// Whether the endpoint may currently receive traffic.
+    pub fn is_eligible(&self, address: SocketAddr) -> bool {
+        self.endpoints
+            .lock()
+            .expect("endpoint pool lock")
+            .iter()
+            .any(|endpoint| endpoint.address == address && endpoint.health == HealthState::Healthy)
+    }
+
     pub fn record_active_probe(&self, address: SocketAddr, passed: bool) {
         self.update_endpoint(address, |endpoint, policy| {
             if passed {
@@ -148,11 +166,18 @@ impl WeightedPool {
     }
 
     pub fn select(&self) -> Option<SocketAddr> {
+        self.select_excluding(&[])
+    }
+
+    /// Smooth WRR selection that skips healthy endpoints listed in `excluded` (e.g. those whose
+    /// circuit is open), so callers can find any admissible endpoint in at most N attempts
+    /// regardless of weight skew.
+    pub fn select_excluding(&self, excluded: &[SocketAddr]) -> Option<SocketAddr> {
         let mut endpoints = self.endpoints.lock().expect("endpoint pool lock");
         let mut total = 0;
         let mut best: Option<(usize, i64)> = None;
         for (index, endpoint) in endpoints.iter_mut().enumerate() {
-            if endpoint.health != HealthState::Healthy {
+            if endpoint.health != HealthState::Healthy || excluded.contains(&endpoint.address) {
                 continue;
             }
             endpoint.current += endpoint.weight;
@@ -184,6 +209,18 @@ mod tests {
             assert!(cycle.contains(&second));
         }
         assert_eq!(first_count, 2_500);
+    }
+
+    // FR-05: excluding an endpoint never starves the others, even with skewed weights.
+    #[test]
+    fn select_excluding_finds_low_weight_endpoint() {
+        let heavy: SocketAddr = "127.0.0.1:9001".parse().unwrap();
+        let light: SocketAddr = "127.0.0.1:9002".parse().unwrap();
+        let pool = WeightedPool::new([(heavy, 1000.try_into().unwrap()), (light, NonZeroU32::MIN)]);
+        for _ in 0..50 {
+            assert_eq!(pool.select_excluding(&[heavy]), Some(light));
+        }
+        assert_eq!(pool.select_excluding(&[heavy, light]), None);
     }
 
     #[test]
@@ -255,5 +292,22 @@ mod tests {
         pool.record_connection_failure(address);
         pool.record_active_probe(address, false);
         assert_eq!(pool.select(), Some(address));
+    }
+
+    // FR-05: weight bounds hold for any weights over a full smooth-WRR cycle.
+    proptest::proptest! {
+        #[test]
+        fn weighted_selection_matches_weights_exactly(ws in proptest::collection::vec(1u32..=20, 1..6)) {
+            let addrs: Vec<SocketAddr> =
+                (0..ws.len()).map(|i| format!("127.0.0.1:{}", 9000 + i).parse().unwrap()).collect();
+            let pool = WeightedPool::new(addrs.iter().copied().zip(ws.iter().map(|&w| NonZeroU32::new(w).unwrap())));
+            let total: u32 = ws.iter().sum();
+            let mut counts = vec![0u32; ws.len()];
+            for _ in 0..total {
+                let a = pool.select().unwrap();
+                counts[addrs.iter().position(|x| *x == a).unwrap()] += 1;
+            }
+            proptest::prop_assert_eq!(counts, ws);
+        }
     }
 }

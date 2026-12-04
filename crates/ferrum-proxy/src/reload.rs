@@ -2,7 +2,6 @@ use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use ferrum_config::RevisionManager;
-use ferrum_model::Listener;
 use ferrum_telemetry::Metrics;
 use pingora::{server::ShutdownWatch, services::background::BackgroundService};
 use tokio::{
@@ -10,49 +9,51 @@ use tokio::{
     sync::watch,
 };
 
-use crate::{SetupError, Snapshot, health::ProbeTarget};
+use crate::{
+    SetupError, Snapshot,
+    health::ProbeTarget,
+    plane::{Immutables, ReloadHook},
+};
 
 pub(crate) struct ReloadService {
     pub path: PathBuf,
-    pub listeners: Vec<Listener>,
-    pub max_in_flight: usize,
-    pub max_connections: usize,
+    pub immutables: Immutables,
+    pub hook: Option<ReloadHook>,
     pub revisions: Arc<RevisionManager<Snapshot>>,
     pub probe_tx: watch::Sender<Arc<[ProbeTarget]>>,
+    pub stores_tx: watch::Sender<Vec<Arc<ferrum_policy::JwksStore>>>,
     pub metrics: Metrics,
 }
 
 impl ReloadService {
     async fn reload(&self) -> Result<u64, SetupError> {
         let path = self.path.clone();
-        let listeners = self.listeners.clone();
-        let max_in_flight = self.max_in_flight;
-        let max_connections = self.max_connections;
+        let immutables = self.immutables.clone();
+        if let Some(hook) = self.hook.clone() {
+            // Same path as the admin API: validate, persist, publish, install.
+            return tokio::task::spawn_blocking(move || -> Result<u64, SetupError> {
+                let (config, _) = ferrum_config::load_with_assets(path)?;
+                ferrum_config::validate_assets(&config)?;
+                immutables.check(&config)?;
+                Ok(hook(config)?)
+            })
+            .await?;
+        }
         let current = self.revisions.current();
         let expected = current.revision;
         let candidate = tokio::task::spawn_blocking(move || {
-            let config = ferrum_config::load(path)?;
-            if config.listeners.len() != listeners.len()
-                || config
-                    .listeners
-                    .iter()
-                    .any(|candidate| !listeners.contains(candidate))
-            {
-                return Err("listener configuration changed; restart the process".into());
-            }
-            if config.limits.max_in_flight != max_in_flight {
-                return Err("limits.maxInFlight changed; restart the process".into());
-            }
-            if config.limits.max_connections != max_connections {
-                return Err("limits.maxConnections changed; restart the process".into());
-            }
-            Snapshot::compile(&config, Some(&current.value))
+            let (config, assets) = ferrum_config::load_with_assets(path)?;
+            ferrum_config::validate_assets(&config)?;
+            immutables.check(&config)?;
+            Snapshot::compile(&config, &assets, Some(&current.value))
         })
         .await??;
 
         let targets = candidate.probe_targets();
+        let stores = candidate.policies.stores.clone();
         let revision = self.revisions.publish(expected, candidate)?.revision;
         self.probe_tx.send_replace(targets);
+        self.stores_tx.send_replace(stores);
         Ok(revision)
     }
 }

@@ -1,8 +1,13 @@
 //! Read and validate a standalone Ferrum configuration without binding sockets.
 
 mod revision;
+mod v02;
 
-pub use revision::{Revision, RevisionError, RevisionManager};
+pub use revision::{
+    RecoveredState, Revision, RevisionError, RevisionManager, StateStore, StoreError,
+    config_digest, sha256_hex,
+};
+pub use v02::validate_assets;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -58,6 +63,34 @@ impl std::error::Error for ConfigError {}
 
 /// Load one UTF-8 YAML document; relative TLS paths are relative to the config file.
 pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
+    load_with_assets(path).map(|(config, _)| config)
+}
+
+/// Parsed, validated TLS material captured while validating one configuration.
+///
+/// Each PEM file is opened and read exactly once (size-bounded) during validation. The
+/// proxy builds its applied TLS state from these parsed objects, so the state that was
+/// validated is the state that is published, with no second open of the files.
+#[derive(Clone, Debug, Default)]
+pub struct TlsAssets {
+    listeners: HashMap<String, (Vec<X509>, PKey<Private>)>,
+    upstream_cas: HashMap<String, Vec<X509>>,
+}
+
+impl TlsAssets {
+    /// Certificate chain (leaf first) and key for the named HTTPS listener.
+    pub fn listener(&self, name: &str) -> Option<&(Vec<X509>, PKey<Private>)> {
+        self.listeners.get(name)
+    }
+
+    /// Trusted CA certificates for the named upstream, when it configures `caFile`.
+    pub fn upstream_ca(&self, id: &str) -> Option<&[X509]> {
+        self.upstream_cas.get(id).map(Vec::as_slice)
+    }
+}
+
+/// Like [`load`], but also returns the TLS material that validation read.
+pub fn load_with_assets(path: impl AsRef<Path>) -> Result<(Config, TlsAssets), ConfigError> {
     let path = path.as_ref();
     let bytes = read_limited(path, MAX_CONFIG_BYTES, "$")?;
     let mut config = decode(&bytes)?;
@@ -68,14 +101,49 @@ pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
                 resolve_path(base, &mut tls.key_file);
             }
         }
+        for route in &mut config.routes {
+            let Some(jwt) = route.auth.as_mut().and_then(|auth| auth.jwt.as_mut()) else {
+                continue;
+            };
+            if let Some(file) = jwt.jwks.as_mut().and_then(|jwks| jwks.file.as_mut()) {
+                resolve_path(base, file);
+            }
+            if let Some(file) = &mut jwt.hmac_secret_file {
+                resolve_path(base, file);
+            }
+        }
+        if let Some(admin) = &mut config.admin {
+            resolve_path(base, &mut admin.auth_token_file);
+            if let Some(dir) = &mut admin.persistence_dir {
+                resolve_path(base, dir);
+            }
+            if let Some(socket) = &mut admin.unix_socket {
+                resolve_path(base, socket);
+            }
+            if let Some(mtls) = &mut admin.mtls {
+                resolve_path(base, &mut mtls.cert_file);
+                resolve_path(base, &mut mtls.key_file);
+                resolve_path(base, &mut mtls.client_ca_file);
+            }
+        }
         for upstream in &mut config.upstreams {
             if let Some(ca_file) = &mut upstream.ca_file {
                 resolve_path(base, ca_file);
             }
         }
     }
-    validate(&config)?;
-    Ok(config)
+    let mut assets = TlsAssets::default();
+    validate_with_assets(&config, &mut assets)?;
+    Ok((config, assets))
+}
+
+/// Validate `config` and capture its TLS material, for configs that did not come from
+/// [`load_with_assets`] (admin API uploads, recovered state). Paths must already be
+/// absolute or relative to the working directory.
+pub fn collect_assets(config: &Config) -> Result<TlsAssets, ConfigError> {
+    let mut assets = TlsAssets::default();
+    validate_with_assets(config, &mut assets)?;
+    Ok(assets)
 }
 
 /// Parse and validate an in-memory configuration. Relative file references use the working directory.
@@ -160,6 +228,10 @@ fn is_field_name(key: &str) -> bool {
 
 /// Validate references, route precedence, and TLS assets without starting the proxy.
 pub fn validate(config: &Config) -> Result<(), ConfigError> {
+    validate_with_assets(config, &mut TlsAssets::default())
+}
+
+fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), ConfigError> {
     if config.api_version != API_VERSION {
         return Err(ConfigError::new(
             "apiVersion",
@@ -173,8 +245,10 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         ));
     }
     validate_limits(config)?;
-    let listeners = validate_listeners(&config.listeners)?;
-    let upstreams = validate_upstreams(&config.upstreams)?;
+    v02::validate_admin(config)?;
+    v02::validate_telemetry(config)?;
+    let listeners = validate_listeners(&config.listeners, assets)?;
+    let upstreams = validate_upstreams(&config.upstreams, assets)?;
     let mut route_ids = HashSet::new();
     for (index, route) in config.routes.iter().enumerate() {
         let base = format!("routes[{index}]");
@@ -197,6 +271,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 "expected a positive timeout",
             ));
         }
+        v02::validate_route(route, &base)?;
     }
     RouteIndex::compile(&config.routes).map_err(|error| {
         ConfigError::new(
@@ -230,7 +305,10 @@ fn validate_limits(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn validate_listeners(listeners: &[Listener]) -> Result<HashSet<&str>, ConfigError> {
+fn validate_listeners<'a>(
+    listeners: &'a [Listener],
+    assets: &mut TlsAssets,
+) -> Result<HashSet<&'a str>, ConfigError> {
     if listeners.is_empty() {
         return Err(ConfigError::new(
             "listeners",
@@ -264,7 +342,8 @@ fn validate_listeners(listeners: &[Listener]) -> Result<HashSet<&str>, ConfigErr
         match (&listener.protocol, &listener.tls) {
             (ListenerProtocol::Http, None) => {}
             (ListenerProtocol::Https, Some(tls)) => {
-                read_listener_credentials(tls, &format!("{base}.tls"))?;
+                let credentials = read_listener_credentials(tls, &format!("{base}.tls"))?;
+                assets.listeners.insert(listener.name.clone(), credentials);
             }
             (ListenerProtocol::Http, Some(_)) => {
                 return Err(ConfigError::new(
@@ -283,7 +362,10 @@ fn validate_listeners(listeners: &[Listener]) -> Result<HashSet<&str>, ConfigErr
     Ok(names)
 }
 
-fn validate_upstreams(upstreams: &[Upstream]) -> Result<HashSet<&str>, ConfigError> {
+fn validate_upstreams<'a>(
+    upstreams: &'a [Upstream],
+    assets: &mut TlsAssets,
+) -> Result<HashSet<&'a str>, ConfigError> {
     let mut ids = HashSet::new();
     for (index, upstream) in upstreams.iter().enumerate() {
         let base = format!("upstreams[{index}]");
@@ -316,7 +398,10 @@ fn validate_upstreams(upstreams: &[Upstream]) -> Result<HashSet<&str>, ConfigErr
                 ));
             }
         }
-        validate_upstream_tls(upstream, &base)?;
+        validate_upstream_tls(upstream, &base, assets)?;
+        if let Some(breaker) = &upstream.circuit_breaker {
+            v02::validate_circuit_breaker(breaker, &format!("{base}.circuitBreaker"))?;
+        }
         if let Some(health) = &upstream.health_check {
             let base = format!("{base}.healthCheck");
             validate_route_path(&health.path)
@@ -366,7 +451,11 @@ fn unique_id<'a>(
     Ok(())
 }
 
-fn validate_upstream_tls(upstream: &Upstream, base: &str) -> Result<(), ConfigError> {
+fn validate_upstream_tls(
+    upstream: &Upstream,
+    base: &str,
+    assets: &mut TlsAssets,
+) -> Result<(), ConfigError> {
     if upstream.tls {
         if upstream.tls_name.as_deref().and_then(dns_name).is_none() {
             return Err(ConfigError::new(
@@ -375,7 +464,10 @@ fn validate_upstream_tls(upstream: &Upstream, base: &str) -> Result<(), ConfigEr
             ));
         }
         if let Some(ca_file) = &upstream.ca_file {
-            read_certificates(ca_file, &format!("{base}.caFile"))?;
+            let certificates = read_certificates(ca_file, &format!("{base}.caFile"))?;
+            assets
+                .upstream_cas
+                .insert(upstream.id.clone(), certificates);
         }
     } else if upstream.tls_name.is_some() {
         return Err(ConfigError::new(

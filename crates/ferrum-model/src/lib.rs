@@ -16,6 +16,12 @@ pub struct Config {
     pub upstreams: Vec<Upstream>,
     #[serde(default)]
     pub limits: Limits,
+    /// v0.2 admin API. Absent means the admin API is disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin: Option<AdminConfig>,
+    /// v0.2 telemetry export. Absent means all exporters are disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<TelemetryConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -42,7 +48,7 @@ pub struct ListenerTls {
     pub key_file: PathBuf,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
     pub id: String,
@@ -55,6 +61,313 @@ pub struct Route {
     pub upstream: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// v0.2 route authentication (FR-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<RouteAuth>,
+    /// v0.2 local rate limit (FR-13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<RateLimit>,
+    /// v0.2 request/response header transforms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<HeaderTransforms>,
+    /// Retry policy override; absent keeps the TDD section 7 defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryPolicy>,
+    /// Opt in to WebSocket upgrades on this route (FR-15). Default false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub websocket: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteAuth {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwt: Option<JwtAuth>,
+}
+
+/// JWT verification policy. `none` is not representable; HS* needs `hmac_secret_file`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JwtAuth {
+    pub issuers: Vec<String>,
+    pub audiences: Vec<String>,
+    pub algorithms: Vec<JwtAlgorithm>,
+    /// Public key set. Required unless only HS* algorithms with `hmac_secret_file` are used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<JwksConfig>,
+    /// File holding the shared secret for HS* algorithms. Never inlined in YAML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hmac_secret_file: Option<PathBuf>,
+    #[serde(default = "default_clock_skew_secs")]
+    pub clock_skew_secs: u64,
+    /// Claims that must be present besides exp (which is always required).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_claims: Vec<String>,
+    #[serde(default)]
+    pub token_source: JwtTokenSource,
+}
+
+fn default_clock_skew_secs() -> u64 {
+    60
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum JwtAlgorithm {
+    RS256,
+    RS384,
+    RS512,
+    PS256,
+    PS384,
+    PS512,
+    ES256,
+    ES384,
+    EdDSA,
+    HS256,
+    HS384,
+    HS512,
+}
+
+impl JwtAlgorithm {
+    pub fn is_hmac(self) -> bool {
+        matches!(self, Self::HS256 | Self::HS384 | Self::HS512)
+    }
+}
+
+/// JWKS location: a local file and/or an https URL, with bounded caching.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JwksConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    /// Must be https. Fetched by the gateway only; tokens can never select a URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default = "default_jwks_refresh_secs")]
+    pub refresh_interval_secs: u64,
+    #[serde(default = "default_jwks_timeout_ms")]
+    pub fetch_timeout_ms: u64,
+    #[serde(default = "default_jwks_max_keys")]
+    pub max_keys: usize,
+    #[serde(default = "default_jwks_max_bytes")]
+    pub max_bytes: usize,
+}
+
+fn default_jwks_refresh_secs() -> u64 {
+    300
+}
+fn default_jwks_timeout_ms() -> u64 {
+    2_000
+}
+fn default_jwks_max_keys() -> usize {
+    32
+}
+fn default_jwks_max_bytes() -> usize {
+    262_144
+}
+
+/// Where the bearer token comes from: `header` (lowercase-insensitive) minus `prefix`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JwtTokenSource {
+    #[serde(default = "default_token_header")]
+    pub header: String,
+    /// Scheme prefix such as `Bearer`; empty means the whole header value is the token.
+    #[serde(default = "default_token_prefix")]
+    pub prefix: String,
+}
+
+impl Default for JwtTokenSource {
+    fn default() -> Self {
+        Self {
+            header: default_token_header(),
+            prefix: default_token_prefix(),
+        }
+    }
+}
+
+fn default_token_header() -> String {
+    "authorization".into()
+}
+fn default_token_prefix() -> String {
+    "Bearer".into()
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RateLimit {
+    pub requests_per_second: u32,
+    pub burst: u32,
+    #[serde(default)]
+    pub key: RateLimitKey,
+    /// Header name; required when `key` is `header`, forbidden otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// Cap on tracked keys; least-recently-used keys are evicted beyond it.
+    #[serde(default = "default_rate_limit_max_keys")]
+    pub max_keys: usize,
+}
+
+fn default_rate_limit_max_keys() -> usize {
+    10_000
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RateLimitKey {
+    /// One shared bucket for the route.
+    #[default]
+    Route,
+    ClientIp,
+    Header,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderTransforms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<HeaderRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<HeaderRules>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderRules {
+    /// Replace any existing values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<HeaderEntry>,
+    /// Append a value, keeping existing ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add: Vec<HeaderEntry>,
+    /// Header names to delete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderEntry {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetryPolicy {
+    /// Additional attempts after the first; 0 disables retries, 1 is the maximum.
+    #[serde(default = "default_extra_attempts")]
+    pub max_extra_attempts: u32,
+    /// Retry budget as a percentage of recent requests (1..=100).
+    #[serde(default = "default_retry_budget_percent")]
+    pub budget_percent: u32,
+}
+
+fn default_extra_attempts() -> u32 {
+    1
+}
+fn default_retry_budget_percent() -> u32 {
+    20
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CircuitBreaker {
+    /// Consecutive failures that open the circuit.
+    pub failure_threshold: u32,
+    /// How long the circuit stays open before probing.
+    pub open_duration_ms: u64,
+    /// Concurrent probes allowed while half-open.
+    #[serde(default = "default_half_open_probes")]
+    pub half_open_max_probes: u32,
+}
+
+fn default_half_open_probes() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoadBalancing {
+    #[default]
+    WeightedRoundRobin,
+    LeastActiveRequests,
+}
+
+/// Admin API. Bind a loopback address or a unix socket, unless `mtls` is set.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdminConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_socket: Option<PathBuf>,
+    /// File with the bearer token (>= 32 bytes, owner-only). No default credentials exist.
+    pub auth_token_file: PathBuf,
+    /// Required to bind a non-loopback address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls: Option<AdminMtls>,
+    /// Directory for the last-known-good config and history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_dir: Option<PathBuf>,
+    /// Revisions kept for rollback (1..=1000).
+    #[serde(default = "default_history_size")]
+    pub history_size: usize,
+    /// Cap on a config upload body.
+    #[serde(default = "default_admin_max_body_bytes")]
+    pub max_body_bytes: u64,
+}
+
+fn default_history_size() -> usize {
+    20
+}
+fn default_admin_max_body_bytes() -> u64 {
+    1_048_576
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdminMtls {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    pub client_ca_file: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otel: Option<OtelConfig>,
+}
+
+/// OTLP/HTTP trace export; export is asynchronous with a bounded queue.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OtelConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// http:// or https:// collector base URL, e.g. https://collector:4318/v1/traces.
+    pub endpoint: String,
+    /// Fraction of requests sampled, in [0, 1].
+    #[serde(default = "default_sampling_ratio")]
+    pub sampling_ratio: f64,
+    #[serde(default = "default_otel_queue_size")]
+    pub queue_size: usize,
+    #[serde(default = "default_otel_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_sampling_ratio() -> f64 {
+    0.01
+}
+fn default_otel_queue_size() -> usize {
+    2_048
+}
+fn default_otel_timeout_ms() -> u64 {
+    3_000
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -70,6 +383,31 @@ pub struct Upstream {
     pub ca_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_check: Option<HealthCheck>,
+    /// v0.2 per-upstream circuit breaker; absent disables it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CircuitBreaker>,
+    #[serde(default, skip_serializing_if = "is_default_lb")]
+    pub load_balancing: LoadBalancing,
+    /// Wire protocol to the upstream. `http2` speaks h2 (ALPN over TLS, prior-knowledge
+    /// h2c otherwise) and is what gRPC upstreams need (FR-15).
+    #[serde(default, skip_serializing_if = "is_default_protocol")]
+    pub protocol: UpstreamProtocol,
+}
+
+fn is_default_protocol(value: &UpstreamProtocol) -> bool {
+    *value == UpstreamProtocol::Http1
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpstreamProtocol {
+    #[default]
+    Http1,
+    Http2,
+}
+
+fn is_default_lb(value: &LoadBalancing) -> bool {
+    *value == LoadBalancing::WeightedRoundRobin
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

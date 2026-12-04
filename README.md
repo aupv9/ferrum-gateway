@@ -1,6 +1,16 @@
 # Ferrum Gateway
 
-Ferrum Gateway is a Rust reverse proxy and API gateway designed around Pingora. Milestone M0 includes the workspace foundation (F-001) and a loopback Pingora prototype (F-002). The `ferrum` binary currently exposes help and version information. Config validation is tracked in F-004.
+Ferrum Gateway is a Rust reverse proxy and API gateway built on Pingora. The `ferrum` binary validates (`check`, `check --deep`) and runs a standalone gateway: routing, TLS, weighted and least-active balancing, health checks, safe retries, circuit breaking, JWT/JWKS auth, local rate limits, header transforms, atomic reload, graceful drain, metrics, access logs, an admin API with persisted last-known-good config, OpenTelemetry tracing, and qualified WebSocket and gRPC proxying.
+
+- [Configuration reference](docs/configuration.md), including CLI exit codes and the FR-15 qualification matrix
+- [Admin API](docs/admin-api.md)
+- [Roadmap and evidence](docs/ROADMAP.md)
+
+```sh
+ferrum check config/examples/api-gateway.yaml          # schema only, no secrets needed
+ferrum check --deep config/examples/api-gateway.yaml   # also validates referenced files
+ferrum run config/examples/standalone-http.yaml        # SIGHUP reloads, SIGTERM drains
+```
 
 ## Develop locally
 
@@ -22,6 +32,19 @@ python3 tests/integration/pingora_smoke.py target/debug/examples/pingora_spike
 ```
 
 See the [F-002 report](docs/spikes/F-002-pingora.md) for prerequisites, the protocol matrix and the manual proxy command.
+
+## Integration suites
+
+Build the binary, then run each script with its path. CI runs all of them.
+
+```sh
+cargo build --workspace --all-features --locked
+for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke otel_smoke retry_smoke; do
+  python3 -B tests/integration/$t.py target/debug/ferrum
+done
+python3 -B tests/security/security_suite.py target/debug/ferrum
+cargo test -p ferrum-bin --test fr15   # WebSocket and gRPC against local servers
+```
 
 ## Workspace checks
 
@@ -46,3 +69,7 @@ cargo test --workspace --all-features --locked
 - [Engineering roadmap](docs/ROADMAP.md)
 - [Architecture decisions](docs/adr/README.md)
 - [Dependency policy](docs/dependencies.md)
+
+## Runtime budgets and shutdown
+
+`ferrum run` reads these optional environment variables once at startup: `FERRUM_HEADER_TIMEOUT_MS` (10000), `FERRUM_KEEPALIVE_TIMEOUT_MS` (30000), `FERRUM_HANDSHAKE_TIMEOUT_MS` (5000), `FERRUM_DEADLINE_KILL_GRACE_MS` (1000) and `FERRUM_SHUTDOWN_GRACE_MS` (30000, the single deadline for unready, stop-accept and drain). See [docs/security-review.md](docs/security-review.md). Security and lifecycle checks: `python3 tests/security/security_suite.py target/debug/ferrum` and `python3 tests/integration/lifecycle_smoke.py target/debug/ferrum`.

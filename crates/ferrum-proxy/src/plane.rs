@@ -1,0 +1,173 @@
+//! Control-plane handle onto the running data plane, and the extension hook the binary
+//! uses to host the admin API inside the same process lifecycle.
+
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
+
+use async_trait::async_trait;
+use ferrum_config::RevisionManager;
+use ferrum_model::{Config, Listener};
+use ferrum_telemetry::Metrics;
+use pingora::{server::ShutdownWatch, services::background::BackgroundService};
+use tokio::sync::{Semaphore, watch};
+
+use crate::{
+    SetupError, Snapshot,
+    budget::{Counters, Readiness},
+    health::ProbeTarget,
+    operations::render_metrics,
+};
+
+/// Immutable startup facts a candidate configuration must keep.
+#[derive(Clone)]
+pub(crate) struct Immutables {
+    pub listeners: Vec<Listener>,
+    pub max_in_flight: usize,
+    pub max_connections: usize,
+}
+
+impl Immutables {
+    pub(crate) fn check(&self, config: &Config) -> Result<(), SetupError> {
+        if config.listeners.len() != self.listeners.len()
+            || config
+                .listeners
+                .iter()
+                .any(|candidate| !self.listeners.contains(candidate))
+        {
+            return Err("listener configuration changed; restart the process".into());
+        }
+        if config.limits.max_in_flight != self.max_in_flight {
+            return Err("limits.maxInFlight changed; restart the process".into());
+        }
+        if config.limits.max_connections != self.max_connections {
+            return Err("limits.maxConnections changed; restart the process".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct PlaneInner {
+    pub revisions: Arc<RevisionManager<Snapshot>>,
+    pub probe_tx: watch::Sender<Arc<[ProbeTarget]>>,
+    pub stores_tx: watch::Sender<Vec<Arc<ferrum_policy::JwksStore>>>,
+    pub metrics: Metrics,
+    pub immutables: Immutables,
+    pub permits: Arc<Semaphore>,
+    pub readiness: Arc<Readiness>,
+    pub counters: Arc<Counters>,
+}
+
+/// Cloneable handle that `ferrum_proxy::run` fills in once the data plane exists.
+///
+/// Every configuration change, whether from SIGHUP or the admin API, is installed through
+/// [`ProxyPlane::install`], which publishes one immutable snapshot atomically.
+#[derive(Clone, Default)]
+pub struct ProxyPlane {
+    inner: Arc<OnceLock<PlaneInner>>,
+    start_revision: Arc<AtomicU64>,
+}
+
+impl ProxyPlane {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Revision number the data plane starts at (the recovered revision). Default 1.
+    pub fn set_start_revision(&self, revision: u64) {
+        self.start_revision
+            .store(revision.max(1), Ordering::Relaxed);
+    }
+
+    pub(crate) fn start_revision(&self) -> u64 {
+        self.start_revision.load(Ordering::Relaxed).max(1)
+    }
+
+    pub(crate) fn attach(&self, inner: PlaneInner) {
+        let _ = self.inner.set(inner);
+    }
+
+    fn inner(&self) -> Result<&PlaneInner, String> {
+        self.inner
+            .get()
+            .ok_or_else(|| "data plane is not running".to_owned())
+    }
+
+    /// Compile `config` without publishing it: catches changed listeners/limits and any
+    /// policy, JWKS or TLS asset problem before the admin API commits anything.
+    pub fn preflight(&self, config: &Config) -> Result<(), String> {
+        let inner = self.inner()?;
+        inner.immutables.check(config).map_err(|e| e.to_string())?;
+        let assets = ferrum_config::collect_assets(config).map_err(|e| e.to_string())?;
+        let current = inner.revisions.current();
+        Snapshot::compile(config, &assets, Some(&current.value))
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Publish `config` as `revision` (numbering is owned by the config service).
+    pub fn install(&self, revision: u64, config: &Config) -> Result<(), String> {
+        let inner = self.inner()?;
+        inner.immutables.check(config).map_err(|e| e.to_string())?;
+        let assets = ferrum_config::collect_assets(config).map_err(|e| e.to_string())?;
+        let current = inner.revisions.current();
+        let candidate =
+            Snapshot::compile(config, &assets, Some(&current.value)).map_err(|e| e.to_string())?;
+        let targets = candidate.probe_targets();
+        let stores = candidate.policies.stores.clone();
+        inner
+            .revisions
+            .publish_at(revision, candidate)
+            .map_err(|e| e.to_string())?;
+        inner.probe_tx.send_replace(targets);
+        inner.stores_tx.send_replace(stores);
+        inner.metrics.set_revision(revision);
+        Ok(())
+    }
+
+    /// True once every listener accepts and the process is not draining.
+    pub fn is_ready(&self) -> bool {
+        self.inner
+            .get()
+            .is_some_and(|inner| !inner.permits.is_closed() && inner.readiness.is_ready())
+    }
+
+    /// Prometheus text for the admin `/metrics` endpoint (same body as the operations port).
+    pub fn render_metrics(&self) -> String {
+        self.inner.get().map_or_else(String::new, |inner| {
+            render_metrics(&inner.metrics, &inner.revisions, &inner.counters)
+        })
+    }
+}
+
+/// Process-lifecycle hook: a long-running task started with the gateway and told to stop
+/// when the gateway exits (after the drain deadline).
+#[async_trait]
+pub trait Extension: Send + Sync + 'static {
+    async fn run(&self, plane: ProxyPlane, shutdown: watch::Receiver<bool>);
+}
+
+/// Callback that submits a freshly loaded config for SIGHUP reloads, returning the new
+/// revision. When set, SIGHUP goes through the same path as the admin API.
+pub type ReloadHook = Arc<dyn Fn(Config) -> Result<u64, String> + Send + Sync>;
+
+/// Optional integration points for `ferrum_proxy::run`.
+#[derive(Default)]
+pub struct Extras {
+    pub plane: ProxyPlane,
+    pub reload: Option<ReloadHook>,
+    pub extensions: Vec<(String, Arc<dyn Extension>)>,
+}
+
+pub(crate) struct ExtensionService {
+    pub plane: ProxyPlane,
+    pub extension: Arc<dyn Extension>,
+}
+
+#[async_trait]
+impl BackgroundService for ExtensionService {
+    async fn start(&self, shutdown: ShutdownWatch) {
+        self.extension.run(self.plane.clone(), shutdown).await;
+    }
+}

@@ -1,7 +1,11 @@
 //! Pingora adapter and per-request context.
 
+mod balance;
+mod budget;
 mod health;
 mod operations;
+mod plane;
+mod policy;
 mod reload;
 mod transport;
 
@@ -20,10 +24,14 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferrum_config::{Revision, RevisionManager, read_certificates};
-use ferrum_model::{Config, Limits, ListenerProtocol, Upstream};
+use ferrum_config::{Revision, RevisionManager, TlsAssets};
+use ferrum_model::{Config, Limits, ListenerProtocol, Upstream, UpstreamProtocol};
+use ferrum_policy::{AuthError, PolicyOutcome};
 use ferrum_router::{RouteIndex, normalize_authority};
-use ferrum_telemetry::{AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics};
+use ferrum_telemetry::{
+    AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
+    RequestSpanInfo, RequestTrace, Tracer, TracingConfig,
+};
 use ferrum_upstream::WeightedPool;
 use pingora::{
     ConnectError, ConnectNoRoute, ConnectRefused, ConnectTimedout, ConnectionClosed, Error,
@@ -36,14 +44,19 @@ use pingora::{
     proxy::{FailToProxy, ProxyHttp, Session, http_proxy},
     server::{RunArgs, Server, configuration::ServerConf},
     services::background::background_service,
-    upstreams::peer::HttpPeer,
+    upstreams::peer::{HttpPeer, HttpUpstreamRequestPolicy},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
+use balance::{Pick, PickError, Selector};
+use budget::{AbortOnDrop, ConnRequest, Counters, Options, Readiness, Registry, watchdog};
 use health::{HealthService, ProbeTarget};
 use operations::{DrainSignal, Operations, metrics_address};
+pub use plane::{Extension, Extras, ProxyPlane, ReloadHook};
+use plane::{ExtensionService, Immutables, PlaneInner};
+use policy::{JwksService, Policies, RoutePolicy};
 use reload::ReloadService;
-use transport::{BoundListener, tls_acceptor};
+use transport::{BoundListener, Guards, tls_acceptor};
 
 type SetupError = Box<dyn StdError + Send + Sync>;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -54,20 +67,30 @@ struct Snapshot {
     routes: RouteIndex,
     upstreams: HashMap<String, Arc<UpstreamPool>>,
     limits: Limits,
+    policies: Policies,
 }
 
 impl Snapshot {
-    fn compile(config: &Config, previous: Option<&Self>) -> std::result::Result<Self, SetupError> {
+    fn compile(
+        config: &Config,
+        assets: &TlsAssets,
+        previous: Option<&Self>,
+    ) -> std::result::Result<Self, SetupError> {
         let routes = RouteIndex::compile(&config.routes)?;
         let mut upstreams = HashMap::new();
         for settings in &config.upstreams {
             let old = previous.and_then(|state| state.upstreams.get(&settings.id));
-            upstreams.insert(settings.id.clone(), UpstreamPool::compile(settings, old)?);
+            upstreams.insert(
+                settings.id.clone(),
+                UpstreamPool::compile(settings, assets, old)?,
+            );
         }
+        let policies = Policies::compile(&config.routes, previous.map(|state| &state.policies))?;
         Ok(Self {
             routes,
             upstreams,
             limits: config.limits.clone(),
+            policies,
         })
     }
 
@@ -88,7 +111,7 @@ impl Snapshot {
                     ProbeTarget::new(
                         pool.endpoints.clone(),
                         endpoint.address,
-                        pool.peer(endpoint.address, timeout),
+                        pool.peer(endpoint.address, timeout, false),
                         path.clone(),
                         interval,
                         timeout,
@@ -102,6 +125,7 @@ impl Snapshot {
 struct UpstreamPool {
     settings: Upstream,
     endpoints: Arc<WeightedPool>,
+    selector: Selector,
     tls_name: Option<String>,
     ca: Option<Arc<CaType>>,
     group: u64,
@@ -111,16 +135,18 @@ struct UpstreamPool {
 impl UpstreamPool {
     fn compile(
         upstream: &Upstream,
+        assets: &TlsAssets,
         previous: Option<&Arc<Self>>,
     ) -> std::result::Result<Arc<Self>, SetupError> {
-        let field = format!("upstream {} caFile", upstream.id);
-        let ca = upstream
-            .ca_file
-            .as_deref()
-            .map(|path| {
-                read_certificates(path, &field).map(|certs| Arc::new(certs.into_boxed_slice()))
-            })
-            .transpose()?;
+        // The CA comes from the bounded bytes validation already read; the file is not reopened.
+        let ca = if upstream.ca_file.is_some() {
+            let certs = assets
+                .upstream_ca(&upstream.id)
+                .ok_or_else(|| format!("upstream {} has no validated CA assets", upstream.id))?;
+            Some(Arc::new(certs.to_vec().into_boxed_slice()))
+        } else {
+            None
+        };
         if let Some(previous) = previous
             && previous.settings == *upstream
             && previous.ca.as_deref() == ca.as_deref()
@@ -136,6 +162,7 @@ impl UpstreamPool {
                 Ok((endpoint.address, weight))
             })
             .collect::<std::result::Result<Vec<_>, SetupError>>()?;
+        let selector = Selector::build(upstream, &addresses);
         let mut endpoints = WeightedPool::new(addresses);
         if let Some(check) = &upstream.health_check {
             endpoints = endpoints.with_health_check(
@@ -145,9 +172,11 @@ impl UpstreamPool {
                     .ok_or("healthyThreshold must be positive")?,
             );
         }
+
         Ok(Arc::new(Self {
             settings: upstream.clone(),
             endpoints: Arc::new(endpoints),
+            selector,
             tls_name: upstream
                 .tls_name
                 .as_deref()
@@ -158,7 +187,7 @@ impl UpstreamPool {
         }))
     }
 
-    fn peer(&self, address: SocketAddr, timeout: Duration) -> HttpPeer {
+    fn peer(&self, address: SocketAddr, timeout: Duration, websocket: bool) -> HttpPeer {
         let mut peer = HttpPeer::new(
             address,
             self.tls_name.is_some(),
@@ -167,29 +196,66 @@ impl UpstreamPool {
         // Pingora does not include the per-peer CA in its connection reuse key.
         peer.group_key = self.group;
         peer.options.ca.clone_from(&self.ca);
-        peer.options.set_http_version(1, 1);
+        match self.settings.protocol {
+            UpstreamProtocol::Http1 => peer.options.set_http_version(1, 1),
+            // h2 via ALPN over TLS, prior-knowledge h2c otherwise (gRPC upstreams).
+            UpstreamProtocol::Http2 => peer.options.set_http_version(2, 2),
+        }
+        peer.options.http_upstream_request_policy = if websocket {
+            HttpUpstreamRequestPolicy::standard()
+        } else {
+            HttpUpstreamRequestPolicy::deny_upgrades()
+        };
         peer.options.total_connection_timeout = Some(timeout.min(Duration::from_secs(5)));
         peer.options.read_timeout = Some(timeout);
         peer.options.write_timeout = Some(timeout);
         peer
     }
 
-    fn credit_request(&self) {
+    /// Each first attempt earns `percent` credits (FR-08 route.retry.budgetPercent); a retry
+    /// costs `RETRY_COST`, so retries stay below `percent`% of requests. Bounded at 10 retries.
+    fn credit_request(&self, percent: u32) {
+        let percent = percent.clamp(1, 100) as usize;
         let _ = self
             .retry_credits
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |credits| {
-                (credits < 100).then_some(credits + 1)
+                (credits < RETRY_CREDIT_CAP).then_some((credits + percent).min(RETRY_CREDIT_CAP))
             });
     }
 
     fn spend_retry(&self) -> bool {
         self.retry_credits
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |credits| {
-                credits.checked_sub(10)
+                credits.checked_sub(RETRY_COST)
             })
             .is_ok()
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Success,
+    Failure,
+    Neutral,
+}
+
+/// Decides how the final attempt counts for the circuit breaker. Errors generated by the
+/// gateway itself (deadline 504, internal faults) and client-side aborts say nothing about the
+/// upstream's health, so they are neutral.
+fn breaker_verdict(source: Option<&ErrorSource>, status: Option<u16>) -> Verdict {
+    match (source, status) {
+        (Some(ErrorSource::Upstream), _) => Verdict::Failure,
+        (Some(ErrorSource::Downstream | ErrorSource::Internal), _) | (_, None) => Verdict::Neutral,
+        (_, Some(500..=599)) => Verdict::Failure,
+        _ => Verdict::Success,
+    }
+}
+
+/// Retry credit accounting units: one retry costs 100, one request earns `budgetPercent`.
+const RETRY_COST: usize = 100;
+const RETRY_CREDIT_CAP: usize = 1000;
+/// Budget used when a route has no explicit retry policy.
+const DEFAULT_RETRY_BUDGET_PERCENT: u32 = 10;
 
 struct Gateway {
     listener: String,
@@ -198,6 +264,10 @@ struct Gateway {
     permits: Arc<Semaphore>,
     metrics: Metrics,
     access_logger: AccessLogger,
+    registry: Arc<Registry>,
+    counters: Arc<Counters>,
+    options: Options,
+    tracer: Tracer,
 }
 
 struct RequestContext {
@@ -206,6 +276,7 @@ struct RequestContext {
     started: Instant,
     upstream_started: Option<Instant>,
     connect_started: Option<Instant>,
+    connect_duration: Option<Duration>,
     route: Option<String>,
     upstream: Option<String>,
     endpoint: Option<SocketAddr>,
@@ -213,6 +284,14 @@ struct RequestContext {
     replayable: bool,
     attempts: u8,
     body_bytes: u64,
+    conn: Option<ConnRequest>,
+    watchdog: Option<AbortOnDrop>,
+    policy: Option<Arc<RoutePolicy>>,
+    pick: Option<Pick>,
+    trace: Option<RequestTrace>,
+    /// WebSocket route whose handshake was accepted; set to the idle timeout after 101.
+    websocket: bool,
+    ws_idle: Option<Duration>,
     _permit: Option<OwnedSemaphorePermit>,
     _active: ActiveRequest,
 }
@@ -225,6 +304,7 @@ impl RequestContext {
             started: Instant::now(),
             upstream_started: None,
             connect_started: None,
+            connect_duration: None,
             route: None,
             upstream: None,
             endpoint: None,
@@ -232,6 +312,13 @@ impl RequestContext {
             replayable: false,
             attempts: 0,
             body_bytes: 0,
+            conn: None,
+            watchdog: None,
+            policy: None,
+            pick: None,
+            trace: None,
+            websocket: false,
+            ws_idle: None,
             _permit: None,
             _active: metrics.begin_request(),
         }
@@ -243,6 +330,11 @@ impl RequestContext {
     }
 
     fn remaining(&self) -> Result<Duration> {
+        // After a WebSocket upgrade the total deadline no longer applies; the route timeout
+        // bounds each idle gap instead.
+        if let Some(idle) = self.ws_idle {
+            return Ok(idle);
+        }
         self.deadline
             .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
             .filter(|remaining| !remaining.is_zero())
@@ -252,8 +344,65 @@ impl RequestContext {
     fn can_retry(&self, session: &Session) -> bool {
         self.replayable
             && self.attempts == 1
+            && self
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.max_extra_attempts)
+                .is_none_or(|extra| extra > 0)
             && session.response_written().is_none()
             && self.remaining().is_ok()
+    }
+}
+
+impl Gateway {
+    fn arm_deadline(&self, ctx: &mut RequestContext, timeout: Duration) {
+        ctx.deadline = ctx.started.checked_add(timeout);
+        if let Some(deadline) = ctx.deadline {
+            self.start_watchdog(ctx, deadline);
+        }
+    }
+
+    fn publish_breaker(&self, upstream: &str, selector: &Selector) {
+        if let Some(state) = selector.breaker_state() {
+            self.metrics.set_circuit_breaker_state(upstream, state);
+        }
+    }
+
+    /// Report a failed attempt to the balancer/breaker (used before a retry).
+    fn fail_pick(&self, ctx: &mut RequestContext) {
+        if let Some(pick) = ctx.pick.take() {
+            pick.failure();
+        }
+        if let Some(upstream) = ctx.upstream() {
+            self.publish_breaker(&upstream.settings.id, &upstream.selector);
+        }
+    }
+
+    /// Feed the final attempt's result to the breaker. Client-side aborts are neutral.
+    fn report_outcome(&self, ctx: &mut RequestContext, status: Option<u16>, error: Option<&Error>) {
+        let Some(pick) = ctx.pick.take() else {
+            return;
+        };
+        match breaker_verdict(error.map(Error::esource), status) {
+            Verdict::Failure => pick.failure(),
+            Verdict::Success => pick.success(),
+            Verdict::Neutral => drop(pick),
+        }
+        if let Some(upstream) = ctx.upstream() {
+            self.publish_breaker(&upstream.settings.id, &upstream.selector);
+        }
+    }
+
+    /// Replace the request's watchdog with one for `deadline`.
+    fn start_watchdog(&self, ctx: &mut RequestContext, deadline: Instant) {
+        ctx.watchdog = ctx.conn.as_ref().map(|conn| {
+            watchdog(
+                deadline,
+                conn.state().clone(),
+                self.options,
+                self.counters.clone(),
+            )
+        });
     }
 }
 
@@ -266,6 +415,37 @@ impl ProxyHttp for Gateway {
     }
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+        // Account for the request on its connection and arm a default end-to-end deadline
+        // before any other work, so rejected and unrouted requests are bounded too.
+        let default_timeout = Duration::from_millis(DEFAULT_TIMEOUT_MS);
+        ctx.conn = session
+            .client_addr()
+            .and_then(|peer| peer.as_inet())
+            .and_then(|peer| self.registry.get(peer))
+            .map(|state| state.begin_request());
+        self.arm_deadline(ctx, default_timeout);
+        if self.tracer.is_enabled() {
+            ctx.trace = self
+                .tracer
+                .start(single_header(session.req_header(), "traceparent"));
+        }
+        session
+            .as_downstream_mut()
+            .set_write_timeout(Some(default_timeout));
+        if !session.is_http2() {
+            session
+                .as_downstream_mut()
+                .set_read_timeout(Some(default_timeout));
+        }
+
+        // Admission precedes header inspection and routing: every request, routed or not,
+        // holds an in-flight permit while it is being served or rejected.
+        let Ok(permit) = self.permits.clone().try_acquire_owned() else {
+            Counters::bump(&self.counters.admission_rejected);
+            return reject(session, 503).await;
+        };
+        ctx._permit = Some(permit);
+
         let request = session.req_header();
         let limits = &ctx.snapshot.value.limits;
         if header_bytes(request) > limits.max_header_bytes {
@@ -283,29 +463,67 @@ impl ProxyHttp for Gateway {
         let Some(authority) = request_authority(request, self.default_port) else {
             return reject(session, 400).await;
         };
-        let route =
-            match ctx
-                .snapshot
-                .value
-                .routes
-                .find(&self.listener, authority, request.uri.path())
-            {
-                Ok(Some(route)) => route,
-                Ok(None) => return reject(session, 404).await,
-                Err(_) => return reject(session, 400).await,
-            };
-        ctx.route = Some(route.id.clone());
-        let Ok(permit) = self.permits.clone().try_acquire_owned() else {
-            return reject(session, 503).await;
+        let snapshot = ctx.snapshot.clone();
+        let route = match snapshot
+            .value
+            .routes
+            .find(&self.listener, authority, request.uri.path())
+        {
+            Ok(Some(route)) => route,
+            Ok(None) => return reject(session, 404).await,
+            Err(_) => return reject(session, 400).await,
         };
-
-        ctx._permit = Some(permit);
+        ctx.route = Some(route.id.clone());
         ctx.upstream = Some(route.upstream.clone());
+        match upgrade_request(session.req_header(), session.is_http2()) {
+            Upgrade::None => {}
+            Upgrade::WebSocket if route.websocket => ctx.websocket = true,
+            // FR-15: only an explicit, well-formed WebSocket upgrade on an opted-in route.
+            Upgrade::WebSocket | Upgrade::Other => return reject(session, 400).await,
+        }
         let timeout = Duration::from_millis(route.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
-        ctx.deadline = Instant::now().checked_add(timeout);
+        // The route deadline replaces the default and runs from request start.
+        let started = ctx.started;
+        ctx.deadline = started.checked_add(timeout);
+        if let Some(deadline) = ctx.deadline {
+            self.start_watchdog(ctx, deadline);
+        }
         ctx.replayable = request.method.is_idempotent() && session.is_body_empty();
-        session.as_downstream_mut().set_read_timeout(Some(timeout));
-        session.as_downstream_mut().set_write_timeout(Some(timeout));
+        let remaining = ctx.remaining()?;
+        session
+            .as_downstream_mut()
+            .set_read_timeout(Some(remaining));
+        session
+            .as_downstream_mut()
+            .set_write_timeout(Some(remaining));
+
+        // Policy phases (TDD section 10): authentication, then rate limiting.
+        if let Some(policy) = snapshot.value.policies.routes.get(&route.id).cloned() {
+            ctx.policy = Some(policy.clone());
+            if let Some(jwt) = &policy.jwt
+                && let Err(error) = authenticate(jwt, session.req_header())
+            {
+                self.metrics
+                    .record_policy_reject(PolicyRejectReason::from_label(error.reason()));
+                return reject_policy(session, &error.outcome()).await;
+            }
+            if let Some(limiter) = &policy.limiter {
+                let request = session.req_header();
+                let ip = session
+                    .client_addr()
+                    .and_then(|peer| peer.as_inet())
+                    .map(|peer| peer.ip());
+                let value = limiter
+                    .key_header()
+                    .and_then(|name| request.headers.get(name))
+                    .and_then(|value| value.to_str().ok());
+                let outcome = limiter.check_now(&limiter.key_for(ip, value)).outcome();
+                if !outcome.is_allow() {
+                    self.metrics.record_rate_limited(Some(&route.id));
+                    return reject_policy(session, &outcome).await;
+                }
+            }
+        }
         Ok(false)
     }
 
@@ -318,7 +536,7 @@ impl ProxyHttp for Gateway {
     ) -> Result<()> {
         if let Some(chunk) = body {
             ctx.body_bytes = ctx.body_bytes.saturating_add(chunk.len() as u64);
-            if ctx.body_bytes > ctx.snapshot.value.limits.max_body_bytes {
+            if !ctx.websocket && ctx.body_bytes > ctx.snapshot.value.limits.max_body_bytes {
                 return Err(Error::explain(HTTPStatus(413), "request body too large"));
             }
         }
@@ -338,13 +556,24 @@ impl ProxyHttp for Gateway {
             .ok_or_else(|| Error::explain(InternalError, "upstream missing from route snapshot"))?;
         let timeout = ctx.remaining()?;
         if ctx.attempts == 0 {
-            upstream.credit_request();
+            upstream.credit_request(
+                ctx.policy
+                    .as_ref()
+                    .and_then(|policy| policy.budget_percent)
+                    .unwrap_or(DEFAULT_RETRY_BUDGET_PERCENT),
+            );
         }
-        let address = upstream
-            .endpoints
-            .select()
-            .ok_or_else(|| Error::explain(HTTPStatus(503), "no available upstream endpoint"))?;
-        let peer = upstream.peer(address, timeout);
+        let picked = upstream.selector.pick(&upstream.endpoints);
+        self.publish_breaker(&upstream.settings.id, &upstream.selector);
+        let pick = picked.map_err(|error| match error {
+            PickError::NoEndpoint => {
+                Error::explain(HTTPStatus(503), "no available upstream endpoint")
+            }
+            PickError::CircuitOpen => Error::explain(HTTPStatus(503), "upstream circuit open"),
+        })?;
+        let address = pick.address();
+        let peer = upstream.peer(address, timeout, ctx.websocket);
+        ctx.pick = Some(pick);
         let now = Instant::now();
         ctx.upstream_started.get_or_insert(now);
         ctx.connect_started = Some(now);
@@ -357,7 +586,7 @@ impl ProxyHttp for Gateway {
         &self,
         _session: &mut Session,
         request: &mut RequestHeader,
-        _ctx: &mut Self::CTX,
+        ctx: &mut Self::CTX,
     ) -> Result<()> {
         let untrusted = request
             .headers
@@ -370,6 +599,16 @@ impl ProxyHttp for Gateway {
             .collect::<Vec<_>>();
         for name in &untrusted {
             request.remove_header(name);
+        }
+        if let Some(policy) = &ctx.policy {
+            policy.request.apply_request(request);
+        }
+        if let Some(trace) = &ctx.trace {
+            // Always replace: the gateway is a hop in the trace. `tracestate` is not
+            // propagated, so a stale one must not accompany the new parent id.
+            request.remove_header("traceparent");
+            request.remove_header("tracestate");
+            request.insert_header("traceparent", trace.traceparent())?;
         }
         Ok(())
     }
@@ -389,7 +628,9 @@ impl ProxyHttp for Gateway {
                 upstream.endpoints.record_connection_success(endpoint);
             }
             if let Some(started) = ctx.connect_started {
-                self.metrics.record_upstream_connect(started.elapsed());
+                let elapsed = started.elapsed();
+                ctx.connect_duration = Some(elapsed);
+                self.metrics.record_upstream_connect(elapsed);
             }
         }
         Ok(())
@@ -398,9 +639,17 @@ impl ProxyHttp for Gateway {
     async fn response_filter(
         &self,
         session: &mut Session,
-        _response: &mut ResponseHeader,
+        response: &mut ResponseHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
+        if let Some(policy) = &ctx.policy {
+            policy.response.apply_response(response);
+        }
+        if ctx.websocket && response.status.as_u16() == 101 {
+            ctx.ws_idle = ctx.remaining().ok();
+            ctx.deadline = None;
+            ctx.watchdog = None;
+        }
         session
             .as_downstream_mut()
             .set_write_timeout(Some(ctx.remaining()?));
@@ -437,6 +686,9 @@ impl ProxyHttp for Gateway {
         } else {
             false
         };
+        if retry {
+            self.fail_pick(ctx);
+        }
         error.set_retry(retry);
         error
     }
@@ -454,6 +706,9 @@ impl ProxyHttp for Gateway {
             && matches!(error.etype(), ReadError | WriteError | ConnectionClosed)
             && ctx.can_retry(session)
             && ctx.upstream().is_some_and(UpstreamPool::spend_retry);
+        if retry {
+            self.fail_pick(ctx);
+        }
         error.set_retry(retry);
         error
     }
@@ -496,6 +751,7 @@ impl ProxyHttp for Gateway {
             .response_written()
             .map(|response| response.status.as_u16());
         let elapsed = ctx.started.elapsed();
+        self.report_outcome(ctx, status, error);
         self.metrics.record_request(
             ctx.route.as_deref(),
             session.req_header().method.as_str(),
@@ -511,6 +767,30 @@ impl ProxyHttp for Gateway {
             (_, Some(_)) => Some(ErrorClass::Internal),
             _ => None,
         };
+        if let Some(trace) = ctx.trace.take() {
+            self.tracer.finish(
+                trace,
+                &RequestSpanInfo {
+                    route: ctx.route.as_deref(),
+                    revision: ctx.snapshot.revision,
+                    upstream: ctx.upstream.as_deref(),
+                    method: session.req_header().method.as_str(),
+                    status,
+                    total: elapsed,
+                    upstream_connect: match (ctx.connect_started, ctx.upstream_started) {
+                        (Some(connect), Some(_)) => {
+                            Some(ctx.connect_duration.unwrap_or_else(|| connect.elapsed()))
+                        }
+                        _ => None,
+                    },
+                    upstream_started_after: ctx
+                        .upstream_started
+                        .map(|started| started.saturating_duration_since(ctx.started)),
+                    upstream_duration: ctx.upstream_started.map(|started| started.elapsed()),
+                    error_class: error_class.map(error_class_label),
+                },
+            );
+        }
         self.access_logger.log(&AccessLog {
             request_id: ctx.id,
             route: ctx.route.as_deref(),
@@ -523,6 +803,96 @@ impl ProxyHttp for Gateway {
             error_class,
         });
     }
+}
+
+fn error_class_label(class: ErrorClass) -> &'static str {
+    match class {
+        ErrorClass::Client => "client",
+        ErrorClass::Upstream => "upstream",
+        ErrorClass::Timeout => "timeout",
+        ErrorClass::Internal => "internal",
+        ErrorClass::Cancelled => "cancelled",
+    }
+}
+
+/// The header's value when it appears exactly once and is valid text.
+fn single_header<'a>(request: &'a RequestHeader, name: &str) -> Option<&'a str> {
+    let mut values = request.headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+enum Upgrade {
+    None,
+    WebSocket,
+    Other,
+}
+
+/// Classify HTTP/1 protocol-upgrade intent. Anything other than one clean
+/// `Connection: upgrade` + `Upgrade: websocket` GET over HTTP/1.1 is `Other`.
+fn upgrade_request(request: &RequestHeader, http2: bool) -> Upgrade {
+    if !request.headers.contains_key("upgrade") {
+        return Upgrade::None;
+    }
+    let websocket = !http2
+        && request.method == http::Method::GET
+        && single_header(request, "upgrade")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+        && request
+            .headers
+            .get_all("connection")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+    if websocket {
+        Upgrade::WebSocket
+    } else {
+        Upgrade::Other
+    }
+}
+
+fn authenticate(
+    jwt: &ferrum_policy::JwtVerifier,
+    request: &RequestHeader,
+) -> std::result::Result<(), AuthError> {
+    let mut values = request.headers.get_all(jwt.header_name()).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(AuthError::Malformed);
+    }
+    let value = first
+        .map(|value| value.to_str().map_err(|_| AuthError::Malformed))
+        .transpose()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    jwt.authenticate(value, now).map(|_| ())
+}
+
+async fn reject_policy(session: &mut Session, outcome: &PolicyOutcome) -> Result<bool> {
+    let mut response = ResponseHeader::build(outcome.status(), Some(3))?;
+    match outcome {
+        PolicyOutcome::Unauthorized { www_authenticate } => {
+            response.insert_header("www-authenticate", www_authenticate.as_str())?;
+        }
+        PolicyOutcome::TooManyRequests { retry_after_secs } => {
+            response.insert_header("retry-after", retry_after_secs.to_string())?;
+        }
+        _ => {}
+    }
+    response.insert_header("content-length", "0")?;
+    session.set_keepalive(None);
+    session
+        .as_downstream_mut()
+        .write_error_response(response, Bytes::new())
+        .await?;
+    Ok(true)
 }
 
 async fn reject(session: &mut Session, status: u16) -> Result<bool> {
@@ -568,15 +938,52 @@ fn request_authority(request: &RequestHeader, default_port: u16) -> Option<&str>
 }
 
 /// Start the configured listeners using a prevalidated standalone configuration.
-pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
+///
+/// `assets` must come from the same `ferrum_config::load_with_assets` call that produced
+/// `config`, so the applied TLS state is exactly the bounded bytes that were validated.
+pub fn run(
+    config: Config,
+    assets: TlsAssets,
+    path: &Path,
+    extras: Extras,
+) -> std::result::Result<(), SetupError> {
     let operations_address = metrics_address()?;
-    let snapshot = Snapshot::compile(&config, None)?;
+    let options = Options::from_env()?;
+    let counters = Arc::new(Counters::default());
+    let readiness = Arc::new(Readiness::new(config.listeners.len()));
+    let handshakes = Arc::new(Semaphore::new(config.limits.max_connections.clamp(1, 256)));
+    let snapshot = Snapshot::compile(&config, &assets, None)?;
     let (probe_tx, probe_rx) = watch::channel(snapshot.probe_targets());
+    let (stores_tx, stores_rx) = watch::channel(snapshot.policies.stores.clone());
     let (stop_accepting, drain) = watch::channel(false);
     let permits = Arc::new(Semaphore::new(config.limits.max_in_flight));
     let connections = Arc::new(Semaphore::new(config.limits.max_connections));
-    let revisions = Arc::new(RevisionManager::new(snapshot, 5));
-    let metrics = Metrics::new(1);
+    let metrics = Metrics::new(extras.plane.start_revision());
+    let tracer = match config.telemetry.as_ref().and_then(|t| t.otel.as_ref()) {
+        Some(otel) if otel.enabled => Tracer::new(
+            &TracingConfig::new(
+                otel.endpoint.clone(),
+                otel.sampling_ratio,
+                otel.queue_size,
+                Duration::from_millis(otel.timeout_ms),
+            ),
+            metrics.clone(),
+        )?,
+        _ => Tracer::disabled(),
+    };
+    let Extras {
+        plane,
+        reload: reload_hook,
+        extensions,
+    } = extras;
+    // When the config service owns revision numbering (admin enabled), `run` is given the
+    // revision it recovered via `ProxyPlane::start_revision`; otherwise start at 1.
+    let revisions = Arc::new(RevisionManager::restore(
+        plane.start_revision(),
+        snapshot,
+        Vec::new(),
+        5,
+    ));
     let access_logger = AccessLogger::stderr(&metrics)?;
     let mut server = Server::new_with_opt_and_conf(
         None,
@@ -591,19 +998,47 @@ pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
         "ferrum-health",
         HealthService::new(probe_rx),
     ));
-    let reload = ReloadService {
-        path: std::path::absolute(path)?,
+    server.add_service(background_service(
+        "ferrum-jwks",
+        JwksService::new(stores_rx),
+    ));
+    let immutables = Immutables {
         listeners: config.listeners.clone(),
         max_in_flight: config.limits.max_in_flight,
         max_connections: config.limits.max_connections,
+    };
+    plane.attach(PlaneInner {
         revisions: revisions.clone(),
-        probe_tx,
+        probe_tx: probe_tx.clone(),
+        stores_tx: stores_tx.clone(),
+        metrics: metrics.clone(),
+        immutables: immutables.clone(),
+        permits: permits.clone(),
+        readiness: readiness.clone(),
+        counters: counters.clone(),
+    });
+    for (name, extension) in extensions {
+        server.add_service(background_service(
+            &name,
+            ExtensionService {
+                plane: plane.clone(),
+                extension,
+            },
+        ));
+    }
+    let reload = ReloadService {
+        path: std::path::absolute(path)?,
+        immutables: immutables.clone(),
+        hook: reload_hook,
+        revisions: revisions.clone(),
+        probe_tx: probe_tx.clone(),
+        stores_tx: stores_tx.clone(),
         metrics: metrics.clone(),
     };
     server.add_service(background_service("ferrum-reload", reload));
 
     let mut listener_handles = Vec::with_capacity(config.listeners.len());
-    for (index, listener) in config.listeners.into_iter().enumerate() {
+    for listener in config.listeners {
         let tls = match listener.protocol {
             ListenerProtocol::Http => None,
             ListenerProtocol::Https => {
@@ -611,13 +1046,11 @@ pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
                     .tls
                     .as_ref()
                     .ok_or("HTTPS listener is missing TLS settings")?;
-                Some(tls_acceptor(
-                    references,
-                    &format!("listeners[{index}].tls"),
-                )?)
+                Some(tls_acceptor(&assets, &listener.name, references)?)
             }
         };
 
+        let registry = Arc::new(Registry::default());
         let gateway = Gateway {
             listener: listener.name,
             default_port: if tls.is_some() { 443 } else { 80 },
@@ -625,13 +1058,20 @@ pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
             permits: permits.clone(),
             metrics: metrics.clone(),
             access_logger: access_logger.clone(),
+            registry: registry.clone(),
+            counters: counters.clone(),
+            options,
+            tracer: tracer.clone(),
         };
         let name = format!("ferrum-{}", gateway.listener);
-        let mut options = HttpServerOptions::default();
-        options.keepalive_request_limit = Some(1_000);
-        options.h2_idle_timeout = Some(Duration::from_secs(60));
+        let mut server_options = HttpServerOptions::default();
+        server_options.keepalive_request_limit = Some(1_000);
+        // Cleartext h2 (prior knowledge) so gRPC works on plain listeners; TLS listeners
+        // negotiate h2 via ALPN.
+        server_options.h2c = true;
+        server_options.h2_idle_timeout = Some(Duration::from_secs(60));
         let mut proxy = http_proxy(&server.configuration, gateway);
-        proxy.server_options = Some(options);
+        proxy.server_options = Some(server_options);
         let service = BoundListener::bind(
             name,
             listener.bind,
@@ -639,6 +1079,13 @@ pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
             tls,
             connections.clone(),
             Some(drain.clone()),
+            Some(Guards {
+                registry,
+                counters: counters.clone(),
+                options,
+                readiness: readiness.clone(),
+                handshakes: handshakes.clone(),
+            }),
         )?;
         listener_handles.push(server.add_service(service));
     }
@@ -650,9 +1097,12 @@ pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
                 metrics,
                 revisions,
                 permits: permits.clone(),
+                readiness: readiness.clone(),
+                counters: counters.clone(),
             },
             None,
             Arc::new(Semaphore::new(16)),
+            None,
             None,
         )?;
         server
@@ -665,7 +1115,181 @@ pub fn run(config: Config, path: &Path) -> std::result::Result<(), SetupError> {
             permits,
             capacity: config.limits.max_in_flight,
             stop_accepting,
+            grace: options.shutdown_grace,
+            tracer,
         }),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    // FR-14: gateway-generated 5xx (e.g. the route deadline's 504) must not trip the breaker.
+    #[test]
+    fn local_errors_are_breaker_neutral() {
+        assert_eq!(
+            breaker_verdict(Some(&ErrorSource::Internal), Some(504)),
+            Verdict::Neutral
+        );
+        assert_eq!(
+            breaker_verdict(Some(&ErrorSource::Downstream), Some(504)),
+            Verdict::Neutral
+        );
+        assert_eq!(
+            breaker_verdict(Some(&ErrorSource::Upstream), Some(502)),
+            Verdict::Failure
+        );
+        assert_eq!(breaker_verdict(None, Some(503)), Verdict::Failure);
+        assert_eq!(breaker_verdict(None, Some(200)), Verdict::Success);
+        assert_eq!(breaker_verdict(None, None), Verdict::Neutral);
+    }
+
+    // FR-08: route.retry.budgetPercent controls how many retries the credit budget allows.
+    #[test]
+    fn retry_budget_follows_budget_percent() {
+        let upstream = Upstream {
+            id: "u".into(),
+            endpoints: vec![ferrum_model::Endpoint {
+                address: "127.0.0.1:9001".parse().unwrap(),
+                weight: 1,
+            }],
+            tls: false,
+            tls_name: None,
+            ca_file: None,
+            health_check: None,
+            circuit_breaker: None,
+            load_balancing: Default::default(),
+            protocol: Default::default(),
+        };
+        let pool = UpstreamPool::compile(&upstream, &TlsAssets::default(), None).unwrap();
+        let retries_for = |percent: u32| {
+            let before = pool.retry_credits.swap(0, Ordering::Relaxed);
+            let _ = before;
+            let mut allowed = 0;
+            for _ in 0..1000 {
+                pool.credit_request(percent);
+                if pool.spend_retry() {
+                    allowed += 1;
+                }
+            }
+            allowed
+        };
+        assert_eq!(retries_for(10), 100);
+        assert_eq!(retries_for(50), 500);
+        assert_eq!(retries_for(100), 1000);
+    }
+
+    fn request(uri: &str, hosts: &[&str]) -> Option<RequestHeader> {
+        let mut request = RequestHeader::build("GET", b"/", None).ok()?;
+        request.set_uri(uri.parse().ok()?);
+        for host in hosts {
+            request.append_header("host", *host).ok()?;
+        }
+        Some(request)
+    }
+
+    #[test]
+    fn mismatched_authority_and_host_are_rejected() {
+        // Security regression: absolute-URI authority must agree with Host (TDD section 14).
+        let ambiguous = request("http://a.example/x", &["b.example"]).unwrap();
+        assert_eq!(request_authority(&ambiguous, 80), None);
+        let duplicate = request("/x", &["a.example", "a.example"]).unwrap();
+        assert_eq!(request_authority(&duplicate, 80), None);
+        let agreeing = request("http://a.example:80/x", &["a.example"]).unwrap();
+        assert_eq!(request_authority(&agreeing, 80), Some("a.example:80"));
+    }
+
+    fn ws_request(method: &str, headers: &[(&str, &str)]) -> RequestHeader {
+        let mut request = RequestHeader::build(method, b"/ws", None).unwrap();
+        for (name, value) in headers {
+            request.append_header(name.to_string(), *value).unwrap();
+        }
+        request
+    }
+
+    #[test]
+    fn upgrade_classification_accepts_only_clean_websocket_handshakes() {
+        // FR-15: anything but one `Upgrade: websocket` + `Connection: upgrade` GET on h1 is refused.
+        let good = [
+            ("upgrade", "WebSocket"),
+            ("connection", "keep-alive, Upgrade"),
+        ];
+        assert!(matches!(
+            upgrade_request(&ws_request("GET", &good), false),
+            Upgrade::WebSocket
+        ));
+        assert!(matches!(
+            upgrade_request(&ws_request("GET", &[]), false),
+            Upgrade::None
+        ));
+        assert!(matches!(
+            upgrade_request(&ws_request("POST", &good), false),
+            Upgrade::Other
+        ));
+        assert!(matches!(
+            upgrade_request(&ws_request("GET", &good), true),
+            Upgrade::Other
+        ));
+        let h2c = [("upgrade", "h2c"), ("connection", "upgrade")];
+        assert!(matches!(
+            upgrade_request(&ws_request("GET", &h2c), false),
+            Upgrade::Other
+        ));
+        let no_connection = [("upgrade", "websocket")];
+        assert!(matches!(
+            upgrade_request(&ws_request("GET", &no_connection), false),
+            Upgrade::Other
+        ));
+        let two = [
+            ("upgrade", "websocket"),
+            ("upgrade", "websocket"),
+            ("connection", "upgrade"),
+        ];
+        assert!(matches!(
+            upgrade_request(&ws_request("GET", &two), false),
+            Upgrade::Other
+        ));
+    }
+
+    #[test]
+    fn single_header_rejects_duplicates() {
+        let one = ws_request("GET", &[("traceparent", "a")]);
+        assert_eq!(single_header(&one, "traceparent"), Some("a"));
+        let two = ws_request("GET", &[("traceparent", "a"), ("traceparent", "b")]);
+        assert_eq!(single_header(&two, "traceparent"), None);
+    }
+
+    #[test]
+    fn plane_refuses_work_before_the_data_plane_exists() {
+        let plane = ProxyPlane::new();
+        assert!(!plane.is_ready());
+        assert!(plane.render_metrics().is_empty());
+        let config = ferrum_config::parse(
+            br#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[{"name":"l","bind":"127.0.0.1:1","protocol":"http"}],"routes":[],"upstreams":[]}"#,
+        )
+        .unwrap();
+        assert!(plane.install(2, &config).is_err());
+        assert!(plane.preflight(&config).is_err());
+    }
+
+    proptest! {
+        // Fuzz-style: arbitrary host and target text never panics and never yields an
+        // authority when two different Host values or a conflicting authority are present.
+        #[test]
+        fn authority_resolution_never_panics(host in "\\PC{0,64}", other in "\\PC{0,64}", path in "\\PC{0,64}") {
+            if let Some(req) = request(&format!("/{path}"), &[host.as_str()]) {
+                let _ = request_authority(&req, 80);
+                let _ = header_bytes(&req);
+            }
+            if let Some(req) = request("/x", &[host.as_str(), other.as_str()]) {
+                prop_assert_eq!(request_authority(&req, 80), None);
+            }
+            if let Some(req) = request(&format!("http://{host}/x"), &[other.as_str()]) {
+                let _ = request_authority(&req, 80);
+            }
+        }
+    }
 }

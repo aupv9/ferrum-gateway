@@ -33,6 +33,13 @@ jobs:
       - run: ./target/debug/ferrum --version
       - run: python3 -B tests/integration/standalone_smoke.py target/debug/ferrum
       - run: python3 -B tests/integration/health_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/failure_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/lifecycle_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/policy_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/retry_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/admin_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/otel_smoke.py target/debug/ferrum
+      - run: python3 -B tests/security/security_suite.py target/debug/ferrum
       - name: Test Pingora HTTP and TLS
         run: |
           cargo build --locked -p ferrum-proxy --example pingora_spike

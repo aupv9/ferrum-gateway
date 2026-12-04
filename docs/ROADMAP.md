@@ -72,3 +72,19 @@ HTTP cache 4–8 weeks; distributed quota 3–5 weeks; WASM 6–10 weeks; L4 TCP
 
 ## Go/no-go criteria
 M0: no blocker in core library, build and protocol path. v0.1: reliable standalone under measurable load, security and stability gates. v0.2: demonstrably safe auth/quota behavior. v0.3: official conformance evidence for advertised profile. If gates fail, delay milestone rather than relax requirements silently.
+
+## Status and evidence (updated after the v0.2 integration)
+
+Evidence is a test name or command; "partial" lists what is missing. Nothing below is claimed
+without a passing test.
+
+| Item | Status | Evidence / gap |
+|---|---|---|
+| F-018 JWT/JWKS (FR-12) | done | `ferrum-policy` 39 tests; `tests/integration/policy_smoke.py` (rotation by file + SIGHUP). Gap: https JWKS fetch has no real-TLS test; no max key age |
+| F-019 local quota (FR-13) | done | `ferrum-policy` ratelimit tests; `policy_smoke.py` (429, Retry-After, refill, metric) |
+| F-020 admin API and audit (FR-14) | done, loopback/unix only | `ferrum-admin/tests/api.rs` (18); `tests/integration/admin_smoke.py`; [admin-api.md](admin-api.md). Gap: admin mTLS and remote bind not implemented (refused at startup); single token, no RBAC |
+| F-021 circuit breaker and LB options | done | `ferrum-upstream` 17 tests; `policy_smoke.py` open/half-open/close and least-active. |
+| F-022 OTel (FR-15 part) | done for http collectors | `ferrum-telemetry` 20 tests; `tests/integration/otel_smoke.py` (traceparent propagation, export, flush on SIGTERM, dead collector, ratio 0). Gap: https OTLP untested |
+| F-022 WebSocket and gRPC (FR-15) | qualified for the matrix in [configuration.md](configuration.md) | `cargo test -p ferrum-bin --test fr15` (11 tests). Gap: gRPC to TLS upstream, gRPC-Web, RFC 8441 not tested/claimed |
+| F-023 v0.2 qualification | open | needs soak, benchmark and security review of the v0.2 surface on Linux amd64/arm64 |
+| CLI exit codes | done | `crates/ferrum-bin/tests/check.rs` |
