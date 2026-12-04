@@ -13,6 +13,7 @@ use crate::{
     SetupError, Snapshot,
     health::ProbeTarget,
     plane::{Immutables, ReloadHook},
+    tls::{TlsCandidate, TlsState},
 };
 
 pub(crate) struct ReloadService {
@@ -23,6 +24,7 @@ pub(crate) struct ReloadService {
     pub probe_tx: watch::Sender<Arc<[ProbeTarget]>>,
     pub stores_tx: watch::Sender<Vec<Arc<ferrum_policy::JwksStore>>>,
     pub metrics: Metrics,
+    pub tls: TlsState,
 }
 
 impl ReloadService {
@@ -45,13 +47,17 @@ impl ReloadService {
             let (config, assets) = ferrum_config::load_with_assets(path)?;
             ferrum_config::validate_assets(&config)?;
             immutables.check(&config)?;
-            Snapshot::compile(&config, &assets, Some(&current.value))
+            let snapshot = Snapshot::compile(&config, &assets, Some(&current.value))?;
+            let tls = TlsCandidate::compile(&config, &assets)?;
+            Ok::<_, SetupError>((snapshot, tls))
         })
         .await??;
+        let (candidate, tls) = candidate;
 
         let targets = candidate.probe_targets();
         let stores = candidate.policies.stores.clone();
         let revision = self.revisions.publish(expected, candidate)?.revision;
+        self.tls.swap(tls, &self.metrics);
         self.probe_tx.send_replace(targets);
         self.stores_tx.send_replace(stores);
         Ok(revision)

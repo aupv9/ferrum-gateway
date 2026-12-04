@@ -31,7 +31,68 @@ bad admin token, unrecoverable state) or abnormal runtime failure; **2** usage e
 ## Top level
 
 `listeners`, `routes`, `upstreams`, `limits`, and the optional `admin` and `telemetry`
-sections. Listener, `limits.maxInFlight` and `limits.maxConnections` changes need a restart.
+sections. Changing the listener set, a listener's `name`, `bind` or `protocol`, `limits.maxInFlight`
+or `limits.maxConnections` needs a restart. Listener TLS material does not (see below).
+
+## HTTPS listeners and certificates (FR-04)
+
+An `https` listener takes `tls` with one of these shapes (both may be combined):
+
+```yaml
+tls:                                  # legacy single certificate, unchanged
+  certFile: server-chain.pem
+  keyFile: server-key.pem
+```
+
+```yaml
+tls:
+  strictSni: false                    # default false
+  certificates:                       # up to 64 per listener (legacy pair included)
+    - certFile: api-chain.pem         # PEM chain, leaf first; key unencrypted PEM
+      keyFile: api-key.pem
+      hosts: [api.example.com]        # optional; default: the leaf's SAN DNS names
+    - certFile: wild-chain.pem
+      keyFile: wild-key.pem           # hosts default to e.g. "*.example.com"
+    - certFile: fallback-chain.pem
+      keyFile: fallback-key.pem
+      default: true                   # served without SNI or for an unmatched name
+```
+
+- **Default certificate**: the legacy `certFile`/`keyFile` pair if present; otherwise the entry
+  with `default: true`; otherwise the first entry. `default: true` together with the legacy pair,
+  or on more than one entry, is rejected. A default certificate may have no names.
+- **Hosts**: when `hosts` is omitted they are the leaf's SAN DNS names (the CN is used only when
+  there are no SAN DNS names). Explicit `hosts` must each be covered by a SAN (an exact SAN, or a
+  `*.` SAN for exactly one label; `*.example.com` may only be listed if the SAN is
+  `*.example.com`). A non-default certificate with no names is rejected.
+- **Matching**: case-insensitive, one trailing dot ignored; an exact name beats a wildcard;
+  `*.example.com` matches exactly one extra label (`a.example.com`, not `example.com` or
+  `a.b.example.com`). The same name on two certificates of one listener is rejected.
+- **Unmatched SNI / no SNI**: the default certificate is served. With `strictSni: true` an
+  unmatched, present SNI name aborts the handshake (`unrecognized_name`); a client that sends no
+  SNI still gets the default.
+- **Validation** (`ferrum check`, startup, SIGHUP, admin): unparsable PEM, key that does not match
+  the leaf, a leaf outside its validity period, files over 1 MiB, more than 64 certificates and
+  duplicate names are rejected with a field path such as
+  `listeners[0].tls.certificates[1].keyFile`. Each file is read once; the applied state is built
+  from those validated bytes and never from a second open.
+- **Hot swap**: certificate content rotated in place under the same path, added/removed
+  certificates, changed `hosts` and `strictSni` are applied by SIGHUP and by the admin API
+  (`PUT /v1/config`, rollback) without restarting listeners. The new TLS contexts are compiled
+  before anything is published; if any part fails, both the previous routing snapshot and the
+  previous certificates stay active (SIGHUP counts `reload_total{result="failure"}`; the admin API
+  answers 422 before committing). Established connections keep their negotiated session, new
+  handshakes use the new certificates. Certificate paths appear in admin config views; key
+  material never does.
+- **Rotation caveats**: certificate content is read from the configured paths at each apply, so a
+  rollback re-applies the *current* file contents with the old configuration, not the old
+  certificate bytes. TLS session tickets are keyed per listener at startup and are not rotated
+  with certificates; a client holding a ticket may resume until it expires (restart to
+  invalidate). Routing and certificates are published one after the other (writers are
+  serialized), so a handshake in that instant may see new routes with the old certificate.
+- **Metrics**: `tls_certificate_expiry_timestamp_seconds{listener}` (earliest leaf `notAfter` per
+  HTTPS listener, Unix seconds) and `tls_certificate_reloads_total` (applied changes to a
+  listener's served certificate set). No hostname labels.
 
 ## Routes
 

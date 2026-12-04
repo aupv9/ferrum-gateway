@@ -7,12 +7,10 @@ use std::{collections::HashSet, net::SocketAddr, path::Path};
 
 use ferrum_model::{
     AdminConfig, CircuitBreaker, Config, HeaderRules, HeaderTransforms, JwksConfig, JwtAuth,
-    ListenerTls, OtelConfig, RateLimit, RateLimitKey, RetryPolicy, Route, dns_name,
+    OtelConfig, RateLimit, RateLimitKey, RetryPolicy, Route, dns_name,
 };
 
-use crate::{
-    ConfigError, MAX_PEM_BYTES, read_certificates, read_limited, read_listener_credentials,
-};
+use crate::{ConfigError, MAX_PEM_BYTES, read_certificates, read_credentials, read_limited};
 
 pub const MAX_HEADER_RULES: usize = 32;
 pub const MAX_HEADER_NAME_BYTES: usize = 128;
@@ -544,13 +542,7 @@ pub fn validate_assets(config: &Config) -> Result<()> {
     if let Some(admin) = &config.admin {
         check_secret_file(&admin.auth_token_file, "admin.authTokenFile")?;
         if let Some(mtls) = &admin.mtls {
-            read_listener_credentials(
-                &ListenerTls {
-                    cert_file: mtls.cert_file.clone(),
-                    key_file: mtls.key_file.clone(),
-                },
-                "admin.mtls",
-            )?;
+            read_credentials(&mtls.cert_file, &mtls.key_file, "admin.mtls")?;
             read_certificates(&mtls.client_ca_file, "admin.mtls.clientCaFile")?;
         }
         if let Some(dir) = &admin.persistence_dir

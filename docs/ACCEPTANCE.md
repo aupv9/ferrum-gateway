@@ -9,10 +9,10 @@ exists yet; see "Not done".
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked          # 175 tests
+cargo test --workspace --all-features --locked          # 193 tests
 cargo build -p ferrum-bin --locked --examples
 cd tests/integration
-for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke otel_smoke retry_smoke; do
+for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke otel_smoke retry_smoke tls_sni_smoke; do
   python3 -B $t.py ../../target/debug/ferrum || break; done
 python3 -B pingora_smoke.py ../../target/debug/examples/pingora_spike
 cd ../security && python3 -B security_suite.py ../../target/debug/ferrum   # ALL SECURITY CASES PASSED
@@ -27,7 +27,7 @@ cd ../security && python3 -B security_suite.py ../../target/debug/ferrum   # ALL
 | FR-01 | Config validation (`ferrum check`) | Met | `cargo test -p ferrum-bin --test check` (5); `ferrum-config` tests (35); `lifecycle_smoke.py` check_bind_failures |
 | FR-02 | HTTP/1.1 + HTTPS/H2 reverse proxy | Met | `standalone_smoke.py`, `pingora_smoke.py`, `security_suite.py` (framing, duplicate Content-Length) |
 | FR-03 | Host/path routing, segment-prefix boundary | Met | `cargo test -p ferrum-router` (6); `standalone_smoke.py` (`/api` vs `/apix`); `ferrum-proxy/tests/parse_fuzz.rs` |
-| FR-04 | TLS termination and upstream verification | **Partial** | Upstream verify (untrusted CA, wrong host rejected): `pingora_smoke.py`, `security_suite.py`. Missing: SNI selection among several certs and live cert hot-swap (one cert/key pair per listener, applied at start and SIGHUP) |
+| FR-04 | TLS and SNI | Met | Upstream verify (untrusted CA, wrong host rejected): `pingora_smoke.py`, `security_suite.py`. SNI selection (exact, wildcard, default, no SNI, `strictSni`), h2 via ALPN on selected contexts, in-place certificate rotation by SIGHUP and by admin PUT/rollback with an established connection surviving, rejected invalid replacement with old certs kept: `tls_sni_smoke.py`. Unit: `ferrum-config` `tls_certificates` (14), `ferrum-proxy` `tls::tests` (4). Gaps: no Linux run; rotation of the admin mTLS listener certificate is not hot (admin mTLS is not implemented) |
 | FR-05 | Weighted RR and least-active balancing | Met | `ferrum-upstream` tests (`distributes_ten_thousand_requests_one_to_three`, `select_excluding_finds_low_weight_endpoint`); `standalone_smoke.py`; `policy_smoke.py` |
 | FR-06 | Active/passive health checks | Met | `health_smoke.py` |
 | FR-07 | Timeouts, slowloris, connection/handshake budgets | Met locally | `security_suite.py`, `failure_smoke.py` (connection cap), `ferrum-proxy` budget tests. Linux / 10k-connection evidence missing |
@@ -50,6 +50,9 @@ cd ../security && python3 -B security_suite.py ../../target/debug/ferrum   # ALL
 | `retry.budgetPercent` ignored | per-route percent drives retry credit | `retry_budget_follows_budget_percent`, `retry_smoke.py` |
 | Admin `GET /v1/config` could not be PUT back (JWT `tokenSource` object redacted as a string) | redaction only masks scalar values | `redact` unit test; verified by the demo below |
 | Revision committed before data plane applies it | **Not changed, by design**: committed vs applied is documented (TDD); `/v1/status` and `/readyz` show the gap, the next successful write fixes forward (`status_and_readyz_report_apply_failure_as_503`) | existing |
+| FR-04 review: TLS session tickets survive certificate rotation (low) | **Not changed, documented**: resumed sessions keep the old trust until the ticket lifetime ends; restart to invalidate. Not a medium+ issue (`strictSni` is still enforced on resumption) | n/a |
+| FR-04 review: routing publish and TLS swap not one atomic step (low) | **Rejected as a defect**: all writers (admin PUT/rollback and SIGHUP via the reload hook) hold the config service writer mutex, so publish/swap pairs cannot interleave; only a microsecond window of new routes with old certs remains, documented | n/a |
+| FR-04 review: rollback re-reads certificate files, not old bytes (low) | **Not changed, documented**: rollback restores configuration (paths, hosts, `strictSni`); certificate content is re-read from those paths | n/a |
 | Rate limit only after JWT; header-keyed buckets attacker-chosen; no admin token throttling; unix socket chmod window | **Not changed** (low severity, hardening). Use `key: clientIp`/`route` for abuse-prone routes; admin is loopback/unix only; use a high-entropy token | n/a |
 
 ## 4. Quick-start demo (5 minutes)
@@ -97,7 +100,6 @@ Clean up: `pkill -f 'ferrum run'; pkill -f 'http.server 9001'; rm -rf /tmp/ferru
 
 ## 5. Not done / out of scope
 
-- **FR-04 gaps**: SNI-based certificate selection and hot-swap without reload. Needs a model change (multiple certs per listener) and a Pingora TLS callback.
 - **v0.3 Kubernetes**: Gateway API controller, CRDs, Helm. Not started (`ferrum-controller` crate is reserved).
 - **v0.4 multi-tenancy**: tenant isolation, quotas, RBAC. Not started.
 - **72-hour soak**: `tests/integration/soak.py` exists but was not run; needs a Linux host.

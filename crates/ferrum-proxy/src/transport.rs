@@ -1,14 +1,12 @@
 use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use ferrum_config::TlsAssets;
-use ferrum_model::ListenerTls;
 use pingora::{
     apps::ServerApp,
     protocols::{Stream, l4::stream::Stream as TcpStream, tls},
     server::{ListenFds, ShutdownWatch},
     services::{ServiceReadyNotifier, ServiceWithDependents, listening::Service},
-    tls::ssl::{AlpnError, SslAcceptor, SslMethod, select_next_proto},
+    tls::ssl::SslAcceptor,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{
@@ -21,33 +19,6 @@ use crate::{
     SetupError,
     budget::{ConnState, Counters, Options, Readiness, Registry, monitor},
 };
-
-/// Build the listener TLS acceptor from the chain and key that config validation parsed
-/// from its single bounded read; the files are not opened again.
-pub(crate) fn tls_acceptor(
-    assets: &TlsAssets,
-    listener: &str,
-    _settings: &ListenerTls,
-) -> Result<SslAcceptor, SetupError> {
-    let (chain, key) = assets
-        .listener(listener)
-        .ok_or_else(|| format!("listener {listener} has no validated TLS assets"))?;
-    let key = key.clone();
-    let chain = chain.clone();
-    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
-    let mut chain = chain.into_iter();
-    let leaf = chain.next().expect("validated chain contains a leaf");
-    builder.set_certificate(&leaf)?;
-    for intermediate in chain {
-        builder.add_extra_chain_cert(intermediate)?;
-    }
-    builder.set_private_key(&key)?;
-    builder.check_private_key()?;
-    builder.set_alpn_select_callback(|_, protocols| {
-        select_next_proto(b"\x02h2\x08http/1.1", protocols).ok_or(AlpnError::NOACK)
-    });
-    Ok(builder.build())
-}
 
 pub(crate) struct BoundListener<A> {
     name: String,

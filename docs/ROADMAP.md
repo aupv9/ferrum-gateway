@@ -39,6 +39,7 @@ Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks cont
 | F-020 admin API and audit | 6 | F-011,F-017 | FR-14 |
 | F-021 circuit breaker and LB options | 4 | F-009 | failure recovery tests |
 | F-022 OTel and gRPC/WebSocket | 6 | F-013,F-017 | FR-15 and bounded exporters |
+| FR-04 SNI and certificate hot swap | done | `ferrum-config` `tls_certificates` tests; `ferrum-proxy` `tls::tests`; `tests/integration/tls_sni_smoke.py`; [configuration.md](configuration.md#https-listeners-and-certificates-fr-04) |
 | F-023 v0.2 qualification | 5 | F-018–022 | release gates |
 | F-024 kube controller and watch | 8 | F-017 | idempotent reconcile |
 | F-025 Gateway API mapping | 8 | F-024 | route semantics tests |

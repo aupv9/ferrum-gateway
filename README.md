@@ -39,7 +39,7 @@ Build the binary, then run each script with its path. CI runs all of them.
 
 ```sh
 cargo build --workspace --all-features --locked
-for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke otel_smoke retry_smoke; do
+for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke otel_smoke retry_smoke tls_sni_smoke; do
   python3 -B tests/integration/$t.py target/debug/ferrum
 done
 python3 -B tests/security/security_suite.py target/debug/ferrum

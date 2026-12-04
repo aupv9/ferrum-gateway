@@ -18,6 +18,7 @@ use crate::{
     budget::{Counters, Readiness},
     health::ProbeTarget,
     operations::render_metrics,
+    tls::{TlsCandidate, TlsState},
 };
 
 /// Immutable startup facts a candidate configuration must keep.
@@ -30,13 +31,18 @@ pub(crate) struct Immutables {
 
 impl Immutables {
     pub(crate) fn check(&self, config: &Config) -> Result<(), SetupError> {
-        if config.listeners.len() != self.listeners.len()
-            || config
-                .listeners
-                .iter()
-                .any(|candidate| !self.listeners.contains(candidate))
-        {
-            return Err("listener configuration changed; restart the process".into());
+        // Only the listener set and each listener's bind address and protocol are immutable.
+        // TLS material (certificates, hosts, strictSni) is recompiled and swapped live.
+        let same_shape = config.listeners.len() == self.listeners.len()
+            && config.listeners.iter().all(|candidate| {
+                self.listeners.iter().any(|current| {
+                    current.name == candidate.name
+                        && current.bind == candidate.bind
+                        && current.protocol == candidate.protocol
+                })
+            });
+        if !same_shape {
+            return Err("listener name, bind or protocol changed; restart the process".into());
         }
         if config.limits.max_in_flight != self.max_in_flight {
             return Err("limits.maxInFlight changed; restart the process".into());
@@ -57,6 +63,7 @@ pub(crate) struct PlaneInner {
     pub permits: Arc<Semaphore>,
     pub readiness: Arc<Readiness>,
     pub counters: Arc<Counters>,
+    pub tls: TlsState,
 }
 
 /// Cloneable handle that `ferrum_proxy::run` fills in once the data plane exists.
@@ -101,7 +108,8 @@ impl ProxyPlane {
         inner.immutables.check(config).map_err(|e| e.to_string())?;
         let assets = ferrum_config::collect_assets(config).map_err(|e| e.to_string())?;
         let current = inner.revisions.current();
-        Snapshot::compile(config, &assets, Some(&current.value))
+        Snapshot::compile(config, &assets, Some(&current.value)).map_err(|e| e.to_string())?;
+        TlsCandidate::compile(config, &assets)
             .map(drop)
             .map_err(|e| e.to_string())
     }
@@ -112,14 +120,19 @@ impl ProxyPlane {
         inner.immutables.check(config).map_err(|e| e.to_string())?;
         let assets = ferrum_config::collect_assets(config).map_err(|e| e.to_string())?;
         let current = inner.revisions.current();
+        // Everything fallible (routing snapshot and TLS contexts) is compiled before anything
+        // is published, so a failure leaves the old snapshot and old certificates active.
         let candidate =
             Snapshot::compile(config, &assets, Some(&current.value)).map_err(|e| e.to_string())?;
+        let tls = TlsCandidate::compile(config, &assets).map_err(|e| e.to_string())?;
         let targets = candidate.probe_targets();
         let stores = candidate.policies.stores.clone();
         inner
             .revisions
             .publish_at(revision, candidate)
             .map_err(|e| e.to_string())?;
+        // Infallible swap right after the routing snapshot is published.
+        inner.tls.swap(tls, &inner.metrics);
         inner.probe_tx.send_replace(targets);
         inner.stores_tx.send_replace(stores);
         inner.metrics.set_revision(revision);

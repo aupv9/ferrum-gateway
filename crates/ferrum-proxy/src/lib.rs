@@ -7,6 +7,7 @@ mod operations;
 mod plane;
 mod policy;
 mod reload;
+mod tls;
 mod transport;
 
 use std::{
@@ -56,7 +57,8 @@ pub use plane::{Extension, Extras, ProxyPlane, ReloadHook};
 use plane::{ExtensionService, Immutables, PlaneInner};
 use policy::{JwksService, Policies, RoutePolicy};
 use reload::ReloadService;
-use transport::{BoundListener, Guards, tls_acceptor};
+use tls::{TlsCandidate, listener_acceptor};
+use transport::{BoundListener, Guards};
 
 type SetupError = Box<dyn StdError + Send + Sync>;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -953,6 +955,7 @@ pub fn run(
     let readiness = Arc::new(Readiness::new(config.listeners.len()));
     let handshakes = Arc::new(Semaphore::new(config.limits.max_connections.clamp(1, 256)));
     let snapshot = Snapshot::compile(&config, &assets, None)?;
+    let tls_state = TlsCandidate::compile(&config, &assets)?.into_state();
     let (probe_tx, probe_rx) = watch::channel(snapshot.probe_targets());
     let (stores_tx, stores_rx) = watch::channel(snapshot.policies.stores.clone());
     let (stop_accepting, drain) = watch::channel(false);
@@ -984,6 +987,7 @@ pub fn run(
         Vec::new(),
         5,
     ));
+    tls_state.record_expiry(&metrics);
     let access_logger = AccessLogger::stderr(&metrics)?;
     let mut server = Server::new_with_opt_and_conf(
         None,
@@ -1016,6 +1020,7 @@ pub fn run(
         permits: permits.clone(),
         readiness: readiness.clone(),
         counters: counters.clone(),
+        tls: tls_state.clone(),
     });
     for (name, extension) in extensions {
         server.add_service(background_service(
@@ -1034,6 +1039,7 @@ pub fn run(
         probe_tx: probe_tx.clone(),
         stores_tx: stores_tx.clone(),
         metrics: metrics.clone(),
+        tls: tls_state.clone(),
     };
     server.add_service(background_service("ferrum-reload", reload));
 
@@ -1042,11 +1048,13 @@ pub fn run(
         let tls = match listener.protocol {
             ListenerProtocol::Http => None,
             ListenerProtocol::Https => {
-                let references = listener
-                    .tls
-                    .as_ref()
-                    .ok_or("HTTPS listener is missing TLS settings")?;
-                Some(tls_acceptor(&assets, &listener.name, references)?)
+                let handle = tls_state
+                    .handle(&listener.name)
+                    .ok_or("HTTPS listener has no TLS state")?;
+                let certificates = assets
+                    .listener(&listener.name)
+                    .ok_or("HTTPS listener has no validated TLS assets")?;
+                Some(listener_acceptor(handle, certificates)?)
             }
         };
 

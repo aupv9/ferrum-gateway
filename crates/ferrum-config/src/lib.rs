@@ -24,6 +24,7 @@ use ferrum_model::{
 use ferrum_router::RouteIndex;
 use openssl::{
     asn1::Asn1Time,
+    nid::Nid,
     pkey::{PKey, Private},
     x509::X509,
 };
@@ -32,6 +33,10 @@ use serde_saphyr::{Error as YamlError, MergeKeyPolicy};
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_ROUTES: usize = 10_000;
 const MAX_PEM_BYTES: usize = 1024 * 1024;
+/// Certificates (legacy pair included) one HTTPS listener may carry.
+pub const MAX_LISTENER_CERTIFICATES: usize = 64;
+/// Names one certificate may serve on a listener.
+pub const MAX_CERTIFICATE_HOSTS: usize = 256;
 const MAX_IN_FLIGHT: usize = usize::MAX >> 3;
 
 #[derive(Debug)]
@@ -73,14 +78,48 @@ pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
 /// validated is the state that is published, with no second open of the files.
 #[derive(Clone, Debug, Default)]
 pub struct TlsAssets {
-    listeners: HashMap<String, (Vec<X509>, PKey<Private>)>,
+    listeners: HashMap<String, ListenerCertificates>,
     upstream_cas: HashMap<String, Vec<X509>>,
 }
 
+/// One validated server certificate of an HTTPS listener.
+#[derive(Clone, Debug)]
+pub struct ServerCertificate {
+    /// Certificate chain, leaf first.
+    pub chain: Vec<X509>,
+    pub key: PKey<Private>,
+    /// Normalised (lowercase) exact names or single-label wildcards (`*.example.com`) this
+    /// certificate is selected for. Empty only for a default certificate without names.
+    pub hosts: Vec<String>,
+    /// Leaf `notAfter` as seconds since the Unix epoch.
+    pub not_after: i64,
+}
+
+/// All validated certificates of one HTTPS listener.
+#[derive(Clone, Debug)]
+pub struct ListenerCertificates {
+    pub certificates: Vec<ServerCertificate>,
+    /// Index into `certificates` served without SNI or for an unmatched name.
+    pub default: usize,
+    pub strict_sni: bool,
+}
+
+impl ListenerCertificates {
+    /// Earliest leaf expiry across the listener's certificates (seconds since the epoch).
+    pub fn earliest_not_after(&self) -> Option<i64> {
+        self.certificates.iter().map(|c| c.not_after).min()
+    }
+}
+
 impl TlsAssets {
-    /// Certificate chain (leaf first) and key for the named HTTPS listener.
-    pub fn listener(&self, name: &str) -> Option<&(Vec<X509>, PKey<Private>)> {
+    /// Validated certificates for the named HTTPS listener.
+    pub fn listener(&self, name: &str) -> Option<&ListenerCertificates> {
         self.listeners.get(name)
+    }
+
+    /// Names of the HTTPS listeners that have validated certificates.
+    pub fn listener_names(&self) -> impl Iterator<Item = &str> {
+        self.listeners.keys().map(String::as_str)
     }
 
     /// Trusted CA certificates for the named upstream, when it configures `caFile`.
@@ -97,8 +136,16 @@ pub fn load_with_assets(path: impl AsRef<Path>) -> Result<(Config, TlsAssets), C
     if let Some(base) = path.parent() {
         for listener in &mut config.listeners {
             if let Some(tls) = &mut listener.tls {
-                resolve_path(base, &mut tls.cert_file);
-                resolve_path(base, &mut tls.key_file);
+                if let Some(path) = &mut tls.cert_file {
+                    resolve_path(base, path);
+                }
+                if let Some(path) = &mut tls.key_file {
+                    resolve_path(base, path);
+                }
+                for certificate in &mut tls.certificates {
+                    resolve_path(base, &mut certificate.cert_file);
+                    resolve_path(base, &mut certificate.key_file);
+                }
             }
         }
         for route in &mut config.routes {
@@ -342,8 +389,8 @@ fn validate_listeners<'a>(
         match (&listener.protocol, &listener.tls) {
             (ListenerProtocol::Http, None) => {}
             (ListenerProtocol::Https, Some(tls)) => {
-                let credentials = read_listener_credentials(tls, &format!("{base}.tls"))?;
-                assets.listeners.insert(listener.name.clone(), credentials);
+                let certificates = read_listener_tls(tls, &format!("{base}.tls"))?;
+                assets.listeners.insert(listener.name.clone(), certificates);
             }
             (ListenerProtocol::Http, Some(_)) => {
                 return Err(ConfigError::new(
@@ -354,7 +401,7 @@ fn validate_listeners<'a>(
             (ListenerProtocol::Https, None) => {
                 return Err(ConfigError::new(
                     format!("{base}.tls"),
-                    "HTTPS requires certFile and keyFile",
+                    "HTTPS requires certFile and keyFile, or certificates",
                 ));
             }
         }
@@ -483,13 +530,221 @@ fn validate_upstream_tls(
     Ok(())
 }
 
+/// Read and validate every certificate of one HTTPS listener (single bounded read each).
+fn read_listener_tls(tls: &ListenerTls, base: &str) -> Result<ListenerCertificates, ConfigError> {
+    let legacy = match (&tls.cert_file, &tls.key_file) {
+        (Some(cert), Some(key)) => Some((cert, key)),
+        (None, None) => None,
+        (Some(_), None) => {
+            return Err(ConfigError::new(
+                format!("{base}.keyFile"),
+                "certFile requires keyFile",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(ConfigError::new(
+                format!("{base}.certFile"),
+                "keyFile requires certFile",
+            ));
+        }
+    };
+    let total = tls.certificates.len() + usize::from(legacy.is_some());
+    if total == 0 {
+        return Err(ConfigError::new(
+            base,
+            "expected certFile and keyFile, or certificates",
+        ));
+    }
+    if total > MAX_LISTENER_CERTIFICATES {
+        return Err(ConfigError::new(
+            format!("{base}.certificates"),
+            format!("expected at most {MAX_LISTENER_CERTIFICATES} certificates per listener"),
+        ));
+    }
+    let mut default = None;
+    for (index, entry) in tls.certificates.iter().enumerate() {
+        if !entry.default {
+            continue;
+        }
+        if legacy.is_some() || default.is_some() {
+            return Err(ConfigError::new(
+                format!("{base}.certificates[{index}].default"),
+                "the listener already has a default certificate",
+            ));
+        }
+        default = Some(index);
+    }
+    // Legacy pair is entry 0 when present; otherwise the marked or first entry is default.
+    let default = default.unwrap_or(0);
+
+    let mut certificates = Vec::with_capacity(total);
+    let mut owners: HashMap<String, usize> = HashMap::new();
+    let mut sources: Vec<(String, Option<&[String]>)> = Vec::with_capacity(total);
+    let mut files: Vec<(&Path, &Path)> = Vec::with_capacity(total);
+    if let Some((cert, key)) = legacy {
+        sources.push((base.to_owned(), None));
+        files.push((cert, key));
+    }
+    for (index, entry) in tls.certificates.iter().enumerate() {
+        sources.push((
+            format!("{base}.certificates[{index}]"),
+            Some(entry.hosts.as_slice()),
+        ));
+        files.push((&entry.cert_file, &entry.key_file));
+    }
+    for (position, ((field_base, explicit), (cert_file, key_file))) in
+        sources.iter().zip(files).enumerate()
+    {
+        let (chain, key) = read_credentials(cert_file, key_file, field_base)?;
+        let names = certificate_names(&chain[0]);
+        let is_default = position == default;
+        let (hosts, hosts_field) = match explicit {
+            Some(hosts) if !hosts.is_empty() => {
+                (explicit_hosts(hosts, &names, field_base)?, "hosts")
+            }
+            _ => {
+                if names.len() > MAX_CERTIFICATE_HOSTS {
+                    return Err(ConfigError::new(
+                        format!("{field_base}.certFile"),
+                        format!(
+                            "certificate lists more than {MAX_CERTIFICATE_HOSTS} names; set hosts"
+                        ),
+                    ));
+                }
+                (names, "certFile")
+            }
+        };
+        if hosts.is_empty() && !is_default {
+            return Err(ConfigError::new(
+                format!("{field_base}.certFile"),
+                "certificate has no DNS names and is not the default certificate",
+            ));
+        }
+        for host in &hosts {
+            if owners
+                .insert(host.clone(), position)
+                .is_some_and(|prior| prior != position)
+            {
+                return Err(ConfigError::new(
+                    format!("{field_base}.{hosts_field}"),
+                    format!("host {host} is already served by another certificate"),
+                ));
+            }
+        }
+        let not_after = not_after_epoch(&chain[0]).ok_or_else(|| {
+            ConfigError::new(format!("{field_base}.certFile"), "unreadable notAfter")
+        })?;
+        certificates.push(ServerCertificate {
+            chain,
+            key,
+            hosts,
+            not_after,
+        });
+    }
+    Ok(ListenerCertificates {
+        certificates,
+        default,
+        strict_sni: tls.strict_sni,
+    })
+}
+
+/// Normalise a host pattern: lowercase exact DNS name or `*.` plus a DNS name with a dot.
+pub fn normalize_host_pattern(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let lower = lower.strip_suffix('.').unwrap_or(&lower);
+    match lower.strip_prefix("*.") {
+        Some(rest) => (rest.contains('.') && dns_name(rest).is_some()).then(|| lower.to_owned()),
+        None => dns_name(lower).map(str::to_owned),
+    }
+}
+
+/// True when certificate name `name` (exact or `*.` wildcard) covers `host` (exact or the
+/// identical wildcard).
+fn name_covers(name: &str, host: &str) -> bool {
+    if name == host {
+        return true;
+    }
+    match (name.strip_prefix("*."), host.split_once('.')) {
+        (Some(suffix), Some((label, rest))) => label != "*" && !label.is_empty() && rest == suffix,
+        _ => false,
+    }
+}
+
+fn explicit_hosts(
+    requested: &[String],
+    names: &[String],
+    base: &str,
+) -> Result<Vec<String>, ConfigError> {
+    if requested.len() > MAX_CERTIFICATE_HOSTS {
+        return Err(ConfigError::new(
+            format!("{base}.hosts"),
+            format!("expected at most {MAX_CERTIFICATE_HOSTS} hosts"),
+        ));
+    }
+    let mut hosts: Vec<String> = Vec::with_capacity(requested.len());
+    for (index, host) in requested.iter().enumerate() {
+        let field = format!("{base}.hosts[{index}]");
+        let Some(host) = normalize_host_pattern(host) else {
+            return Err(ConfigError::new(
+                field,
+                "expected a DNS name or a single-label wildcard such as *.example.com",
+            ));
+        };
+        if !names.iter().any(|name| name_covers(name, &host)) {
+            return Err(ConfigError::new(
+                field,
+                "host is not covered by the certificate's subject alternative names",
+            ));
+        }
+        if hosts.contains(&host) {
+            return Err(ConfigError::new(field, "duplicate host"));
+        }
+        hosts.push(host);
+    }
+    Ok(hosts)
+}
+
+/// SAN DNS names of the leaf, or its CN only when it has no SAN DNS names.
+fn certificate_names(leaf: &X509) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(alternatives) = leaf.subject_alt_names() {
+        for name in alternatives.iter().filter_map(|name| name.dnsname()) {
+            if let Some(name) = normalize_host_pattern(name)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+    }
+    if names.is_empty() {
+        for entry in leaf.subject_name().entries_by_nid(Nid::COMMONNAME) {
+            let Ok(common) = entry.data().to_string() else {
+                continue;
+            };
+            if let Some(name) = normalize_host_pattern(&common)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+fn not_after_epoch(leaf: &X509) -> Option<i64> {
+    let epoch = Asn1Time::from_unix(0).ok()?;
+    let diff = epoch.diff(leaf.not_after()).ok()?;
+    Some(i64::from(diff.days) * 86_400 + i64::from(diff.secs))
+}
+
 /// Read a size-bounded PEM chain and its matching, unencrypted private key.
-pub fn read_listener_credentials(
-    tls: &ListenerTls,
+pub fn read_credentials(
+    cert_file: &Path,
+    key_file: &Path,
     base: &str,
 ) -> Result<(Vec<X509>, PKey<Private>), ConfigError> {
     let cert_field = format!("{base}.certFile");
-    let certificates = read_certificates(&tls.cert_file, &cert_field)?;
+    let certificates = read_certificates(cert_file, &cert_field)?;
     let leaf = &certificates[0];
     let now = Asn1Time::days_from_now(0)
         .map_err(|_| ConfigError::new(&cert_field, "could not read current certificate time"))?;
@@ -511,7 +766,7 @@ pub fn read_listener_credentials(
         .public_key()
         .map_err(|_| ConfigError::new(&cert_field, "certificate has no usable public key"))?;
     let key_field = format!("{base}.keyFile");
-    let key_bytes = read_limited(&tls.key_file, MAX_PEM_BYTES, &key_field)?;
+    let key_bytes = read_limited(key_file, MAX_PEM_BYTES, &key_field)?;
     let private_key = PKey::private_key_from_pem_callback(&key_bytes, |_| Ok(0))
         .map_err(|_| ConfigError::new(&key_field, "expected an unencrypted PEM private key"))?;
     if !public_key.public_eq(&private_key) {

@@ -65,13 +65,17 @@ fn applied_tls_state_survives_file_replacement_after_validation() {
     let config_path = dir.path().join("ferrum.yaml");
     fs::write(&config_path, CONFIG).unwrap();
     let (_, assets) = load_with_assets(&config_path).unwrap();
-    let before = assets.listener("https").unwrap().0[0].to_der().unwrap();
+    let before = assets.listener("https").unwrap().certificates[0].chain[0]
+        .to_der()
+        .unwrap();
 
     fs::write(dir.path().join("cert.pem"), b"garbage").unwrap();
     fs::write(dir.path().join("key.pem"), vec![b'x'; 3 << 20]).unwrap();
     fs::write(dir.path().join("ca.pem"), vec![b'x'; 3 << 20]).unwrap();
 
-    let after = assets.listener("https").unwrap().0[0].to_der().unwrap();
+    let after = assets.listener("https").unwrap().certificates[0].chain[0]
+        .to_der()
+        .unwrap();
     assert_eq!(before, after);
     assert_eq!(assets.upstream_ca("u").unwrap().len(), 1);
     assert!(assets.listener("missing").is_none());

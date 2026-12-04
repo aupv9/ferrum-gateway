@@ -159,6 +159,7 @@ struct Observations {
     rate_limited_overflow: u64,
     breakers: BTreeMap<String, u8>,
     breaker_overflow: u8,
+    cert_expiry: BTreeMap<String, i64>,
     routes: BTreeMap<String, RequestCounts>,
     unmatched: RequestCounts,
     overflow: RequestCounts,
@@ -191,6 +192,7 @@ struct State {
     healthy_endpoints: AtomicU64,
     reload_success: AtomicU64,
     reload_failure: AtomicU64,
+    tls_reloads: AtomicU64,
     dropped_logs: AtomicU64,
     policy_rejects: [AtomicU64; POLICY_REASONS.len()],
     spans_exported: AtomicU64,
@@ -261,6 +263,26 @@ impl Metrics {
             &self.0.reload_failure
         };
         count.fetch_add(1, Relaxed);
+    }
+
+    /// Count one applied change of a listener's served certificate set.
+    pub fn record_tls_reload(&self) {
+        self.0.tls_reloads.fetch_add(1, Relaxed);
+    }
+
+    /// Earliest leaf `notAfter` (Unix seconds) among a listener's certificates. Labelled by
+    /// listener name only (a startup-fixed, bounded set); never by hostname.
+    pub fn set_certificate_expiry(&self, listener: &str, not_after: i64) {
+        let mut observations = self.observations();
+        match safe_id(Some(listener)) {
+            Some(id)
+                if observations.cert_expiry.contains_key(id)
+                    || observations.cert_expiry.len() < MAX_UPSTREAM_LABELS =>
+            {
+                observations.cert_expiry.insert(id.to_owned(), not_after);
+            }
+            _ => {}
+        }
     }
 
     pub fn set_healthy_endpoints(&self, count: u64) {
@@ -389,6 +411,26 @@ impl Metrics {
             self.0.reload_failure.load(Relaxed)
         )
         .unwrap();
+        scalar(
+            &mut output,
+            "tls_certificate_reloads_total",
+            "counter",
+            "Applied changes to a listener's certificate set.",
+            &self.0.tls_reloads,
+        );
+        metadata(
+            &mut output,
+            "tls_certificate_expiry_timestamp_seconds",
+            "gauge",
+            "Earliest certificate notAfter per HTTPS listener, Unix seconds.",
+        );
+        for (listener, not_after) in &self.observations().cert_expiry {
+            writeln!(
+                output,
+                "tls_certificate_expiry_timestamp_seconds{{listener=\"{listener}\"}} {not_after}"
+            )
+            .unwrap();
+        }
         metadata(
             &mut output,
             "policy_reject_total",
@@ -496,6 +538,9 @@ mod tests {
         metrics.set_healthy_endpoints(3);
         metrics.record_reload(true);
         metrics.record_reload(false);
+        metrics.record_tls_reload();
+        metrics.set_certificate_expiry("public", 1_900_000_000);
+        metrics.set_certificate_expiry("public", 1_900_000_001);
         let output = metrics.render_prometheus();
         for line in [
             "requests_total{route=\"orders\",method_class=\"read\",status_class=\"2xx\"} 1",
@@ -512,6 +557,8 @@ mod tests {
             "config_revision 7",
             "reload_total{result=\"success\"} 1",
             "reload_total{result=\"failure\"} 1",
+            "tls_certificate_reloads_total 1",
+            "tls_certificate_expiry_timestamp_seconds{listener=\"public\"} 1900000001",
         ] {
             assert!(
                 output.lines().any(|sample| sample == line),

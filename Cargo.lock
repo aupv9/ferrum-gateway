@@ -644,6 +644,7 @@ dependencies = [
 name = "ferrum-proxy"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "bytes",
  "ferrum-config",

@@ -164,8 +164,8 @@ fn https_assets_resolve_from_config_directory_and_must_match() {
     .unwrap();
     let config = load(&config_path).unwrap();
     let tls = config.listeners[0].tls.as_ref().unwrap();
-    assert_eq!(tls.cert_file, cert_path);
-    assert_eq!(tls.key_file, key_path);
+    assert_eq!(tls.cert_file.as_deref(), Some(cert_path.as_path()));
+    assert_eq!(tls.key_file.as_deref(), Some(key_path.as_path()));
 
     let other_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
     fs::write(&key_path, other_key.private_key_to_pem_pkcs8().unwrap()).unwrap();

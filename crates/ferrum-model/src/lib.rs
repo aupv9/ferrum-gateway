@@ -44,8 +44,34 @@ pub enum ListenerProtocol {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListenerTls {
+    /// Legacy single-certificate form. When set together with `key_file` this is the
+    /// listener's default certificate (served without SNI or for an unmatched name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<PathBuf>,
+    /// Additional (or, without the legacy pair, all) certificates selected by SNI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificates: Vec<ListenerCertificate>,
+    /// Abort the handshake for an SNI name no certificate serves, instead of presenting
+    /// the default certificate.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strict_sni: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListenerCertificate {
     pub cert_file: PathBuf,
     pub key_file: PathBuf,
+    /// Names served by this certificate; default: the certificate's SAN DNS names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// Mark this certificate as the default. Not allowed together with the legacy
+    /// certFile/keyFile pair (which is then the default); without either marker the first
+    /// entry is the default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
