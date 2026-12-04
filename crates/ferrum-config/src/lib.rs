@@ -81,6 +81,8 @@ pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
 pub struct TlsAssets {
     listeners: HashMap<String, ListenerCertificates>,
     upstream_cas: HashMap<String, Vec<X509>>,
+    /// Previously validated material reused instead of re-reading files (rollback).
+    reuse: Option<Box<TlsAssets>>,
 }
 
 /// One validated server certificate of an HTTPS listener.
@@ -203,6 +205,33 @@ pub fn collect_assets(config: &Config) -> Result<TlsAssets, ConfigError> {
     Ok(assets)
 }
 
+/// Validate `config` against previously validated (retained) TLS material instead of the files
+/// on disk: the retained certificates must still be inside their validity period, and files
+/// that have since been rotated, replaced or deleted are not consulted. Listeners or upstream
+/// CAs the retained set does not cover are read from disk as usual.
+pub fn revalidate_retained(
+    config: &Config,
+    retained: &TlsAssets,
+) -> Result<TlsAssets, ConfigError> {
+    let mut assets = TlsAssets {
+        reuse: Some(Box::new(TlsAssets {
+            listeners: retained.listeners.clone(),
+            upstream_cas: retained.upstream_cas.clone(),
+            reuse: None,
+        })),
+        ..TlsAssets::default()
+    };
+    validate_with_assets(config, &mut assets)?;
+    assets.reuse = None;
+    Ok(assets)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// Parse and validate an in-memory configuration. Relative file references use the working directory.
 pub fn parse(bytes: &[u8]) -> Result<Config, ConfigError> {
     let config = decode(bytes)?;
@@ -299,6 +328,7 @@ pub fn validate_route_fragment(
     route: &ferrum_model::Route,
     upstream_exists: &dyn Fn(&str) -> bool,
 ) -> Result<(), ConfigError> {
+    validate_scope(route, "route")?;
     v03::validate_route(route, "route", upstream_exists)?;
     if route.timeout_ms == Some(0) {
         return Err(ConfigError::new(
@@ -307,6 +337,16 @@ pub fn validate_route_fragment(
         ));
     }
     v02::validate_route(route, "route")
+}
+
+/// The listener-isolation scope is a host pattern (`Route::scope`).
+fn validate_scope(route: &ferrum_model::Route, base: &str) -> Result<(), ConfigError> {
+    match route.scope.as_deref() {
+        Some(scope) => ferrum_model::parse_route_host(scope)
+            .map(|_| ())
+            .map_err(|message| ConfigError::new(format!("{base}.scope"), message)),
+        None => Ok(()),
+    }
 }
 
 fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), ConfigError> {
@@ -337,6 +377,7 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
                 "listener does not exist",
             ));
         }
+        validate_scope(route, &base)?;
         v03::validate_route(route, &base, &|id| upstreams.contains(id))?;
         if route.timeout_ms == Some(0) {
             return Err(ConfigError::new(
@@ -415,7 +456,24 @@ fn validate_listeners<'a>(
         match (&listener.protocol, &listener.tls) {
             (ListenerProtocol::Http, None) => {}
             (ListenerProtocol::Https, Some(tls)) => {
-                let certificates = read_listener_tls(tls, &format!("{base}.tls"))?;
+                let reused = assets
+                    .reuse
+                    .as_ref()
+                    .and_then(|r| r.listeners.get(&listener.name))
+                    .cloned();
+                let certificates = match reused {
+                    Some(certificates) => {
+                        let now = unix_now();
+                        if certificates.certificates.iter().any(|c| c.not_after <= now) {
+                            return Err(ConfigError::new(
+                                format!("{base}.tls.certFile"),
+                                "certificate is outside its validity period",
+                            ));
+                        }
+                        certificates
+                    }
+                    None => read_listener_tls(tls, &format!("{base}.tls"))?,
+                };
                 assets.listeners.insert(listener.name.clone(), certificates);
             }
             (ListenerProtocol::Http, Some(_)) => {
@@ -537,7 +595,15 @@ fn validate_upstream_tls(
             ));
         }
         if let Some(ca_file) = &upstream.ca_file {
-            let certificates = read_certificates(ca_file, &format!("{base}.caFile"))?;
+            let reused = assets
+                .reuse
+                .as_ref()
+                .and_then(|r| r.upstream_cas.get(&upstream.id))
+                .cloned();
+            let certificates = match reused {
+                Some(certificates) => certificates,
+                None => read_certificates(ca_file, &format!("{base}.caFile"))?,
+            };
             assets
                 .upstream_cas
                 .insert(upstream.id.clone(), certificates);
@@ -845,4 +911,26 @@ fn read_limited(path: &Path, limit: usize, field: &str) -> Result<Vec<u8>, Confi
         ));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn config(scope: &str) -> Result<Config, ConfigError> {
+        let yaml = format!(
+            "apiVersion: ferrum.io/v1alpha1\nlisteners:\n  - {{name: public, bind: '0.0.0.0:8080', protocol: http}}\nroutes:\n  - {{id: r, listener: public, host: '*', pathPrefix: /a, upstream: u, scope: '{scope}'}}\nupstreams:\n  - {{id: u, endpoints: [{{address: '127.0.0.1:9001', weight: 1}}]}}\n"
+        );
+        parse(yaml.as_bytes())
+    }
+
+    // GatewayHTTPListenerIsolation: the scope is a host pattern.
+    #[test]
+    fn fr16_ext_route_scope_must_be_a_host_pattern() {
+        for good in ["*", "*.example.com", "abc.foo.example.com"] {
+            validate(&config(good).unwrap()).unwrap();
+        }
+        let error = config("not a host").unwrap_err();
+        assert_eq!(error.field(), "routes[0].scope");
+    }
 }

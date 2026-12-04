@@ -317,4 +317,122 @@ mod tests {
             "http://example.com/a/b?x=1&y=%20"
         );
     }
+    fn go_redirect(
+        scheme: Option<RedirectScheme>,
+        port: Option<u16>,
+        listener_https: bool,
+        listener_port: u16,
+    ) -> String {
+        let redirect = RouteRedirect {
+            scheme,
+            hostname: Some("example.org".into()),
+            port,
+            path: None,
+            status_code: 302,
+        };
+        let facts = RequestFacts {
+            https: listener_https,
+            listener_port,
+            host: "app.test",
+            path: "/p",
+            query: None,
+        };
+        location(&redirect, "/p", &facts)
+    }
+
+    // HTTPRoutePortRedirect / HTTPRouteSchemeRedirect / GatewayPort8080
+    // (conformance httproute-redirect-port-and-scheme.go, all three Gateways)
+    #[test]
+    fn fr16_ext_redirect_port_and_scheme_matrix_matches_conformance() {
+        use RedirectScheme::{Http, Https};
+        type Case = (bool, u16, Option<RedirectScheme>, Option<u16>, &'static str);
+        let cases: &[Case] = &[
+            // http listener on 80
+            (false, 80, None, None, "http://example.org/p"),
+            (false, 80, None, Some(80), "http://example.org/p"),
+            (false, 80, None, Some(8080), "http://example.org:8080/p"),
+            (false, 80, Some(Https), None, "https://example.org/p"),
+            (false, 80, Some(Https), Some(443), "https://example.org/p"),
+            (
+                false,
+                80,
+                Some(Https),
+                Some(8443),
+                "https://example.org:8443/p",
+            ),
+            // http listener on 8080 keeps its port unless told otherwise
+            (false, 8080, None, None, "http://example.org:8080/p"),
+            (false, 8080, None, Some(80), "http://example.org/p"),
+            (false, 8080, Some(Https), None, "https://example.org/p"),
+            // https listener on 443
+            (true, 443, None, None, "https://example.org/p"),
+            (true, 443, None, Some(443), "https://example.org/p"),
+            (true, 443, None, Some(8443), "https://example.org:8443/p"),
+            (true, 443, Some(Http), None, "http://example.org/p"),
+            (true, 443, Some(Http), Some(80), "http://example.org/p"),
+            (
+                true,
+                443,
+                Some(Http),
+                Some(8080),
+                "http://example.org:8080/p",
+            ),
+        ];
+        for (https, listener, scheme, port, want) in cases {
+            assert_eq!(
+                &go_redirect(*scheme, *port, *https, *listener),
+                want,
+                "https={https} listener={listener} scheme={scheme:?} port={port:?}"
+            );
+        }
+    }
+
+    // HTTPRoutePathRedirect (conformance httproute-redirect-path.go)
+    #[test]
+    fn fr16_ext_redirect_path_cases_match_conformance() {
+        let redirect = |path: PathModifier, host: Option<&str>| RouteRedirect {
+            scheme: None,
+            hostname: host.map(str::to_owned),
+            port: None,
+            path: Some(path),
+            status_code: 302,
+        };
+        let go = |redirect: &RouteRedirect, prefix: &str, request: &str| {
+            location(
+                redirect,
+                prefix,
+                &RequestFacts {
+                    https: false,
+                    listener_port: 80,
+                    host: "app.test",
+                    path: request,
+                    query: None,
+                },
+            )
+        };
+        let prefix = redirect(
+            PathModifier::ReplacePrefixMatch {
+                value: "/replacement-prefix".into(),
+            },
+            None,
+        );
+        assert_eq!(
+            go(&prefix, "/original-prefix", "/original-prefix/lemon"),
+            "http://app.test/replacement-prefix/lemon"
+        );
+        assert_eq!(
+            go(&prefix, "/path-and-host", "/path-and-host"),
+            "http://app.test/replacement-prefix"
+        );
+        let full = redirect(
+            PathModifier::ReplaceFullPath {
+                value: "/full-path-replacement".into(),
+            },
+            Some("example.org"),
+        );
+        assert_eq!(
+            go(&full, "/full", "/full/path/original"),
+            "http://example.org/full-path-replacement"
+        );
+    }
 }

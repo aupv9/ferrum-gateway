@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use ferrum_controller::api::{KubeApi, RealApi};
 use ferrum_controller::config::{Config, ParseError, USAGE};
+use ferrum_controller::fence::{Fence, FencedApi};
 use ferrum_controller::health::{self, Metrics};
 use ferrum_controller::leader::{Elector, LeaderConfig};
 use ferrum_controller::queue::{QueueConfig, WorkQueue};
@@ -92,7 +93,16 @@ async fn run(cfg: Config) -> Result<(), String> {
     let client = kube::Client::try_default()
         .await
         .map_err(|e| format!("kubernetes client: {e}"))?;
-    let api: Arc<dyn KubeApi> = Arc::new(RealApi::new(client.clone()));
+    let raw_api: Arc<dyn KubeApi> = Arc::new(RealApi::new(client.clone()));
+    // Every write of the workers goes through the fence: a replica that is not (or can no longer
+    // prove it is) the leader issues no Secret, status or provisioning write. The elector uses
+    // the raw API: the Lease is how leadership is decided.
+    let fence = Arc::new(if cfg.leader_election {
+        Fence::new()
+    } else {
+        Fence::unconditional()
+    });
+    let api: Arc<dyn KubeApi> = Arc::new(FencedApi::new(raw_api.clone(), fence.clone()));
     let clock = Arc::new(SystemClock);
     let metrics = Arc::new(Metrics::default());
 
@@ -149,27 +159,33 @@ async fn run(cfg: Config) -> Result<(), String> {
         supported_features: cfg.supported_features.clone(),
         listen_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     };
-    let rec = Arc::new(Reconciler::new(
-        api.clone(),
-        stores.clone(),
-        index,
-        live,
-        writer,
-        opts,
-        Settings {
-            image: cfg.data_plane_image.clone(),
-            replicas: cfg.default_replicas,
-            service_type: cfg.service_type.clone(),
-        },
-        metrics.clone(),
-    ));
+    let rec = Arc::new(
+        Reconciler::new(
+            api.clone(),
+            stores.clone(),
+            index,
+            live,
+            writer,
+            opts,
+            Settings {
+                image: cfg.data_plane_image.clone(),
+                replicas: cfg.default_replicas,
+                service_type: cfg.service_type.clone(),
+            },
+            metrics.clone(),
+        )
+        .with_fence(fence.clone()),
+    );
 
     let elector = cfg.leader_election.then(|| {
-        Arc::new(Elector::new(
-            api.clone(),
-            LeaderConfig::new(cfg.namespace.clone(), cfg.lease_name.clone(), identity()),
-            clock.clone(),
-        ))
+        Arc::new(
+            Elector::new(
+                raw_api.clone(),
+                LeaderConfig::new(cfg.namespace.clone(), cfg.lease_name.clone(), identity()),
+                clock.clone(),
+            )
+            .with_fence(fence.clone()),
+        )
     });
 
     let leading = {
@@ -188,9 +204,11 @@ async fn run(cfg: Config) -> Result<(), String> {
         _ = wait_for_signal() => return Ok(()),
     }
     if let Some(e) = elector.clone() {
+        let fence = fence.clone();
         tokio::spawn(async move {
             let lost = e.hold().await;
             // The Deployment restarts us; informers and caches start clean.
+            fence.revoke();
             tracing::error!(?lost, "lost leadership, exiting");
             std::process::exit(1);
         });
@@ -202,6 +220,16 @@ async fn run(cfg: Config) -> Result<(), String> {
     events.all();
     for _ in 0..WORKERS {
         tokio::spawn(worker(queue.clone(), rec.clone(), stores.clone()));
+    }
+    {
+        // TLS key material must not outlive its last reference (and has a bounded lifetime).
+        let rec = rec.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                rec.sweep_secrets();
+            }
+        });
     }
     {
         let events = events.clone();
@@ -229,6 +257,10 @@ async fn worker(queue: Arc<WorkQueue<Key>>, rec: Arc<Reconciler>, stores: Arc<St
         let res = tokio::spawn(async move { rec2.handle(&key2).await }).await;
         let ok = match res {
             Ok(Ok(())) => true,
+            Ok(Err(ReconcileError::Api(e))) if e.is_not_leader() => {
+                tracing::debug!(?key, "not the leader, reconcile abandoned");
+                false
+            }
             Ok(Err(ReconcileError::Conflict)) => {
                 tracing::debug!(?key, "status conflict, requeueing");
                 false

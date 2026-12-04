@@ -4,34 +4,38 @@
     "ferrumRoutes": [
       {
         "host": "bar.com",
-        "id": "gateway-conformance-infra/backend-v1/r0m0/p80/bar.com",
+        "id": "gateway-conformance-infra/backend-v1/r0m0/p80/bar.com@bar.com",
         "listener": "p80",
         "order": 0,
         "pathPrefix": "/",
+        "scope": "bar.com",
         "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
       },
       {
         "host": "foo.bar.com",
-        "id": "gateway-conformance-infra/backend-v2/r0m0/p80/foo.bar.com",
+        "id": "gateway-conformance-infra/backend-v2/r0m0/p80/foo.bar.com@foo.bar.com",
         "listener": "p80",
         "order": 10000,
         "pathPrefix": "/",
+        "scope": "foo.bar.com",
         "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
       },
       {
         "host": "*.bar.com",
-        "id": "gateway-conformance-infra/backend-v3/r0m0/p80/*.bar.com",
+        "id": "gateway-conformance-infra/backend-v3/r0m0/p80/*.bar.com@*.bar.com",
         "listener": "p80",
         "order": 20000,
         "pathPrefix": "/",
+        "scope": "*.bar.com",
         "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
       },
       {
         "host": "*.foo.com",
-        "id": "gateway-conformance-infra/backend-v3/r0m0/p80/*.foo.com",
+        "id": "gateway-conformance-infra/backend-v3/r0m0/p80/*.foo.com@*.foo.com",
         "listener": "p80",
         "order": 20000,
         "pathPrefix": "/",
+        "scope": "*.foo.com",
         "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
       }
     ],

@@ -741,12 +741,14 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "openssl",
  "proptest",
  "serde",
  "serde_json",
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-openssl",
 ]
 
 [[package]]
@@ -789,6 +791,7 @@ dependencies = [
 name = "ferrum-controller"
 version = "0.1.0"
 dependencies = [
+ "ferrum-config",
  "ferrum-gwapi",
  "ferrum-k8s-contract",
  "ferrum-model",
@@ -814,7 +817,9 @@ dependencies = [
  "ferrum-config",
  "ferrum-k8s-contract",
  "ferrum-model",
+ "ferrum-router",
  "gateway-api",
+ "http",
  "k8s-openapi",
  "proptest",
  "serde-saphyr",

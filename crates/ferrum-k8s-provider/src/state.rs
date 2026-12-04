@@ -268,6 +268,7 @@ pub(crate) fn process<T: Target + ?Sized>(
     let dir = match materialize(root, &decoded) {
         Ok(dir) => dir,
         Err(error) => {
+            target.record_rejected();
             return Verdict::Rejected(
                 Failure::new(REASON_INTERNAL, format!("materialize: {error}")).for_meta(&meta),
             );
@@ -280,9 +281,13 @@ pub(crate) fn process<T: Target + ?Sized>(
     };
     let (config, _assets, _path) = match load_dir(&dir) {
         Ok(loaded) => loaded,
-        Err(failure) => return reject(failure),
+        Err(failure) => {
+            target.record_rejected();
+            return reject(failure);
+        }
     };
     if let Err(error) = target.preflight(&config) {
+        target.record_rejected();
         return reject(Failure::new(classify_plane_error(&error), error));
     }
     if let Err(error) = target.install(meta.revision, &config) {

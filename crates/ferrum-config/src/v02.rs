@@ -6,8 +6,8 @@
 use std::{collections::HashSet, net::SocketAddr, path::Path};
 
 use ferrum_model::{
-    AdminConfig, CircuitBreaker, Config, HeaderRules, HeaderTransforms, JwksConfig, JwtAuth,
-    OtelConfig, RateLimit, RateLimitKey, RetryPolicy, Route, dns_name,
+    AdminConfig, AdminIdentity, CircuitBreaker, Config, HeaderRules, HeaderTransforms, JwksConfig,
+    JwtAuth, OtelConfig, RateLimit, RateLimitKey, RetryPolicy, Route, dns_name,
 };
 
 use crate::{ConfigError, MAX_PEM_BYTES, read_certificates, read_credentials, read_limited};
@@ -49,7 +49,8 @@ pub(crate) fn validate_route(route: &Route, base: &str) -> Result<()> {
         validate_jwt(jwt, &format!("{base}.auth.jwt"))?;
     }
     if let Some(limit) = &route.rate_limit {
-        validate_rate_limit(limit, &format!("{base}.rateLimit"))?;
+        let has_jwt = route.auth.as_ref().is_some_and(|a| a.jwt.is_some());
+        validate_rate_limit(limit, has_jwt, &format!("{base}.rateLimit"))?;
     }
     if let Some(headers) = &route.headers {
         validate_headers(headers, &format!("{base}.headers"))?;
@@ -138,6 +139,27 @@ fn validate_jwt(jwt: &JwtAuth, base: &str) -> Result<()> {
     if let Some(jwks) = &jwt.jwks {
         validate_jwks(jwks, &format!("{base}.jwks"))?;
     }
+    if let Some(limit) = &jwt.pre_auth_rate_limit {
+        let field = format!("{base}.preAuthRateLimit");
+        range(
+            u64::from(limit.requests_per_second),
+            1,
+            1_000_000,
+            &format!("{field}.requestsPerSecond"),
+        )?;
+        range(
+            u64::from(limit.burst),
+            1,
+            10_000_000,
+            &format!("{field}.burst"),
+        )?;
+        range(
+            limit.max_keys as u64,
+            1,
+            1_000_000,
+            &format!("{field}.maxKeys"),
+        )?;
+    }
     if jwt.clock_skew_secs > 300 {
         return err(format!("{base}.clockSkewSecs"), "expected at most 300");
     }
@@ -176,6 +198,15 @@ fn validate_jwks(jwks: &JwksConfig, base: &str) -> Result<()> {
         &format!("{base}.fetchTimeoutMs"),
     )?;
     range(jwks.max_keys as u64, 1, 256, &format!("{base}.maxKeys"))?;
+    if let Some(age) = jwks.max_key_age_secs {
+        range(age, 60, 30 * 86_400, &format!("{base}.maxKeyAgeSecs"))?;
+        if age < jwks.refresh_interval_secs {
+            return err(
+                format!("{base}.maxKeyAgeSecs"),
+                "expected at least refreshIntervalSecs",
+            );
+        }
+    }
     range(
         jwks.max_bytes as u64,
         1024,
@@ -184,7 +215,7 @@ fn validate_jwks(jwks: &JwksConfig, base: &str) -> Result<()> {
     )
 }
 
-fn validate_rate_limit(limit: &RateLimit, base: &str) -> Result<()> {
+fn validate_rate_limit(limit: &RateLimit, has_jwt: bool, base: &str) -> Result<()> {
     range(
         u64::from(limit.requests_per_second),
         1,
@@ -203,6 +234,33 @@ fn validate_rate_limit(limit: &RateLimit, base: &str) -> Result<()> {
         1_000_000,
         &format!("{base}.maxKeys"),
     )?;
+    match (limit.key, &limit.claim) {
+        (RateLimitKey::JwtClaim, Some(name)) => {
+            if !has_jwt {
+                return err(
+                    format!("{base}.key"),
+                    "key jwtClaim requires auth.jwt on the route",
+                );
+            }
+            if name.is_empty()
+                || name.len() > 64
+                || name.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return err(
+                    format!("{base}.claim"),
+                    "expected 1 to 64 characters without whitespace",
+                );
+            }
+        }
+        (RateLimitKey::JwtClaim, None) => {
+            return err(
+                format!("{base}.claim"),
+                "key jwtClaim requires a claim name",
+            );
+        }
+        (_, Some(_)) => return err(format!("{base}.claim"), "claim requires key: jwtClaim"),
+        (_, None) => {}
+    }
     match (limit.key, &limit.header) {
         (RateLimitKey::Header, Some(name)) => {
             validate_header_name(name, &format!("{base}.header"))?;
@@ -384,6 +442,7 @@ pub(crate) fn validate_admin(config: &Config) -> Result<()> {
         ] {
             validate_path(path, &format!("{base}.mtls.{name}"))?;
         }
+        validate_admin_identities(&mtls.identities, &format!("{base}.mtls.identities"))?;
     }
     if let Some(dir) = &admin.persistence_dir {
         validate_path(dir, &format!("{base}.persistenceDir"))?;
@@ -400,6 +459,29 @@ pub(crate) fn validate_admin(config: &Config) -> Result<()> {
         16 * 1024 * 1024,
         "admin.maxBodyBytes",
     )
+}
+
+fn validate_admin_identities(identities: &[AdminIdentity], field: &str) -> Result<()> {
+    if identities.len() > 64 {
+        return err(field, "expected at most 64 identities");
+    }
+    let mut seen = HashSet::new();
+    for (index, identity) in identities.iter().enumerate() {
+        let subject = &identity.subject;
+        if subject.is_empty()
+            || subject.len() > 256
+            || subject.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return err(
+                format!("{field}[{index}].subject"),
+                "expected 1 to 256 characters without whitespace",
+            );
+        }
+        if !seen.insert(subject.as_str()) {
+            return err(format!("{field}[{index}].subject"), "duplicate identity");
+        }
+    }
+    Ok(())
 }
 
 fn validate_admin_bind(config: &Config, admin: &AdminConfig, bind: SocketAddr) -> Result<()> {
@@ -544,6 +626,12 @@ pub fn validate_assets(config: &Config) -> Result<()> {
         if let Some(mtls) = &admin.mtls {
             read_credentials(&mtls.cert_file, &mtls.key_file, "admin.mtls")?;
             read_certificates(&mtls.client_ca_file, "admin.mtls.clientCaFile")?;
+            if mtls.identities.is_empty() {
+                return err(
+                    "admin.mtls.identities",
+                    "expected at least one client identity with a role (fail closed)",
+                );
+            }
         }
         if let Some(dir) = &admin.persistence_dir
             && dir.exists()
@@ -593,4 +681,208 @@ fn check_secret_file(path: &Path, field: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse;
+
+    const EXAMPLE: &str = include_str!("../../../config/examples/api-gateway.yaml");
+
+    fn field(old: &str, new: &str) -> Option<String> {
+        assert!(EXAMPLE.contains(old), "fixture drift: {old}");
+        parse(EXAMPLE.replace(old, new).as_bytes())
+            .err()
+            .map(|e| e.field().to_owned())
+    }
+
+    // FR-13 review: rate-limit key from a verified JWT claim.
+    #[test]
+    fn fr13_review_jwt_claim_key_needs_a_claim_name_and_a_jwt_route() {
+        let ok = "key: jwtClaim\n      claim: sub\n      maxKeys: 10000";
+        assert_eq!(field("key: clientIp\n      maxKeys: 10000", ok), None);
+        assert_eq!(
+            field(
+                "key: clientIp\n      maxKeys: 10000",
+                "key: jwtClaim\n      maxKeys: 10000"
+            ),
+            Some("routes[0].rateLimit.claim".into())
+        );
+        assert_eq!(
+            field(
+                "key: clientIp\n      maxKeys: 10000",
+                "key: jwtClaim\n      claim: 'a b'\n      maxKeys: 10000"
+            ),
+            Some("routes[0].rateLimit.claim".into())
+        );
+        assert_eq!(
+            field(
+                "key: clientIp\n      maxKeys: 10000",
+                "key: clientIp\n      claim: sub\n      maxKeys: 10000"
+            ),
+            Some("routes[0].rateLimit.claim".into())
+        );
+        // The events route has no auth.jwt: a claim key there can never be satisfied.
+        assert_eq!(
+            field(
+                "key: header\n      header: x-api-key",
+                "key: jwtClaim\n      claim: sub"
+            ),
+            Some("routes[1].rateLimit.key".into())
+        );
+    }
+
+    // FR-12 review: optional pre-auth limiter and JWKS max key age.
+    #[test]
+    fn fr12_review_pre_auth_limit_and_max_key_age_are_validated() {
+        let pre = |body: &str| {
+            field(
+                "        clockSkewSecs: 60",
+                &format!("        clockSkewSecs: 60\n        preAuthRateLimit:\n{body}"),
+            )
+        };
+        assert_eq!(
+            pre("          requestsPerSecond: 20\n          burst: 40"),
+            None
+        );
+        assert_eq!(
+            pre("          requestsPerSecond: 0\n          burst: 40"),
+            Some("routes[0].auth.jwt.preAuthRateLimit.requestsPerSecond".into())
+        );
+        assert_eq!(
+            pre("          requestsPerSecond: 5\n          burst: 0"),
+            Some("routes[0].auth.jwt.preAuthRateLimit.burst".into())
+        );
+        let age = |n: u64| {
+            field(
+                "          maxBytes: 262144",
+                &format!("          maxBytes: 262144\n          maxKeyAgeSecs: {n}"),
+            )
+        };
+        assert_eq!(age(3600), None);
+        assert_eq!(age(300), None, "equal to the refresh interval is allowed");
+        assert_eq!(
+            age(120),
+            Some("routes[0].auth.jwt.jwks.maxKeyAgeSecs".into())
+        );
+        assert_eq!(
+            age(30),
+            Some("routes[0].auth.jwt.jwks.maxKeyAgeSecs".into())
+        );
+        assert_eq!(
+            age(100 * 86_400),
+            Some("routes[0].auth.jwt.jwks.maxKeyAgeSecs".into())
+        );
+    }
+
+    // TDD section 9 review: identities of the admin mTLS section.
+    #[test]
+    fn admin_review_identities_are_validated() {
+        let mtls = |ids: &str| {
+            let text = EXAMPLE.replace(
+                "bind: '127.0.0.1:9901'",
+                &format!("bind: '10.0.0.5:9901'\n  mtls:\n    certFile: a.pem\n    keyFile: a.key\n    clientCaFile: ca.pem\n{ids}"),
+            );
+            parse(text.as_bytes()).err().map(|e| e.field().to_owned())
+        };
+        assert_eq!(
+            mtls(
+                "    identities:\n      - {subject: ops, role: write}\n      - {subject: 'spiffe://x/y', role: readOnly}"
+            ),
+            None
+        );
+        assert_eq!(
+            mtls(
+                "    identities:\n      - {subject: ops, role: write}\n      - {subject: ops, role: readOnly}"
+            ),
+            Some("admin.mtls.identities[1].subject".into())
+        );
+        assert_eq!(
+            mtls("    identities:\n      - {subject: '', role: write}"),
+            Some("admin.mtls.identities[0].subject".into())
+        );
+        assert!(mtls("    identities:\n      - {subject: ops, role: root}").is_some());
+        // Empty identities parse (the unix-socket and loopback shapes stay valid) but
+        // validate_assets refuses them: see the integration test below.
+        assert_eq!(mtls(""), None);
+    }
+
+    #[test]
+    fn admin_review_mtls_without_identities_fails_asset_validation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let token = write("token", &"t".repeat(40));
+        // A throwaway certificate and key are needed for the file checks to pass first.
+        let (cert, key) = self_signed();
+        let cert_path = write("cert.pem", &cert);
+        let key_path = write("cert.key", &key);
+        let mut config = crate::parse(
+            br#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[{"name":"l","bind":"127.0.0.1:8080","protocol":"http"}],"routes":[],"upstreams":[]}"#,
+        )
+        .unwrap();
+        config.admin = Some(ferrum_model::AdminConfig {
+            bind: Some("127.0.0.1:9901".parse().unwrap()),
+            unix_socket: None,
+            auth_token_file: token,
+            mtls: Some(ferrum_model::AdminMtls {
+                cert_file: cert_path.clone(),
+                key_file: key_path,
+                client_ca_file: cert_path,
+                identities: vec![],
+            }),
+            persistence_dir: None,
+            history_size: 5,
+            max_body_bytes: 1024,
+        });
+        let error = validate_assets(&config).unwrap_err();
+        assert_eq!(error.field(), "admin.mtls.identities");
+        config
+            .admin
+            .as_mut()
+            .unwrap()
+            .mtls
+            .as_mut()
+            .unwrap()
+            .identities = vec![AdminIdentity {
+            subject: "ops".into(),
+            role: ferrum_model::AdminRole::Write,
+        }];
+        validate_assets(&config).unwrap();
+    }
+
+    fn self_signed() -> (String, String) {
+        use openssl::{
+            asn1::Asn1Time,
+            hash::MessageDigest,
+            pkey::PKey,
+            rsa::Rsa,
+            x509::{X509, X509NameBuilder},
+        };
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "t").unwrap();
+        let name = name.build();
+        let mut b = X509::builder().unwrap();
+        b.set_version(2).unwrap();
+        b.set_subject_name(&name).unwrap();
+        b.set_issuer_name(&name).unwrap();
+        b.set_pubkey(&key).unwrap();
+        b.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        b.set_not_after(&Asn1Time::days_from_now(2).unwrap())
+            .unwrap();
+        b.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = b.build();
+        (
+            String::from_utf8(cert.to_pem().unwrap()).unwrap(),
+            String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+        )
+    }
 }

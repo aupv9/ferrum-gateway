@@ -104,9 +104,22 @@ impl ProxyPlane {
     /// Compile `config` without publishing it: catches changed listeners/limits and any
     /// policy, JWKS or TLS asset problem before the admin API commits anything.
     pub fn preflight(&self, config: &Config) -> Result<(), String> {
+        self.preflight_with_assets(config, None)
+    }
+
+    /// [`preflight`](Self::preflight) against already validated TLS `assets` (`None`: read the
+    /// files named by `config`).
+    pub fn preflight_with_assets(
+        &self,
+        config: &Config,
+        assets: Option<&ferrum_config::TlsAssets>,
+    ) -> Result<(), String> {
         let inner = self.inner()?;
         inner.immutables.check(config).map_err(|e| e.to_string())?;
-        let assets = ferrum_config::collect_assets(config).map_err(|e| e.to_string())?;
+        let assets = match assets {
+            Some(assets) => assets.clone(),
+            None => ferrum_config::collect_assets(config).map_err(|e| e.to_string())?,
+        };
         let current = inner.revisions.current();
         Snapshot::compile(config, &assets, Some(&current.value)).map_err(|e| e.to_string())?;
         TlsCandidate::compile(config, &assets)
@@ -114,11 +127,51 @@ impl ProxyPlane {
             .map_err(|e| e.to_string())
     }
 
-    /// Publish `config` as `revision` (numbering is owned by the config service).
+    /// Count one configuration change attempt in `reload_total{result=...}`.
+    ///
+    /// [`install`](Self::install) already records its own outcome. Any other source of
+    /// configuration changes (the Kubernetes provider, the admin API) calls this for attempts
+    /// that were rejected BEFORE reaching `install` (parse, validation, preflight, conflict,
+    /// persistence), so every source feeds the same counters as SIGHUP. No-op before the data
+    /// plane exists.
+    pub fn record_reload(&self, success: bool) {
+        if let Ok(inner) = self.inner() {
+            inner.metrics.record_reload(success);
+        }
+    }
+
+    /// Publish `config` as `revision` (numbering is owned by the config service). The outcome
+    /// is counted in `reload_total`.
     pub fn install(&self, revision: u64, config: &Config) -> Result<(), String> {
+        self.install_with_assets(revision, config, None)
+    }
+
+    /// [`install`](Self::install) from already validated TLS `assets` (`None`: read the files).
+    /// The admin rollback passes the assets retained with the target revision, so the
+    /// certificates that come back are the exact ones validated back then.
+    pub fn install_with_assets(
+        &self,
+        revision: u64,
+        config: &Config,
+        assets: Option<&ferrum_config::TlsAssets>,
+    ) -> Result<(), String> {
+        let result = self.install_uncounted(revision, config, assets);
+        self.record_reload(result.is_ok());
+        result
+    }
+
+    fn install_uncounted(
+        &self,
+        revision: u64,
+        config: &Config,
+        assets: Option<&ferrum_config::TlsAssets>,
+    ) -> Result<(), String> {
         let inner = self.inner()?;
         inner.immutables.check(config).map_err(|e| e.to_string())?;
-        let assets = ferrum_config::collect_assets(config).map_err(|e| e.to_string())?;
+        let assets = match assets {
+            Some(assets) => assets.clone(),
+            None => ferrum_config::collect_assets(config).map_err(|e| e.to_string())?,
+        };
         let current = inner.revisions.current();
         // Everything fallible (routing snapshot and TLS contexts) is compiled before anything
         // is published, so a failure leaves the old snapshot and old certificates active.

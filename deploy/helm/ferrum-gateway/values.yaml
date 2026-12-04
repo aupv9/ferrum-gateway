@@ -26,6 +26,10 @@ dataPlane:
   # Image of provisioned per-Gateway data planes. Empty = same as `image`.
   image: ""
   replicas: 2              # --default-replicas; conformance values set 1
+  ackPolicy:
+    # Opt-in ValidatingAdmissionPolicy that lets a data-plane pod write only its own key of the status ConfigMap
+    # (needs Kubernetes >= 1.30). Without it the controller still ignores every ACK that the live Pod object does not back.
+    enabled: false
 
 gatewayClass:
   create: true

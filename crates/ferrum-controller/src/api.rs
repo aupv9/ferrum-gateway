@@ -106,6 +106,18 @@ impl ApiError {
     pub fn is_not_found(&self) -> bool {
         self.code == 404
     }
+    /// The replica is not (or can no longer prove it is) the leader; the write was not issued or
+    /// was abandoned. Never retried against the API server.
+    pub fn not_leader() -> Self {
+        Self {
+            code: 0,
+            reason: "NotLeader".into(),
+            message: "this replica is not the leader".into(),
+        }
+    }
+    pub fn is_not_leader(&self) -> bool {
+        self.code == 0 && self.reason == "NotLeader"
+    }
     pub fn other(message: impl Into<String>) -> Self {
         Self {
             code: 0,

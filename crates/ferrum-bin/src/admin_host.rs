@@ -29,6 +29,27 @@ impl ConfigApplier for PlaneApplier {
     fn preflight(&self, config: &Config) -> Result<(), String> {
         self.0.preflight(config)
     }
+
+    fn apply_with_assets(
+        &self,
+        revision: u64,
+        config: &Arc<Config>,
+        assets: Option<&TlsAssets>,
+    ) -> Result<(), String> {
+        self.0.install_with_assets(revision, config, assets)
+    }
+
+    fn preflight_with_assets(
+        &self,
+        config: &Config,
+        assets: Option<&TlsAssets>,
+    ) -> Result<(), String> {
+        self.0.preflight_with_assets(config, assets)
+    }
+
+    fn record_rejected(&self) {
+        self.0.record_reload(false);
+    }
 }
 
 struct AdminExtension(AdminServer);
@@ -94,6 +115,9 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
     let view = service.current();
     plane.set_start_revision(view.revision);
     let (config, assets) = if config_digest(&view.config) == config_digest(&config) {
+        // The assets the data plane starts with are the ones a rollback to this revision
+        // restores.
+        service.remember_assets(view.revision, assets.clone());
         (config, assets)
     } else {
         eprintln!(
@@ -103,6 +127,7 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         let recovered = (*view.config).clone();
         let assets = collect_assets(&recovered)
             .map_err(|e| format!("recovered configuration is not servable: {e}"))?;
+        service.remember_assets(view.revision, assets.clone());
         (recovered, assets)
     };
     let manager: Arc<dyn ConfigManager> = service.clone();

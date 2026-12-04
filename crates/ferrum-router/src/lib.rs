@@ -3,7 +3,7 @@
 use std::{
     borrow::Cow,
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt,
     net::{Ipv4Addr, Ipv6Addr},
@@ -357,6 +357,13 @@ struct HostIndex {
 }
 
 impl HostIndex {
+    fn has_routes(&self) -> bool {
+        !(self.exact.is_empty()
+            && self.wildcards.is_empty()
+            && self.catch_all.exact.is_empty()
+            && self.catch_all.prefixes.nodes.is_empty())
+    }
+
     fn find(&self, host: &str, path: &str, accept: &impl Fn(&Candidate) -> bool) -> Option<&Route> {
         self.exact
             .get(host)
@@ -381,15 +388,62 @@ impl HostIndex {
 #[cfg(test)]
 mod tests;
 
+/// The listener-isolation scopes of one listener (see `Route::scope`).
+#[derive(Debug, Default)]
+struct ScopeSet {
+    exact: HashSet<String>,
+    wildcards: HashSet<String>,
+    any: bool,
+}
+
+impl ScopeSet {
+    /// The most specific scope key matching `host`: exact, then the longest wildcard suffix,
+    /// then `*`.
+    fn resolve(&self, host: &str) -> Option<String> {
+        if self.exact.contains(host) {
+            return Some(host.to_owned());
+        }
+        if !(host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok()) {
+            for (boundary, _) in host.match_indices('.') {
+                let suffix = &host[boundary + 1..];
+                if self.wildcards.contains(suffix) {
+                    return Some(format!("*.{suffix}"));
+                }
+            }
+        }
+        self.any.then(|| "*".to_owned())
+    }
+}
+
+/// Everything one listener routes: either a single host index, or (listener isolation) one
+/// host index per scope.
+#[derive(Debug, Default)]
+struct ListenerIndex {
+    plain: HostIndex,
+    scopes: ScopeSet,
+    scoped: HashMap<String, HostIndex>,
+    isolated: bool,
+}
+
+impl ListenerIndex {
+    fn find(&self, host: &str, path: &str, accept: &impl Fn(&Candidate) -> bool) -> Option<&Route> {
+        if !self.isolated {
+            return self.plain.find(host, path, accept);
+        }
+        let scope = self.scopes.resolve(host)?;
+        self.scoped.get(&scope)?.find(host, path, accept)
+    }
+}
+
 /// Routes organized by listener, host class and path matcher.
 #[derive(Debug)]
 pub struct RouteIndex {
-    listeners: HashMap<String, HostIndex>,
+    listeners: HashMap<String, ListenerIndex>,
 }
 
 impl RouteIndex {
     pub fn compile(routes: &[Route]) -> Result<Self, RouteError> {
-        let mut listeners = HashMap::<String, HostIndex>::new();
+        let mut listeners = HashMap::<String, ListenerIndex>::new();
         for (route_index, route) in routes.iter().enumerate() {
             let error = |field, message| RouteError {
                 route_index,
@@ -404,7 +458,45 @@ impl RouteIndex {
             };
             validate_route_path(path).map_err(|message| error(field, message))?;
 
-            let hosts = listeners.entry(route.listener.clone()).or_default();
+            let listener = listeners.entry(route.listener.clone()).or_default();
+            let hosts = match route.scope.as_deref() {
+                None => {
+                    if listener.isolated {
+                        return Err(error(
+                            "scope",
+                            "scope must be set on all routes of a listener or on none",
+                        ));
+                    }
+                    &mut listener.plain
+                }
+                Some(scope) => {
+                    if !listener.isolated && listener.plain.has_routes() {
+                        return Err(error(
+                            "scope",
+                            "scope must be set on all routes of a listener or on none",
+                        ));
+                    }
+                    listener.isolated = true;
+                    let key =
+                        match parse_route_host(scope).map_err(|message| error("scope", message))? {
+                            RouteHost::Exact(scope) => {
+                                let scope = normalize_exact_host(scope).into_owned();
+                                listener.scopes.exact.insert(scope.clone());
+                                scope
+                            }
+                            RouteHost::Wildcard(suffix) => {
+                                let suffix = normalize_dns(suffix).into_owned();
+                                listener.scopes.wildcards.insert(suffix.clone());
+                                format!("*.{suffix}")
+                            }
+                            RouteHost::Any => {
+                                listener.scopes.any = true;
+                                "*".to_owned()
+                            }
+                        };
+                    listener.scoped.entry(key).or_default()
+                }
+            };
             let paths = match host {
                 RouteHost::Exact(host) => hosts
                     .exact
@@ -462,7 +554,9 @@ impl RouteIndex {
 
     /// Find the route for a full request, per Gateway API precedence.
     ///
-    /// Hosts resolve as in [`RouteIndex::find`], falling through to the next host
+    /// A listener whose routes carry a `scope` (listener isolation) first resolves the request host
+    /// to the most specific scope and only searches that scope's routes: no fall-through to
+    /// a less specific scope. Within a scope, hosts resolve as in [`RouteIndex::find`], falling through to the next host
     /// class when no candidate matches. Within a host: exact path candidates,
     /// then prefixes from longest to shortest; the first candidate whose method,
     /// header and query predicates all hold wins. Candidates in a list are sorted

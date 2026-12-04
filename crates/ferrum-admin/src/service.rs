@@ -1,6 +1,7 @@
 //! The config manager the admin API drives, plus a reference implementation.
 
 use std::{
+    collections::VecDeque,
     fmt,
     sync::{
         Arc, Mutex,
@@ -9,7 +10,8 @@ use std::{
 };
 
 use ferrum_config::{
-    Revision, RevisionError, RevisionManager, StateStore, config_digest, validate_assets,
+    Revision, RevisionError, RevisionManager, StateStore, TlsAssets, collect_assets, config_digest,
+    validate_assets,
 };
 use ferrum_model::Config;
 
@@ -89,7 +91,16 @@ pub trait ConfigManager: Send + Sync + 'static {
         target_revision: u64,
     ) -> Result<Applied, ManagerError>;
     fn status(&self) -> Status;
+    /// A write request (PUT or rollback) was refused before it reached `apply`/`rollback`
+    /// (missing If-Match, unreadable or invalid body). Counted like any other rejected
+    /// configuration change. Default: ignore.
+    fn record_rejected(&self) {}
 }
+
+/// Revisions whose validated TLS assets are kept in memory for rollback. Bounded by count (and
+/// so by bytes: every PEM file is capped at 1 MiB at load time). Older revisions fall back to
+/// re-reading the files named by their configuration.
+pub const MAX_RETAINED_TLS_ASSETS: usize = 16;
 
 /// Installs a committed config into the data plane (e.g. the proxy reload path).
 pub trait ConfigApplier: Send + Sync + 'static {
@@ -102,6 +113,33 @@ pub trait ConfigApplier: Send + Sync + 'static {
     fn preflight(&self, _config: &Config) -> Result<(), String> {
         Ok(())
     }
+    /// Like [`apply`](Self::apply), with the TLS assets that were validated for `config`
+    /// (`None`: collect them from the files). A rollback passes the assets retained with the
+    /// target revision, so the certificates restored are byte-identical to the ones that were
+    /// validated back then, whatever the files on disk contain now. Default: ignore `assets`.
+    fn apply_with_assets(
+        &self,
+        revision: u64,
+        config: &Arc<Config>,
+        assets: Option<&TlsAssets>,
+    ) -> Result<(), String> {
+        let _ = assets;
+        self.apply(revision, config)
+    }
+    /// Like [`preflight`](Self::preflight), against `assets` when given.
+    fn preflight_with_assets(
+        &self,
+        config: &Config,
+        assets: Option<&TlsAssets>,
+    ) -> Result<(), String> {
+        let _ = assets;
+        self.preflight(config)
+    }
+    /// A write (admin PUT, rollback or SIGHUP) was rejected BEFORE `apply` was reached
+    /// (validation, revision conflict, unknown rollback target, persistence failure). The
+    /// proxy counts it in `reload_total{result="failure"}`; failures inside `apply` are the
+    /// applier's own to count. Default: ignore.
+    fn record_rejected(&self) {}
 }
 
 /// Applier that accepts everything; for tests and config-only deployments.
@@ -123,6 +161,8 @@ pub struct ConfigService {
     applier: Arc<dyn ConfigApplier>,
     applied: AtomicU64,
     writer: Mutex<()>,
+    /// Validated TLS assets of recent revisions (newest last), never persisted.
+    assets: Mutex<VecDeque<(u64, Arc<TlsAssets>)>>,
     retained: usize,
     recovered_from_backup: bool,
 }
@@ -170,15 +210,77 @@ impl ConfigService {
             applier,
             applied,
             writer: Mutex::new(()),
+            assets: Mutex::new(VecDeque::new()),
             retained: retained_history,
             recovered_from_backup: from_backup,
         })
+    }
+
+    /// Remember the validated assets the data plane started with (`revision` is the active
+    /// one), so a rollback to it can restore exactly those certificates.
+    pub fn remember_assets(&self, revision: u64, assets: TlsAssets) {
+        self.keep_assets(revision, Arc::new(assets));
+    }
+
+    fn keep_assets(&self, revision: u64, assets: Arc<TlsAssets>) {
+        let mut kept = self.assets.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|(r, _)| *r != revision);
+        kept.push_back((revision, assets));
+        while kept.len() > MAX_RETAINED_TLS_ASSETS {
+            kept.pop_front();
+        }
+    }
+
+    fn assets_of(&self, revision: u64) -> Option<Arc<TlsAssets>> {
+        self.assets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(r, _)| *r == revision)
+            .map(|(_, a)| Arc::clone(a))
+    }
+
+    /// Static validation, then the data plane's dry run against `assets` (collected from the
+    /// files when `None`). Returns the assets that were validated.
+    fn validate_with(
+        &self,
+        candidate: &Config,
+        assets: Option<Arc<TlsAssets>>,
+    ) -> Result<Arc<TlsAssets>, ManagerError> {
+        let invalid = |e: ferrum_config::ConfigError| ManagerError::Invalid {
+            field: e.field().to_owned(),
+            message: e.to_string(),
+        };
+        let assets = match assets {
+            // Retained (rollback): validate the structure against the retained bytes, never the
+            // files now on disk, and refuse certificates that have expired since.
+            Some(assets) => {
+                ferrum_config::revalidate_retained(candidate, &assets).map_err(invalid)?;
+                validate_assets(candidate).map_err(invalid)?;
+                assets
+            }
+            None => {
+                ferrum_config::validate(candidate)
+                    .and_then(|()| validate_assets(candidate))
+                    .map_err(invalid)?;
+                Arc::new(collect_assets(candidate).map_err(invalid)?)
+            }
+        };
+        self.applier
+            .preflight_with_assets(candidate, Some(&assets))
+            .map_err(|message| ManagerError::Invalid {
+                field: "$".to_owned(),
+                message,
+            })?;
+        Ok(assets)
     }
 
     fn commit_and_publish(
         &self,
         expected: u64,
         new_value: Arc<Config>,
+        assets: Arc<TlsAssets>,
+        reached_applier: &std::cell::Cell<bool>,
         publish: impl FnOnce(&RevisionManager<Config>) -> Result<Arc<Revision<Config>>, RevisionError>,
     ) -> Result<Applied, ManagerError> {
         let previous = self.revisions.current();
@@ -204,7 +306,12 @@ impl ConfigService {
             previous_revision: previous.revision,
             digest,
         };
-        match self.applier.apply(published.revision, &published.value) {
+        self.keep_assets(published.revision, Arc::clone(&assets));
+        reached_applier.set(true);
+        match self
+            .applier
+            .apply_with_assets(published.revision, &published.value, Some(&assets))
+        {
             Ok(()) => {
                 self.applied.store(published.revision, Ordering::Release);
                 Ok(result)
@@ -213,6 +320,16 @@ impl ConfigService {
                 "revision {} is committed but could not be applied: {message}",
                 published.revision
             ))),
+        }
+    }
+}
+
+impl ConfigService {
+    /// A failed write that never reached the applier is counted here (the applier counts the
+    /// ones that did), so admin failures and SIGHUP failures feed the same counter.
+    fn count_rejection<T>(&self, result: &Result<T, ManagerError>, reached_applier: bool) {
+        if result.is_err() && !reached_applier {
+            self.applier.record_rejected();
         }
     }
 }
@@ -251,37 +368,57 @@ impl ConfigManager for ConfigService {
 
     fn apply(&self, expected: u64, candidate: Config) -> Result<Applied, ManagerError> {
         let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let active = self.revisions.current().revision;
-        if active != expected {
-            return Err(ManagerError::Conflict {
-                expected,
-                actual: active,
-            });
-        }
-        self.validate(&candidate)?;
-        let value = Arc::new(candidate.clone());
-        self.commit_and_publish(expected, value, |m| m.publish(expected, candidate))
+        let reached = std::cell::Cell::new(false);
+        let result = (|| {
+            let active = self.revisions.current().revision;
+            if active != expected {
+                return Err(ManagerError::Conflict {
+                    expected,
+                    actual: active,
+                });
+            }
+            let assets = self.validate_with(&candidate, None)?;
+            let value = Arc::new(candidate.clone());
+            self.commit_and_publish(expected, value, assets, &reached, |m| {
+                m.publish(expected, candidate)
+            })
+        })();
+        self.count_rejection(&result, reached.get());
+        result
     }
 
     fn rollback(&self, expected: u64, target: u64) -> Result<Applied, ManagerError> {
         let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let active = self.revisions.current().revision;
-        if active != expected {
-            return Err(ManagerError::Conflict {
-                expected,
-                actual: active,
-            });
-        }
-        let value = self
-            .revisions
-            .history()
-            .into_iter()
-            .find(|r| r.revision == target)
-            .map(|r| Arc::clone(&r.value))
-            .ok_or(ManagerError::NotRetained(target))?;
-        // Old content may reference assets that have since changed on disk.
-        self.validate(&value)?;
-        self.commit_and_publish(expected, value, |m| m.rollback(expected, target))
+        let reached = std::cell::Cell::new(false);
+        let result = (|| {
+            let active = self.revisions.current().revision;
+            if active != expected {
+                return Err(ManagerError::Conflict {
+                    expected,
+                    actual: active,
+                });
+            }
+            let value = self
+                .revisions
+                .history()
+                .into_iter()
+                .find(|r| r.revision == target)
+                .map(|r| Arc::clone(&r.value))
+                .ok_or(ManagerError::NotRetained(target))?;
+            // Old content may reference assets that have since changed on disk. When the
+            // validated TLS assets of the target are still retained they are restored as they
+            // were (exact certificate bytes); otherwise the files are read again.
+            let assets = self.validate_with(&value, self.assets_of(target))?;
+            self.commit_and_publish(expected, value, assets, &reached, |m| {
+                m.rollback(expected, target)
+            })
+        })();
+        self.count_rejection(&result, reached.get());
+        result
+    }
+
+    fn record_rejected(&self) {
+        self.applier.record_rejected();
     }
 
     fn status(&self) -> Status {

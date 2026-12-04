@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ferrum-config = { path = "../ferrum-config" }
 ferrum-gwapi = { path = "../ferrum-gwapi" }
 ferrum-k8s-contract = { path = "../ferrum-k8s-contract" }
 ferrum-model = { path = "../ferrum-model" }

@@ -60,7 +60,17 @@ const SCENARIOS: &[&str] = &[
     "gateway-secret-reference-grant-all-in-namespace",
     "gateway-secret-reference-grant-specific",
     "gateway-http-listener-isolation",
+    "gateway-http-listener-isolation-with-hostname-intersection",
     "gateway-name-maximum-length",
+    "httproute-303-redirect",
+    "httproute-307-redirect",
+    "httproute-308-redirect",
+    "httproute-backend-protocol-h2c",
+    "httproute-backend-protocol-websocket",
+    "httproute-named-rule",
+    "httproute-redirect-port",
+    "httproute-redirect-scheme",
+    "httproute-timeout-request",
 ];
 
 fn golden_path(name: &str) -> std::path::PathBuf {

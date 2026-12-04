@@ -6,39 +6,49 @@ metadata:
   name: {{ include "ferrum.fullname" . }}
   labels: {{- include "ferrum.labels" . | nindent 4 }}
 rules:
+  # Informer-only resources need list+watch and nothing else; `get` is kept only where the controller (or the Roles it
+  # creates) really issues a GET. Status goes through the /status subresource with merge patches only.
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gatewayclasses, gateways, httproutes, referencegrants]
-    verbs: [get, list, watch]
+    verbs: [list, watch]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gatewayclasses/status, gateways/status, httproutes/status]
-    verbs: [get, update, patch]
+    verbs: [patch]
+  # Needed for ownerReferences with blockOwnerDeletion on the objects the controller creates (OwnerReferencesPermissionEnforcement).
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gateways/finalizers]
     verbs: [update]
   - apiGroups: [""]
     resources: [namespaces, pods]
-    verbs: [get, list, watch]
+    verbs: [list, watch]
   # Secrets: the config Secret is created, replaced and (when a Gateway stops being ours) deleted;
-  # TLS Secrets are only read (metadata watch plus on-demand get).
+  # TLS Secrets are only read (metadata watch plus on-demand get). Cluster-wide list/watch cannot be narrowed: TLS
+  # Secrets can live in any namespace a Gateway references, so there is no resourceNames or namespace to pin.
+  # `get`, `list` and `watch` are also what the per-Gateway Role grants, and RBAC escalation prevention requires the
+  # controller to hold them to create that Role.
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch, create, update, delete]
-  # Everything below is applied with server-side apply (create + patch) and deleted on release.
+  # Applied with server-side apply (create + patch) and deleted on release. ConfigMaps keep `get` for the same
+  # escalation-prevention reason (the per-Gateway Role grants get+patch on its status ConfigMap).
   - apiGroups: [""]
-    resources: [configmaps, services, serviceaccounts]
+    resources: [configmaps]
     verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [""]
+    resources: [services, serviceaccounts]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
-    verbs: [get, list, watch]
+    verbs: [list, watch]
   - apiGroups: [apps]
     resources: [deployments]
-    verbs: [get, list, watch, create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
-    verbs: [get, list, watch, create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, rolebindings]
-    verbs: [get, list, watch, create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -61,9 +71,14 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels: {{- include "ferrum.labels" . | nindent 4 }}
 rules:
+  # `create` cannot be limited by resourceNames (the name is not known to the authorizer on create); get and update are.
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    verbs: [get, create, update]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ .Values.controller.leaseName | quote }}]
+    verbs: [get, update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

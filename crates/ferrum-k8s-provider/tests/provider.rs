@@ -27,6 +27,7 @@ struct MockTarget {
     installs: Mutex<Vec<u64>>,
     preflights: Mutex<usize>,
     fail_install: Mutex<Option<String>>,
+    rejected: Mutex<usize>,
 }
 
 impl Target for MockTarget {
@@ -41,6 +42,10 @@ impl Target for MockTarget {
         }
         self.installs.lock().unwrap().push(revision);
         Ok(())
+    }
+
+    fn record_rejected(&self) {
+        *self.rejected.lock().unwrap() += 1;
     }
 }
 
@@ -216,6 +221,12 @@ async fn fr16_invalid_config_is_nacked_and_last_good_kept() {
     assert_eq!(ack["desiredRevision"], 2);
     assert!(ack["message"].as_str().unwrap().len() <= 512);
     assert!(h.target.installed().is_empty());
+    // Integration: a revision refused before install is counted as a reload failure (once).
+    assert_eq!(
+        *h.target.rejected.lock().unwrap(),
+        1,
+        "fr16_reload_metric_parity"
+    );
     // The rejected revision's directory (possible key material) is gone.
     assert!(!h.dir.path().join("rev-2").exists());
 

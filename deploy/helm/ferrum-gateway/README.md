@@ -39,3 +39,20 @@ helm template ferrum deploy/helm/ferrum-gateway -n ferrum-system | kubectl apply
 The data plane runs with `ferrum run --kubernetes-secret` (features `kubernetes`) in the same image. The controller flags used by the
 chart are `--controller-name --class-name --namespace --leader-election --lease-name --data-plane-image --default-replicas
 --metrics-addr --debounce-ms`; it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr` (0.0.0.0:8081) for kubelet httpGet probes.
+
+## Hardening notes (RBAC, ACK trust, fencing)
+
+- **Controller ClusterRole**: informer-only kinds have `list, watch` only; status is written with `patch` on `*/status`; `get` is kept
+  only on Secrets (on-demand TLS fetch) and ConfigMaps (RBAC escalation prevention: the per-Gateway Role grants `get`+`patch` on its
+  status ConfigMap, so the controller must hold them to create it). Cluster-wide Secret `list/watch` cannot be narrowed (TLS Secrets
+  may live in any namespace). The leader Role allows `create` on Leases and `get, update` only on `controller.leaseName`.
+- **Per-Gateway Role** (created by the controller): `get, list, watch` on its config Secret and `get, patch` on its status ConfigMap, by
+  `resourceNames`. Residual: `patch` cannot be limited to the `data` keys, so a pod can touch ConfigMap metadata and other pods' keys.
+- **ACK trust**: the controller believes an ACK only if its key is a live Pod of the Gateway, `podUid` equals that Pod's UID and
+  `listenerHash` equals the Pod's `ferrum.io/listener-hash` template annotation; other keys are ignored and pruned; revisions are
+  clamped per record. Per-pod ConfigMaps do not help: `resourceNames` cannot name pods that a Deployment has not created yet.
+  `dataPlane.ackPolicy.enabled=true` adds a ValidatingAdmissionPolicy (Kubernetes >= 1.30) that lets a pod write only the key named after
+  the pod its token is bound to. Untested on a live cluster in this change: run `helm template ... --set dataPlane.ackPolicy.enabled=true | kubectl apply --dry-run=server -f -`
+  first.
+- **Fencing**: every controller write goes through a leadership fence (Lease window ends at renew start + 12 s, before standbys may
+  take over at 15 s); in-flight reconciles are dropped when it closes.

@@ -1,0 +1,56 @@
+# cargo-deny policy. Run: cargo deny --all-features check
+# CI: .github/workflows/supply-chain.yml
+
+[graph]
+all-features = true
+targets = [
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+# Vulnerabilities, unsound and notice advisories are always denied.
+# The three unmaintained crates below are reachable only through Pingora 0.9.1
+# (pingora-core -> chrono, derivative, serde_yaml -> unsafe-libyaml). They have no
+# fixed upgrade; see docs/release.md for the triage. Re-review on every Pingora bump.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; pulled only by pingora-core 0.9.1, no replacement available to us" },
+  { id = "RUSTSEC-2024-0388", reason = "derivative unmaintained; proc-macro used by pingora-core 0.9.1 at build time" },
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained; via pingora-core -> serde_yaml, used for Pingora's own server conf which Ferrum does not feed untrusted input" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  "Apache-2.0 WITH LLVM-exception",
+]
+
+# Workspace crates are unpublished (publish = false) and carry no license field yet.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# openssl-src is in the graph as an optional build-dependency of openssl-sys, so it cannot be
+# banned as a crate. Vendoring is prevented by OPENSSL_NO_VENDOR=1 (.cargo/config.toml) and the
+# supply-chain workflow verifies the release binary links the system libssl.
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -83,7 +83,7 @@ without a passing test.
 |---|---|---|
 | F-018 JWT/JWKS (FR-12) | done | `ferrum-policy` 39 tests; `tests/integration/policy_smoke.py` (rotation by file + SIGHUP). Gap: https JWKS fetch has no real-TLS test; no max key age |
 | F-019 local quota (FR-13) | done | `ferrum-policy` ratelimit tests; `policy_smoke.py` (429, Retry-After, refill, metric) |
-| F-020 admin API and audit (FR-14) | done, loopback/unix only | `ferrum-admin/tests/api.rs` (18); `tests/integration/admin_smoke.py`; [admin-api.md](admin-api.md). Gap: admin mTLS and remote bind not implemented (refused at startup); single token, no RBAC |
+| F-020 admin API and audit (FR-14) | done; remote bind with mTLS and per-identity roles (ReadOnly/Write) | `ferrum-admin/tests/api.rs` (18); `tests/integration/admin_smoke.py`; [admin-api.md](admin-api.md). Gap: no CRL/OCSP; throttle is per source address (see ACCEPTANCE 3d) |
 | F-021 circuit breaker and LB options | done | `ferrum-upstream` 17 tests; `policy_smoke.py` open/half-open/close and least-active. |
 | F-022 OTel (FR-15 part) | done for http collectors | `ferrum-telemetry` 20 tests; `tests/integration/otel_smoke.py` (traceparent propagation, export, flush on SIGTERM, dead collector, ratio 0). Gap: https OTLP untested |
 | F-022 WebSocket and gRPC (FR-15) | qualified for the matrix in [configuration.md](configuration.md) | `cargo test -p ferrum-bin --test fr15` (11 tests). Gap: gRPC to TLS upstream, gRPC-Web, RFC 8441 not tested/claimed |

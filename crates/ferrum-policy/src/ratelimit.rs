@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ferrum_model::{RateLimit, RateLimitKey};
 
-use crate::outcome::PolicyOutcome;
+use crate::{jwt::Claims, outcome::PolicyOutcome};
 
 /// Keys longer than this are replaced by a 64-bit hash to bound memory.
 const MAX_KEY_BYTES: usize = 128;
@@ -109,6 +109,7 @@ pub struct RateLimiter {
     max_keys: usize,
     key_kind: RateLimitKey,
     header: Option<String>,
+    claim: Option<String>,
     clock: Arc<dyn Clock>,
     hasher: RandomState,
     state: Mutex<State>,
@@ -138,6 +139,7 @@ impl RateLimiter {
             max_keys: cfg.max_keys.max(1),
             key_kind: cfg.key,
             header: cfg.header.as_ref().map(|h| h.to_ascii_lowercase()),
+            claim: cfg.claim.clone(),
             clock,
             hasher: RandomState::new(),
             state: Mutex::new(State::default()),
@@ -168,7 +170,50 @@ impl RateLimiter {
                 client_ip.map_or_else(|| MISSING_KEY.into(), |i| i.to_string())
             }
             RateLimitKey::Header => header_value.map_or_else(|| MISSING_KEY.into(), str::to_owned),
+            // Needs verified claims: see `key_for_claims`. Without them, one shared bucket.
+            RateLimitKey::JwtClaim => MISSING_KEY.into(),
         }
+    }
+
+    /// Lower-case-preserved claim name when keyed by a JWT claim.
+    pub fn key_claim(&self) -> Option<&str> {
+        self.claim.as_deref()
+    }
+
+    /// Like [`key_for`](Self::key_for), with the verified claims of the request. The claim is
+    /// only ever read from a token whose signature and claims were verified, so a client cannot
+    /// pick its bucket without holding a valid token for that subject.
+    pub fn key_for_claims(
+        &self,
+        client_ip: Option<IpAddr>,
+        header_value: Option<&str>,
+        claims: Option<&Claims>,
+    ) -> String {
+        if self.key_kind != RateLimitKey::JwtClaim {
+            return self.key_for(client_ip, header_value);
+        }
+        let value = self
+            .claim
+            .as_deref()
+            .zip(claims)
+            .and_then(|(name, claims)| match claims.raw.get(name)? {
+                serde_json::Value::String(text) => Some(text.clone()),
+                serde_json::Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            });
+        value.map_or_else(|| MISSING_KEY.into(), |value| format!("c:{value}"))
+    }
+
+    /// Limiter for the pre-authentication stage: keyed by client IP, same bucket semantics.
+    pub fn pre_auth(cfg: &ferrum_model::PreAuthRateLimit) -> Arc<Self> {
+        Self::from_config(&RateLimit {
+            requests_per_second: cfg.requests_per_second,
+            burst: cfg.burst,
+            key: RateLimitKey::ClientIp,
+            header: None,
+            max_keys: cfg.max_keys,
+            claim: None,
+        })
     }
 
     /// Checks using the limiter's clock.
@@ -259,6 +304,7 @@ mod tests {
             key: RateLimitKey::ClientIp,
             header: None,
             max_keys,
+            claim: None,
         }
     }
 
@@ -321,6 +367,77 @@ mod tests {
             }
         );
         assert_eq!(d.outcome().status(), 429);
+    }
+
+    fn claims(sub: Option<&str>) -> Claims {
+        let mut raw = serde_json::Map::new();
+        if let Some(sub) = sub {
+            raw.insert("sub".into(), sub.into());
+        }
+        raw.insert("tenant".into(), 42.into());
+        raw.insert("groups".into(), serde_json::json!(["a"]));
+        Claims {
+            issuer: "i".into(),
+            subject: sub.map(str::to_owned),
+            audience: vec![],
+            exp: 0,
+            nbf: None,
+            raw,
+        }
+    }
+
+    // FR-13 review: the bucket key can come from a verified claim, not from a request header.
+    #[test]
+    fn fr13_review_jwt_claim_key_ignores_attacker_headers() {
+        let mut c = cfg(1, 1, 10);
+        c.key = RateLimitKey::JwtClaim;
+        c.claim = Some("sub".into());
+        let rl = RateLimiter::with_clock(&c, Arc::new(ManualClock::default()));
+        let ip = Some("10.0.0.1".parse().unwrap());
+        let alice = rl.key_for_claims(ip, Some("x-forged-1"), Some(&claims(Some("alice"))));
+        let alice_again = rl.key_for_claims(ip, Some("x-forged-2"), Some(&claims(Some("alice"))));
+        let bob = rl.key_for_claims(ip, None, Some(&claims(Some("bob"))));
+        assert_eq!(alice, alice_again, "header values do not change the bucket");
+        assert_ne!(alice, bob);
+        assert!(rl.check_now(&alice).allowed);
+        assert!(!rl.check_now(&alice_again).allowed);
+        assert!(rl.check_now(&bob).allowed);
+        // Missing claim, non-scalar claim and missing claims all share the "missing" bucket.
+        let none = rl.key_for_claims(ip, None, Some(&claims(None)));
+        assert_eq!(none, rl.key_for_claims(ip, None, None));
+        c.claim = Some("groups".into());
+        let rl = RateLimiter::with_clock(&c, Arc::new(ManualClock::default()));
+        assert_eq!(
+            rl.key_for_claims(ip, None, Some(&claims(Some("x")))),
+            rl.key_for_claims(ip, None, None)
+        );
+        // A numeric claim is usable, and cannot collide with a string of the same text only
+        // because both are prefixed identically (documented: same text, same bucket).
+        c.claim = Some("tenant".into());
+        let rl = RateLimiter::with_clock(&c, Arc::new(ManualClock::default()));
+        assert_eq!(rl.key_for_claims(ip, None, Some(&claims(None))), "c:42");
+    }
+
+    // FR-13 review: the pre-auth limiter is keyed by client IP and bounded.
+    #[test]
+    fn fr13_review_pre_auth_limiter_is_ip_keyed_and_bounded() {
+        let rl = RateLimiter::pre_auth(&ferrum_model::PreAuthRateLimit {
+            requests_per_second: 1,
+            burst: 2,
+            max_keys: 4,
+        });
+        assert_eq!(rl.key_kind(), RateLimitKey::ClientIp);
+        let a = Some("10.0.0.1".parse().unwrap());
+        let b = Some("10.0.0.2".parse().unwrap());
+        assert!(rl.check_now(&rl.key_for(a, None)).allowed);
+        assert!(rl.check_now(&rl.key_for(a, None)).allowed);
+        assert!(!rl.check_now(&rl.key_for(a, None)).allowed);
+        assert!(rl.check_now(&rl.key_for(b, None)).allowed);
+        for i in 0..100u8 {
+            let ip = Some(format!("10.1.0.{i}").parse().unwrap());
+            rl.check_now(&rl.key_for(ip, None));
+            assert!(rl.tracked_keys() <= 4);
+        }
     }
 
     // FR-13: key storage is capped; LRU key is evicted, recent ones kept.

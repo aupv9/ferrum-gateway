@@ -33,11 +33,24 @@ impl ReloadService {
         let immutables = self.immutables.clone();
         if let Some(hook) = self.hook.clone() {
             // Same path as the admin API: validate, persist, publish, install.
+            //
+            // Metrics: the hook's service counts every attempt that reaches it (and the plane
+            // counts the install), so only failures BEFORE the hook are counted here.
+            let metrics = self.metrics.clone();
             return tokio::task::spawn_blocking(move || -> Result<u64, SetupError> {
-                let (config, _) = ferrum_config::load_with_assets(path)?;
-                ferrum_config::validate_assets(&config)?;
-                immutables.check(&config)?;
-                Ok(hook(config)?)
+                let prepared = (|| -> Result<_, SetupError> {
+                    let (config, _) = ferrum_config::load_with_assets(path)?;
+                    ferrum_config::validate_assets(&config)?;
+                    immutables.check(&config)?;
+                    Ok(config)
+                })();
+                match prepared {
+                    Ok(config) => Ok(hook(config)?),
+                    Err(error) => {
+                        metrics.record_reload(false);
+                        Err(error)
+                    }
+                }
             })
             .await?;
         }
@@ -83,7 +96,9 @@ impl BackgroundService for ReloadService {
                         break;
                     }
                     let result = self.reload().await;
-                    self.metrics.record_reload(result.is_ok());
+                    if self.hook.is_none() {
+                        self.metrics.record_reload(result.is_ok());
+                    }
                     match result {
                         Ok(revision) => {
                             self.metrics.set_revision(revision);

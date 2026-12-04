@@ -714,3 +714,89 @@ mod v03 {
         }
     }
 }
+
+fn scoped(id: &str, scope: &str, host: &str, path: &str) -> Route {
+    Route {
+        scope: Some(scope.into()),
+        ..route(id, "l", host, path, false)
+    }
+}
+
+// GatewayHTTPListenerIsolation (conformance gateway-http-listener-isolation.go): a request is
+// owned by the most specific listener hostname and never falls through to a less specific one.
+#[test]
+fn fr16_ext_listener_isolation_most_specific_scope_owns_the_request() {
+    let index = RouteIndex::compile(&[
+        scoped("empty", "*", "*", "/empty-hostname"),
+        scoped(
+            "wild",
+            "*.example.com",
+            "*.example.com",
+            "/wildcard-example-com",
+        ),
+        scoped(
+            "wildfoo",
+            "*.foo.example.com",
+            "*.foo.example.com",
+            "/wildcard-foo-example-com",
+        ),
+        scoped(
+            "abc",
+            "abc.foo.example.com",
+            "abc.foo.example.com",
+            "/abc-foo-example-com",
+        ),
+    ])
+    .unwrap();
+    for (host, path, want) in [
+        ("bar.com", "/empty-hostname", Some("empty")),
+        ("bar.com", "/wildcard-example-com", None),
+        ("bar.com", "/abc-foo-example-com", None),
+        ("bar.example.com", "/empty-hostname", None),
+        ("bar.example.com", "/wildcard-example-com", Some("wild")),
+        ("bar.example.com", "/wildcard-foo-example-com", None),
+        ("bar.foo.example.com", "/empty-hostname", None),
+        ("bar.foo.example.com", "/wildcard-example-com", None),
+        (
+            "bar.foo.example.com",
+            "/wildcard-foo-example-com",
+            Some("wildfoo"),
+        ),
+        ("abc.foo.example.com", "/wildcard-foo-example-com", None),
+        ("abc.foo.example.com", "/abc-foo-example-com", Some("abc")),
+        (
+            "ABC.foo.example.com:80",
+            "/abc-foo-example-com",
+            Some("abc"),
+        ),
+    ] {
+        assert_eq!(matched(&index, "l", host, path), want, "{host}{path}");
+    }
+}
+
+#[test]
+fn fr16_ext_listener_isolation_without_catch_all_scope_has_no_owner() {
+    let index =
+        RouteIndex::compile(&[scoped("wild", "*.example.com", "*.example.com", "/")]).unwrap();
+    assert_eq!(matched(&index, "l", "other.org", "/"), None);
+    assert_eq!(matched(&index, "l", "a.example.com", "/"), Some("wild"));
+    // The apex does not match a wildcard scope.
+    assert_eq!(matched(&index, "l", "example.com", "/"), None);
+}
+
+#[test]
+fn fr16_ext_listener_isolation_requires_all_or_no_routes_scoped() {
+    let plain = route("p", "l", "*", "/p", false);
+    for routes in [
+        vec![plain.clone(), scoped("s", "*", "*", "/s")],
+        vec![scoped("s", "*", "*", "/s"), plain.clone()],
+    ] {
+        let error = RouteIndex::compile(&routes).unwrap_err();
+        assert_eq!(error.field, "scope");
+    }
+    let bad = scoped("s", "not a host", "*", "/s");
+    assert_eq!(RouteIndex::compile(&[bad]).unwrap_err().field, "scope");
+    // Different listeners are independent.
+    let other = route("p", "other", "*", "/p", false);
+    RouteIndex::compile(&[other, scoped("s", "*", "*", "/s")]).unwrap();
+}

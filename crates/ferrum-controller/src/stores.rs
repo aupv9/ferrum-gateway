@@ -6,12 +6,15 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ferrum_gwapi::{
     ClusterView, Dependencies, EndpointSlice, Gateway, GatewayClass, HTTPRoute, ObjectKey,
     ReferenceGrant, SecretLookup, Service, TlsSecret,
 };
-use ferrum_k8s_contract::{ANN_GATEWAY_REF, LABEL_GATEWAY_HASH, LABEL_MANAGED_BY, gateway_hash};
+use ferrum_k8s_contract::{
+    ANN_GATEWAY_REF, ANN_LISTENER_HASH, LABEL_GATEWAY_HASH, LABEL_MANAGED_BY, gateway_hash,
+};
 use futures::{Stream, StreamExt};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -22,6 +25,7 @@ use kube::runtime::watcher::{self, Event};
 use kube::runtime::{WatchStreamExt, reflector as reflect_fn};
 use kube::{Resource, ResourceExt};
 use serde::de::DeserializeOwned;
+use tokio::time::Instant;
 
 use crate::acks::PodInfo;
 use crate::api::Kind;
@@ -203,6 +207,12 @@ impl Stores {
             .map(|p| PodInfo {
                 name: p.name_any(),
                 uid: p.metadata.uid.clone().unwrap_or_default(),
+                listener_hash: p
+                    .metadata
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| a.get(ANN_LISTENER_HASH))
+                    .cloned(),
                 ready: p
                     .status
                     .as_ref()
@@ -273,6 +283,15 @@ impl Index {
         self.pick(|d| d.services.contains(svc))
     }
 
+    /// Every Secret any Gateway currently depends on.
+    pub fn referenced_secrets(&self) -> BTreeSet<ObjectKey> {
+        self.lock()
+            .deps
+            .values()
+            .flat_map(|d| d.secrets.iter().cloned())
+            .collect()
+    }
+
     pub fn gateways_for_secret(&self, s: &ObjectKey) -> Vec<ObjectKey> {
         self.pick(|d| d.secrets.contains(s))
     }
@@ -323,6 +342,8 @@ pub struct Events {
     pub live: Arc<Live>,
     pub queue: Arc<WorkQueue<Key>>,
     generations: Mutex<HashMap<(Kind, ObjectKey), i64>>,
+    /// Fingerprint of the semantic content of each status ConfigMap (heartbeats excluded).
+    ack_fingerprints: Mutex<HashMap<ObjectKey, u64>>,
 }
 
 impl Events {
@@ -338,6 +359,7 @@ impl Events {
             live,
             queue,
             generations: Mutex::new(HashMap::new()),
+            ack_fingerprints: Mutex::new(HashMap::new()),
         }
     }
 
@@ -445,6 +467,32 @@ impl Events {
     /// Provisioned objects (labelled): track the resourceVersion and dirty the owning Gateway so
     /// drift is repaired immediately.
     pub fn owned(&self, kind: Kind, meta: &ObjectMeta, deleted: bool) {
+        self.owned_inner(kind, meta, deleted, true);
+    }
+
+    /// A status ConfigMap event. Pods rewrite their ACK every 30 s as a heartbeat (only
+    /// `observedAt` changes); that must not run a full Gateway reconcile. The resourceVersion is
+    /// still tracked (drift detection) but the Gateway is dirtied only when something other than
+    /// a heartbeat timestamp changed: ACK content, labels, annotations, ownerReferences, deletion.
+    pub fn status_configmap(&self, cm: &ConfigMap, deleted: bool) {
+        let key = key_of(cm);
+        let changed = {
+            let mut g = self
+                .ack_fingerprints
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if deleted {
+                g.remove(&key);
+                true
+            } else {
+                let fp = configmap_fingerprint(cm);
+                g.insert(key, fp) != Some(fp)
+            }
+        };
+        self.owned_inner(Kind::ConfigMap, &cm.metadata, deleted, changed);
+    }
+
+    fn owned_inner(&self, kind: Kind, meta: &ObjectMeta, deleted: bool, mark: bool) {
         if !is_managed(meta) {
             return;
         }
@@ -457,10 +505,42 @@ impl Events {
         } else if let Some(rv) = &meta.resource_version {
             self.live.set(kind, key, rv.clone());
         }
-        if let Some(owner) = owner_of(meta) {
+        if mark && let Some(owner) = owner_of(meta) {
             self.queue.mark(Key::Gateway(owner));
         }
     }
+}
+
+/// Hash of everything in a status ConfigMap that matters to reconciling, ignoring the heartbeat
+/// timestamp (`observedAt`) inside each ACK record.
+pub fn configmap_fingerprint(cm: &ConfigMap) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut feed = |s: &str| {
+        h.write(s.as_bytes());
+        h.write_u8(0xff);
+    };
+    feed(&format!("{:?}", cm.metadata.labels));
+    feed(&format!("{:?}", cm.metadata.annotations));
+    feed(&format!("{:?}", cm.metadata.owner_references));
+    feed(&format!("{:?}", cm.metadata.deletion_timestamp));
+    for (k, v) in cm.data.iter().flatten() {
+        feed(k);
+        match serde_json::from_str::<serde_json::Value>(v) {
+            Ok(mut j) => {
+                if let Some(o) = j.as_object_mut() {
+                    o.remove("observedAt");
+                }
+                feed(&j.to_string());
+            }
+            Err(_) => feed(v),
+        }
+    }
+    for (k, v) in cm.binary_data.iter().flatten() {
+        feed(k);
+        feed(&v.0.len().to_string());
+    }
+    h.finish()
 }
 
 /// Outstanding initial lists. `/readyz` and the workers wait for all of them.
@@ -693,8 +773,8 @@ pub fn spawn_watchers(
         {
             let ev = ev.clone();
             move |e| match e {
-                Ev::Apply(o) => ev.owned(Kind::ConfigMap, &o.metadata, false),
-                Ev::Delete(o) => ev.owned(Kind::ConfigMap, &o.metadata, true),
+                Ev::Apply(o) => ev.status_configmap(o, false),
+                Ev::Delete(o) => ev.status_configmap(o, true),
             }
         },
     );
@@ -768,6 +848,16 @@ pub enum Cached {
 }
 
 impl Cached {
+    /// Overwrites the key material in place (best effort; the memory is then freed by drop).
+    fn scrub(self) {
+        if let Cached::Found { mut cert, mut key } = self {
+            for b in cert.iter_mut().chain(key.iter_mut()) {
+                *b = 0;
+            }
+            std::hint::black_box((&cert, &key));
+        }
+    }
+
     fn lookup(&self) -> SecretLookup {
         match self {
             Cached::Found { cert, key } => SecretLookup::Found(TlsSecret {
@@ -802,33 +892,115 @@ pub fn parse_tls_secret(v: &serde_json::Value) -> (Option<String>, Cached) {
     (rv, cached)
 }
 
-/// (key, resourceVersion) -> parsed Secret. Bounded; pruned against the metadata store.
-#[derive(Default)]
+/// Longest a parsed TLS Secret (private key bytes) stays in controller memory.
+pub const SECRET_CACHE_TTL: Duration = Duration::from_secs(600);
+/// An entry younger than this is never evicted as "unreferenced": a concurrent reconcile may
+/// have just fetched it for a Gateway whose dependencies are not recorded yet.
+pub const SECRET_CACHE_FRESH: Duration = Duration::from_secs(5);
+
+struct Entry {
+    rv: String,
+    cached: Cached,
+    at: Instant,
+}
+
+/// (key, resourceVersion) -> parsed Secret, in memory only.
+///
+/// Key material is held only while some Gateway references the Secret (`retain_referenced`,
+/// called by the reconciler whenever dependencies change and by a periodic sweep) and never longer
+/// than `ttl` (a stale entry is a miss and is dropped). Evicted key bytes are overwritten before
+/// being freed (best effort: copies handed to the translator for one translation are short-lived
+/// and out of reach). Bounded in size.
 pub struct SecretCache {
-    m: Mutex<HashMap<ObjectKey, (String, Cached)>>,
+    m: Mutex<HashMap<ObjectKey, Entry>>,
+    ttl: Duration,
+    fresh: Duration,
+}
+
+impl Default for SecretCache {
+    fn default() -> Self {
+        Self::with_limits(SECRET_CACHE_TTL, SECRET_CACHE_FRESH)
+    }
 }
 
 const SECRET_CACHE_MAX: usize = 1024;
 
 impl SecretCache {
+    pub fn with_limits(ttl: Duration, fresh: Duration) -> Self {
+        Self {
+            m: Mutex::new(HashMap::new()),
+            ttl,
+            fresh,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ObjectKey, Entry>> {
+        self.m.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn get(&self, key: &ObjectKey, rv: &str) -> Option<Cached> {
-        let g = self.m.lock().unwrap_or_else(|p| p.into_inner());
-        g.get(key).filter(|(r, _)| r == rv).map(|(_, c)| c.clone())
+        let mut g = self.lock();
+        let expired = g.get(key).is_some_and(|e| e.at.elapsed() >= self.ttl);
+        if expired && let Some(e) = g.remove(key) {
+            e.cached.scrub();
+            return None;
+        }
+        g.get(key).filter(|e| e.rv == rv).map(|e| e.cached.clone())
     }
 
     pub fn put(&self, key: ObjectKey, rv: String, c: Cached, stores: &Stores) {
-        let mut g = self.m.lock().unwrap_or_else(|p| p.into_inner());
+        let mut g = self.lock();
         if g.len() >= SECRET_CACHE_MAX {
-            g.retain(|k, _| stores.secret_meta(k).is_some());
+            let gone: Vec<ObjectKey> = g
+                .keys()
+                .filter(|k| stores.secret_meta(k).is_none())
+                .cloned()
+                .collect();
+            for k in gone {
+                if let Some(e) = g.remove(&k) {
+                    e.cached.scrub();
+                }
+            }
             if g.len() >= SECRET_CACHE_MAX {
-                g.clear();
+                for (_, e) in g.drain() {
+                    e.cached.scrub();
+                }
             }
         }
-        g.insert(key, (rv, c));
+        if let Some(old) = g.insert(
+            key,
+            Entry {
+                rv,
+                cached: c,
+                at: Instant::now(),
+            },
+        ) {
+            old.cached.scrub();
+        }
+    }
+
+    /// Drops every entry no Gateway references (except entries fetched moments ago) and every
+    /// entry past its lifetime. Returns how many were evicted.
+    pub fn retain_referenced(&self, referenced: &BTreeSet<ObjectKey>) -> usize {
+        let mut g = self.lock();
+        let doomed: Vec<ObjectKey> = g
+            .iter()
+            .filter(|(k, e)| {
+                let age = e.at.elapsed();
+                age >= self.ttl || (!referenced.contains(*k) && age >= self.fresh)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &doomed {
+            if let Some(e) = g.remove(k) {
+                e.cached.scrub();
+            }
+        }
+        doomed.len()
     }
 
     pub fn len(&self) -> usize {
-        self.m.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.lock().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1281,5 +1453,133 @@ mod tests {
         assert!(!s.all_done());
         s.mark_done();
         assert!(s.all_done());
+    }
+
+    fn status_cm(data: serde_json::Value, rv: &str) -> ConfigMap {
+        obj(json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"namespace": "a", "name": "fg-x-status", "resourceVersion": rv,
+                "labels": {"app.kubernetes.io/managed-by": "ferrum-controller"},
+                "annotations": {"ferrum.io/gateway": "a/g"}},
+            "data": data
+        }))
+    }
+
+    fn ack(rev: u64, at: &str) -> String {
+        json!({"format": 1, "podUid": "u1", "desiredRevision": rev, "appliedRevision": rev,
+            "result": "applied", "digest": "d", "listenerHash": "h", "reason": null,
+            "message": "", "observedAt": at, "ferrumVersion": "0.3.0"})
+        .to_string()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_ack_heartbeat_does_not_dirty_the_gateway_but_content_changes_do() {
+        let (_s, _w, ev, q, _i) = setup();
+        let cm_key = object_key(Some("a"), "fg-x-status");
+        // first sighting dirties
+        ev.status_configmap(
+            &status_cm(json!({"p1": ack(1, "2026-12-04T10:00:00Z")}), "1"),
+            false,
+        );
+        assert_eq!(q.len(), 1);
+        q.next().await;
+        q.done(&gw_key("a", "g"), true);
+
+        // 30 s heartbeats: only observedAt moves, the resourceVersion advances
+        for (i, at) in ["2026-12-04T10:00:30Z", "2026-12-04T10:01:00Z"]
+            .iter()
+            .enumerate()
+        {
+            ev.status_configmap(
+                &status_cm(json!({"p1": ack(1, at)}), &format!("{}", i + 2)),
+                false,
+            );
+            assert_eq!(q.len(), 0, "a heartbeat must not run a Gateway reconcile");
+        }
+        // drift detection still sees the newest resourceVersion
+        assert_eq!(ev.live.get(Kind::ConfigMap, &cm_key).as_deref(), Some("3"));
+
+        // a real change (new revision applied) dirties
+        ev.status_configmap(
+            &status_cm(json!({"p1": ack(2, "2026-12-04T10:01:30Z")}), "4"),
+            false,
+        );
+        assert_eq!(q.len(), 1);
+        q.next().await;
+        q.done(&gw_key("a", "g"), true);
+        // a second pod appears
+        ev.status_configmap(
+            &status_cm(json!({"p1": ack(2, "x"), "p2": ack(2, "y")}), "5"),
+            false,
+        );
+        assert_eq!(q.len(), 1);
+        q.next().await;
+        q.done(&gw_key("a", "g"), true);
+        // a spoofed/garbage entry is content too
+        ev.status_configmap(
+            &status_cm(
+                json!({"p1": ack(2, "x"), "p2": ack(2, "y"), "bad": "{nope"}),
+                "6",
+            ),
+            false,
+        );
+        assert_eq!(q.len(), 1);
+        q.next().await;
+        q.done(&gw_key("a", "g"), true);
+        // someone strips our labels/annotations: drift, dirties
+        let mut stripped = status_cm(
+            json!({"p1": ack(2, "x"), "p2": ack(2, "y"), "bad": "{nope"}),
+            "7",
+        );
+        stripped.metadata.labels = None;
+        ev.status_configmap(&stripped, false);
+        // (unmanaged now: ignored entirely, like every unlabelled object)
+        assert_eq!(q.len(), 0);
+        // deletion always dirties
+        ev.status_configmap(&status_cm(json!({}), "8"), true);
+        assert_eq!(q.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_secret_cache_entries_expire_and_unreferenced_ones_are_evicted() {
+        let (stores, _w, _e, _q, _i) = setup();
+        let cache = SecretCache::with_limits(Duration::from_secs(600), Duration::from_secs(5));
+        let k1 = object_key(Some("a"), "tls1");
+        let k2 = object_key(Some("a"), "tls2");
+        let found = || Cached::Found {
+            cert: b"c".to_vec(),
+            key: b"k".to_vec(),
+        };
+        cache.put(k1.clone(), "1".into(), found(), &stores);
+        cache.put(k2.clone(), "1".into(), found(), &stores);
+        let refs: BTreeSet<ObjectKey> = [k1.clone()].into();
+        // fresh entries survive a sweep even when unreferenced (a reconcile may be mid-flight)
+        assert_eq!(cache.retain_referenced(&refs), 0);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        // now k2 is unreferenced and old enough: gone, k1 stays
+        assert_eq!(cache.retain_referenced(&refs), 1);
+        assert!(cache.get(&k2, "1").is_none());
+        assert!(cache.get(&k1, "1").is_some());
+        // a referenced entry still has a bounded lifetime
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(cache.get(&k1, "1").is_none(), "expired entries are misses");
+        assert_eq!(cache.len(), 0, "and are dropped on access");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_index_reports_every_referenced_secret() {
+        let (_s, _w, _e, _q, index) = setup();
+        let mut d1 = Dependencies::default();
+        d1.secrets.insert(object_key(Some("a"), "s1"));
+        let mut d2 = Dependencies::default();
+        d2.secrets.insert(object_key(Some("b"), "s2"));
+        index.set_deps(&object_key(Some("a"), "g1"), d1);
+        index.set_deps(&object_key(Some("b"), "g2"), d2);
+        assert_eq!(index.referenced_secrets().len(), 2);
+        index.forget_gateway(&object_key(Some("a"), "g1"));
+        assert_eq!(
+            index.referenced_secrets().into_iter().collect::<Vec<_>>(),
+            vec![object_key(Some("b"), "s2")]
+        );
     }
 }

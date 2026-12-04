@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -23,6 +23,7 @@ use openssl::nid::Nid;
 use openssl::pkey::{Id, PKey, Public};
 use openssl::rsa::Rsa;
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+use openssl::x509::X509;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
@@ -240,6 +241,12 @@ pub struct JwksStore {
     refresh_lock: tokio::sync::Mutex<()>,
     notify: Notify,
     last_error: Mutex<Option<String>>,
+    /// Keys not (re)loaded within this long are no longer trusted.
+    max_key_age: Option<Duration>,
+    /// When the current key set was installed.
+    loaded_at: Mutex<Option<Instant>>,
+    /// Extra trust anchors for the https fetch (a private CA in front of the IdP).
+    trusted_roots: Vec<X509>,
 }
 
 impl std::fmt::Debug for JwksStore {
@@ -269,6 +276,9 @@ impl JwksStore {
             refresh_lock: tokio::sync::Mutex::new(()),
             notify: Notify::new(),
             last_error: Mutex::new(None),
+            max_key_age: cfg.max_key_age_secs.map(Duration::from_secs),
+            loaded_at: Mutex::new(None),
+            trusted_roots: Vec::new(),
         };
         if store.file.is_some() {
             store.reload_file()?;
@@ -290,11 +300,46 @@ impl JwksStore {
             refresh_lock: tokio::sync::Mutex::new(()),
             notify: Notify::new(),
             last_error: Mutex::new(None),
+            max_key_age: None,
+            loaded_at: Mutex::new(Some(Instant::now())),
+            trusted_roots: Vec::new(),
         })
     }
 
-    /// Current key snapshot.
+    /// Trust these CA certificates (in addition to the system roots) when fetching the URL.
+    #[must_use]
+    pub fn with_trusted_roots(mut self, roots: Vec<X509>) -> Self {
+        self.trusted_roots = roots;
+        self
+    }
+
+    /// Override the maximum key age (the config value is in whole seconds).
+    #[must_use]
+    pub fn with_max_key_age(mut self, age: Duration) -> Self {
+        self.max_key_age = Some(age);
+        self
+    }
+
+    /// True once the installed keys are older than `maxKeyAgeSecs`. A store that never
+    /// loaded keys is not stale (it is simply empty and rejects everything).
+    pub fn is_stale(&self) -> bool {
+        let Some(max) = self.max_key_age else {
+            return false;
+        };
+        let loaded = match self.loaded_at.lock() {
+            Ok(g) => *g,
+            Err(p) => *p.into_inner(),
+        };
+        loaded.is_some_and(|at| at.elapsed() > max)
+    }
+
+    /// Current key snapshot. Stale keys (past `maxKeyAgeSecs`) are not served: the snapshot is
+    /// empty, so tokens fail closed, and a refresh is requested.
     pub fn current(&self) -> Arc<KeySet> {
+        if self.is_stale() {
+            self.request_refresh();
+            return Arc::new(KeySet::default());
+        }
         match self.current.read() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
@@ -306,6 +351,10 @@ impl JwksStore {
         match self.current.write() {
             Ok(mut g) => *g = new,
             Err(p) => *p.into_inner() = new,
+        }
+        match self.loaded_at.lock() {
+            Ok(mut g) => *g = Some(Instant::now()),
+            Err(p) => *p.into_inner() = Some(Instant::now()),
         }
     }
 
@@ -371,6 +420,11 @@ impl JwksStore {
             let mut b = SslConnector::builder(SslMethod::tls_client())
                 .map_err(|_| JwksError::Fetch("tls".into()))?;
             b.set_verify(SslVerifyMode::PEER);
+            for root in &self.trusted_roots {
+                b.cert_store_mut()
+                    .add_cert(root.clone())
+                    .map_err(|_| JwksError::Fetch("tls".into()))?;
+            }
             let ssl = b
                 .build()
                 .configure()
@@ -574,6 +628,7 @@ mod tests {
             fetch_timeout_ms: 2000,
             max_keys: 8,
             max_bytes: 65536,
+            max_key_age_secs: None,
         };
         let store = JwksStore::new(&cfg).unwrap();
         assert!(
@@ -662,11 +717,187 @@ mod tests {
             fetch_timeout_ms: 500,
             max_keys: 8,
             max_bytes: 65536,
+            max_key_age_secs: None,
         };
         let store = JwksStore::new(&cfg).unwrap();
         assert!(store.current().is_empty());
         assert!(store.refresh().await.is_err());
         assert!(store.current().is_empty());
+    }
+
+    /// Serves `body` as a JWKS over TLS with `cert`/`key` on a random loopback port.
+    async fn tls_jwks_server(
+        cert: openssl::x509::X509,
+        key: openssl::pkey::PKey<openssl::pkey::Private>,
+        body: String,
+    ) -> u16 {
+        use http_body_util::Full;
+        use hyper::service::service_fn;
+        use openssl::ssl::{Ssl, SslAcceptor};
+        let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
+        acceptor.set_certificate(&cert).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        let acceptor = acceptor.build();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let ssl = Ssl::new(acceptor.context()).unwrap();
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut tls = tokio_openssl::SslStream::new(ssl, tcp).unwrap();
+                    if Pin::new(&mut tls).accept().await.is_err() {
+                        return;
+                    }
+                    let svc = service_fn(move |_req| {
+                        let body = body.clone();
+                        async move {
+                            Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
+                                Bytes::from(body),
+                            )))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(tls), svc)
+                        .await;
+                });
+            }
+        });
+        port
+    }
+
+    fn url_cfg(port: u16) -> ferrum_model::JwksConfig {
+        ferrum_model::JwksConfig {
+            file: None,
+            url: Some(format!("https://127.0.0.1:{port}/jwks.json")),
+            refresh_interval_secs: 300,
+            fetch_timeout_ms: 3000,
+            max_keys: 8,
+            max_bytes: 65536,
+            max_key_age_secs: None,
+        }
+    }
+
+    // FR-12 review: the https JWKS fetch works against a real TLS server whose certificate is
+    // issued by a CA we trust, and fails closed for an unknown CA or a name mismatch.
+    #[tokio::test]
+    async fn fr12_review_https_jwks_fetch_verifies_the_server_certificate() {
+        let ca = pki::Ca::new("jwks test ca");
+        let key = TestKey::ec256();
+        let doc = jwks_doc(&[key.jwk(Some("k1"))]);
+        let (cert, cert_key) = ca.leaf("localhost", &[("ip", "127.0.0.1")], -60, 3600);
+        let port = tls_jwks_server(cert, cert_key, doc.clone()).await;
+
+        let trusted = JwksStore::new(&url_cfg(port))
+            .unwrap()
+            .with_trusted_roots(vec![ca.cert.clone()]);
+        assert_eq!(trusted.refresh().await.unwrap(), 1);
+        assert!(
+            trusted
+                .current()
+                .select(Some("k1"), JwtAlgorithm::ES256)
+                .is_some()
+        );
+
+        // No trust anchor for the issuing CA: handshake fails, no keys installed.
+        let untrusted = JwksStore::new(&url_cfg(port)).unwrap();
+        assert!(matches!(
+            untrusted.refresh().await.unwrap_err(),
+            JwksError::Fetch(_)
+        ));
+        assert!(untrusted.current().is_empty());
+
+        // Right CA, but the certificate does not cover the host we connect to.
+        let (wrong, wrong_key) = ca.leaf("other", &[("dns", "other.example")], -60, 3600);
+        let port = tls_jwks_server(wrong, wrong_key, doc.clone()).await;
+        let mismatch = JwksStore::new(&url_cfg(port))
+            .unwrap()
+            .with_trusted_roots(vec![ca.cert.clone()]);
+        assert!(mismatch.refresh().await.is_err());
+        assert!(mismatch.current().is_empty());
+
+        // An expired server certificate is refused too.
+        let (old, old_key) = ca.leaf("localhost", &[("ip", "127.0.0.1")], -7200, -3600);
+        let port = tls_jwks_server(old, old_key, doc).await;
+        let expired = JwksStore::new(&url_cfg(port))
+            .unwrap()
+            .with_trusted_roots(vec![ca.cert.clone()]);
+        assert!(expired.refresh().await.is_err());
+    }
+
+    // FR-12 review: keys older than maxKeyAgeSecs stop being served until a refresh succeeds.
+    #[test]
+    fn fr12_review_max_key_age_fails_closed_until_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jwks.json");
+        let key = TestKey::ec256();
+        std::fs::write(&path, jwks_doc(&[key.jwk(Some("k"))])).unwrap();
+        let cfg = ferrum_model::JwksConfig {
+            file: Some(path),
+            url: None,
+            refresh_interval_secs: 300,
+            fetch_timeout_ms: 2000,
+            max_keys: 8,
+            max_bytes: 65536,
+            max_key_age_secs: Some(3600),
+        };
+        let store = JwksStore::new(&cfg)
+            .unwrap()
+            .with_max_key_age(Duration::from_millis(150));
+        assert!(!store.is_stale());
+        assert!(
+            store
+                .current()
+                .select(Some("k"), JwtAlgorithm::ES256)
+                .is_some()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(store.is_stale());
+        assert!(store.current().is_empty(), "stale keys must not be served");
+        // A successful reload makes the keys trusted again.
+        store.reload_file().unwrap();
+        assert!(!store.is_stale());
+        assert!(
+            store
+                .current()
+                .select(Some("k"), JwtAlgorithm::ES256)
+                .is_some()
+        );
+        // Unlimited age by default.
+        let forever = JwksStore::from_bytes(jwks_doc(&[key.jwk(Some("k"))]).as_bytes()).unwrap();
+        assert!(!forever.is_stale());
+    }
+
+    // FR-12 review: a stale store asks the refresher for a forced refresh and recovers.
+    #[tokio::test]
+    async fn fr12_review_stale_store_forces_a_refresh() {
+        let ca = pki::Ca::new("jwks test ca");
+        let key = TestKey::ec256();
+        let (cert, cert_key) = ca.leaf("localhost", &[("ip", "127.0.0.1")], -60, 3600);
+        let port = tls_jwks_server(cert, cert_key, jwks_doc(&[key.jwk(Some("k"))])).await;
+        let store = Arc::new(
+            JwksStore::new(&url_cfg(port))
+                .unwrap()
+                .with_trusted_roots(vec![ca.cert.clone()])
+                .with_max_key_age(Duration::from_millis(100)),
+        );
+        store.refresh().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(store.current().is_empty());
+        // `current()` queued a refresh request; the refresher serves it without waiting for
+        // the (300 s) interval.
+        let refresher = store.spawn_refresher();
+        for _ in 0..100 {
+            if !store.current().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        refresher.abort();
+        assert!(!store.current().is_empty());
     }
 
     #[test]

@@ -1,23 +1,31 @@
 use std::{
+    collections::HashMap,
     convert::Infallible,
     fmt,
     future::Future,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
+    pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
 use ferrum_config::{config_digest, sha256_hex};
-use ferrum_model::{AdminConfig, Config};
+use ferrum_model::{AdminConfig, AdminIdentity, AdminMtls, AdminRole, Config};
 use http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Body, body::Incoming, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use openssl::{
+    nid::Nid,
+    pkey::PKey,
+    ssl::{Ssl, SslAcceptor, SslMethod, SslVerifyMode},
+    x509::{X509, X509PurposeId},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -31,6 +39,7 @@ use crate::{
     audit::{AuditRecord, AuditSink},
     redact::redact_config,
     service::{ConfigManager, ManagerError},
+    throttle::Throttle,
 };
 
 /// Produces the Prometheus text exposition for `GET /metrics`.
@@ -52,6 +61,8 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 const MIN_TOKEN_BYTES: usize = 32;
 const MAX_TOKEN_BYTES: u64 = 4096;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PEM_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminEndpoint {
@@ -59,6 +70,165 @@ pub enum AdminEndpoint {
     Tcp(SocketAddr),
     #[cfg(unix)]
     Unix(PathBuf),
+}
+
+/// TLS server settings for a remote admin endpoint: the server certificate, the CA that client
+/// certificates must chain to, and the identity-to-role table (RBAC).
+pub struct AdminTls {
+    acceptor: SslAcceptor,
+    identities: HashMap<String, AdminRole>,
+}
+
+impl fmt::Debug for AdminTls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdminTls")
+            .field("identities", &self.identities.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn read_pem(path: &std::path::Path, what: &str) -> Result<Vec<u8>, AdminError> {
+    use std::io::Read;
+    let io = |e: std::io::Error| AdminError::Io(format!("{what}: {}", e.kind()));
+    let file = std::fs::File::open(path).map_err(io)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PEM_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() as u64 > MAX_PEM_BYTES {
+        return Err(AdminError::Config(format!("{what} is too large")));
+    }
+    Ok(bytes)
+}
+
+impl AdminTls {
+    /// Read the PEM files named by `admin.mtls`.
+    pub fn from_config(mtls: &AdminMtls) -> Result<Self, AdminError> {
+        Self::new(
+            &read_pem(&mtls.cert_file, "admin.mtls.certFile")?,
+            &read_pem(&mtls.key_file, "admin.mtls.keyFile")?,
+            &read_pem(&mtls.client_ca_file, "admin.mtls.clientCaFile")?,
+            &mtls.identities,
+        )
+    }
+
+    /// Build from PEM bytes. Fails closed: no identity, no client CA or an unusable
+    /// certificate means no server. Client certificates are mandatory (`FAIL_IF_NO_PEER_CERT`)
+    /// and must chain to `client_ca_pem` and be valid for the TLS client purpose (an extended
+    /// key usage that excludes `clientAuth`, such as a server-only certificate, is refused);
+    /// expired or untrusted certificates never complete the handshake. There is no CRL or OCSP
+    /// support: revoke an identity by removing it from `admin.mtls.identities` or by rotating
+    /// the client CA.
+    pub fn new(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        client_ca_pem: &[u8],
+        identities: &[AdminIdentity],
+    ) -> Result<Self, AdminError> {
+        let config = |what: &str| AdminError::Config(format!("admin.mtls: {what}"));
+        if identities.is_empty() {
+            return Err(config("identities are required (fail closed)"));
+        }
+        let chain = X509::stack_from_pem(cert_pem).map_err(|_| config("invalid certFile"))?;
+        let mut chain = chain.into_iter();
+        let leaf = chain
+            .next()
+            .ok_or_else(|| config("certFile has no certificate"))?;
+        let key = PKey::private_key_from_pem(key_pem).map_err(|_| config("invalid keyFile"))?;
+        let cas =
+            X509::stack_from_pem(client_ca_pem).map_err(|_| config("invalid clientCaFile"))?;
+        if cas.is_empty() {
+            return Err(config("clientCaFile has no certificate"));
+        }
+        let ssl = |_| config("TLS setup failed");
+        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).map_err(ssl)?;
+        builder.set_certificate(&leaf).map_err(ssl)?;
+        for intermediate in chain {
+            builder.add_extra_chain_cert(intermediate).map_err(ssl)?;
+        }
+        builder.set_private_key(&key).map_err(ssl)?;
+        builder
+            .check_private_key()
+            .map_err(|_| config("keyFile does not match certFile"))?;
+        for ca in cas {
+            builder.cert_store_mut().add_cert(ca).map_err(ssl)?;
+        }
+        builder.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+        builder.set_verify_depth(4);
+        builder
+            .verify_param_mut()
+            .set_purpose(X509PurposeId::SSL_CLIENT)
+            .map_err(ssl)?;
+        let mut table = HashMap::new();
+        for identity in identities {
+            if table
+                .insert(identity.subject.clone(), identity.role)
+                .is_some()
+            {
+                return Err(config("duplicate identity subject"));
+            }
+        }
+        Ok(Self {
+            acceptor: builder.build(),
+            identities: table,
+        })
+    }
+
+    /// Identity of a verified client certificate. Candidates are its SAN entries (DNS, URI,
+    /// email) and subject CN, matched exactly. When several match, the LEAST privileged role
+    /// wins. A verified certificate that matches nothing is unmapped (every request: 403).
+    fn identity_of(&self, cert: &X509) -> ClientIdentity {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(names) = cert.subject_alt_names() {
+            for name in names.iter().take(64) {
+                for text in [name.dnsname(), name.uri(), name.email()]
+                    .into_iter()
+                    .flatten()
+                {
+                    candidates.push(text.to_owned());
+                }
+            }
+        }
+        for entry in cert.subject_name().entries_by_nid(Nid::COMMONNAME).take(4) {
+            if let Ok(text) = std::str::from_utf8(entry.data().as_slice()) {
+                candidates.push(text.to_owned());
+            }
+        }
+        // A subject with control characters (for example an embedded NUL) never matches.
+        candidates.retain(|c| !c.chars().any(char::is_control));
+        let mut best: Option<(&str, AdminRole)> = None;
+        for candidate in &candidates {
+            if let Some(role) = self.identities.get(candidate.as_str()) {
+                match (best, role) {
+                    (None, _) | (Some((_, AdminRole::Write)), AdminRole::ReadOnly) => {
+                        best = Some((candidate.as_str(), *role));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        match best {
+            Some((subject, role)) => ClientIdentity {
+                actor: format!("mtls:{}", truncate(subject, 128)),
+                role: Some(role),
+            },
+            None => ClientIdentity {
+                actor: format!(
+                    "mtls:unmapped:{}",
+                    truncate(candidates.first().map_or("no-subject", String::as_str), 128)
+                ),
+                role: None,
+            },
+        }
+    }
+}
+
+/// Who the TLS layer says is calling.
+#[derive(Debug, Clone)]
+struct ClientIdentity {
+    actor: String,
+    /// `None`: certificate verified but not mapped to a role.
+    role: Option<AdminRole>,
 }
 
 #[derive(Debug)]
@@ -83,12 +253,26 @@ struct Inner {
     /// constant-time regardless of the presented token's length.
     token_digest: String,
     endpoint: AdminEndpoint,
+    tls: Option<AdminTls>,
+    throttle: Mutex<Throttle>,
     max_body: usize,
     manager: Arc<dyn ConfigManager>,
     audit: Arc<dyn AuditSink>,
     metrics: Option<MetricsFn>,
     nonce: u64,
     counter: AtomicU64,
+    /// Bounds the audit records written for failed TLS handshakes.
+    handshake_audit: Mutex<HandshakeAudit>,
+}
+
+/// At most `HANDSHAKE_AUDIT_PER_SEC` handshake-denial records per second; the rest are counted
+/// and reported on the next record, so an unauthenticated client cannot grow the audit log.
+const HANDSHAKE_AUDIT_PER_SEC: u32 = 10;
+
+struct HandshakeAudit {
+    window: Instant,
+    written: u32,
+    suppressed: u64,
 }
 
 #[derive(Clone)]
@@ -107,11 +291,12 @@ impl AdminServer {
         audit: Arc<dyn AuditSink>,
         metrics: Option<MetricsFn>,
     ) -> Result<Self, AdminError> {
-        if config.mtls.is_some() {
-            return Err(AdminError::Config(
-                "admin mTLS is not supported by this build; use loopback or a unix socket".into(),
-            ));
-        }
+        let tls = config
+            .mtls
+            .as_ref()
+            .map(AdminTls::from_config)
+            .transpose()
+            .map_err(|e| AdminError::Config(format!("admin mTLS is unusable: {e}")))?;
         let endpoint = match (&config.bind, &config.unix_socket) {
             (Some(addr), None) => AdminEndpoint::Tcp(*addr),
             #[cfg(unix)]
@@ -124,9 +309,10 @@ impl AdminServer {
         };
         let token = read_token(&config.auth_token_file)?;
         let max_body = usize::try_from(config.max_body_bytes).unwrap_or(usize::MAX);
-        Self::new(token, endpoint, max_body, manager, audit, metrics)
+        Self::new_with_tls(token, endpoint, max_body, manager, audit, metrics, tls)
     }
 
+    /// Loopback or unix-socket server authenticated by the bearer token alone.
     pub fn new(
         token: Vec<u8>,
         endpoint: AdminEndpoint,
@@ -135,6 +321,28 @@ impl AdminServer {
         audit: Arc<dyn AuditSink>,
         metrics: Option<MetricsFn>,
     ) -> Result<Self, AdminError> {
+        Self::new_with_tls(
+            token,
+            endpoint,
+            max_body_bytes,
+            manager,
+            audit,
+            metrics,
+            None,
+        )
+    }
+
+    /// With `tls`, the endpoint speaks TLS and requires a client certificate that maps to a
+    /// role; a non-loopback bind is only accepted with it.
+    pub fn new_with_tls(
+        token: Vec<u8>,
+        endpoint: AdminEndpoint,
+        max_body_bytes: usize,
+        manager: Arc<dyn ConfigManager>,
+        audit: Arc<dyn AuditSink>,
+        metrics: Option<MetricsFn>,
+        tls: Option<AdminTls>,
+    ) -> Result<Self, AdminError> {
         if token.len() < MIN_TOKEN_BYTES {
             return Err(AdminError::Config(format!(
                 "admin token must be at least {MIN_TOKEN_BYTES} bytes"
@@ -142,9 +350,16 @@ impl AdminServer {
         }
         if let AdminEndpoint::Tcp(addr) = &endpoint
             && !addr.ip().is_loopback()
+            && tls.is_none()
         {
             return Err(AdminError::Config(
-                "admin.bind must be a loopback address".into(),
+                "admin.bind must be a loopback address unless admin.mtls is configured".into(),
+            ));
+        }
+        #[cfg(unix)]
+        if matches!(endpoint, AdminEndpoint::Unix(_)) && tls.is_some() {
+            return Err(AdminError::Config(
+                "admin.mtls requires admin.bind, not a unix socket".into(),
             ));
         }
         let nonce = SystemTime::now()
@@ -156,12 +371,19 @@ impl AdminServer {
             inner: Arc::new(Inner {
                 token_digest: sha256_hex(&token),
                 endpoint,
+                tls,
+                throttle: Mutex::new(Throttle::default()),
                 max_body: max_body_bytes,
                 manager,
                 audit,
                 metrics,
                 nonce,
                 counter: AtomicU64::new(0),
+                handshake_audit: Mutex::new(HandshakeAudit {
+                    window: Instant::now(),
+                    written: 0,
+                    suppressed: 0,
+                }),
             }),
         })
     }
@@ -229,17 +451,69 @@ impl AdminServer {
         };
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
-            let service = service_fn(move |req: Request<Incoming>| {
-                let inner = Arc::clone(&inner);
-                async move { Ok::<_, Infallible>(inner.handle(req, peer).await) }
-            });
-            let mut builder = hyper::server::conn::http1::Builder::new();
-            builder
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT);
-            let connection = builder.serve_connection(TokioIo::new(stream), service);
-            let _ = tokio::time::timeout(CONNECTION_TIMEOUT, connection).await;
-            drop(permit);
+            let _permit = permit;
+            let Some(tls) = &inner.tls else {
+                inner.serve(stream, peer, None).await;
+                return;
+            };
+            let accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                let ssl = Ssl::new(tls.acceptor.context()).map_err(drop)?;
+                let mut secured = tokio_openssl::SslStream::new(ssl, stream).map_err(drop)?;
+                Pin::new(&mut secured).accept().await.map_err(drop)?;
+                Ok::<_, ()>(secured)
+            })
+            .await;
+            match accepted {
+                Ok(Ok(secured)) => {
+                    let identity = secured.ssl().peer_certificate().map_or_else(
+                        || ClientIdentity {
+                            actor: "mtls:no-certificate".to_owned(),
+                            role: None,
+                        },
+                        |cert| tls.identity_of(&cert),
+                    );
+                    inner.serve(secured, peer, Some(identity)).await;
+                }
+                // No/untrusted/expired client certificate, or a non-TLS client: never reaches
+                // the HTTP layer. Recorded so operators can see probing.
+                _ => {
+                    let ctx = Ctx {
+                        request_id: inner.next_request_id(),
+                        actor: match peer {
+                            Some(ip) => format!("tls-rejected@{ip}"),
+                            None => "tls-rejected".to_owned(),
+                        },
+                        role: AdminRole::ReadOnly,
+                        unmapped: true,
+                        source: peer,
+                    };
+                    let suppressed = {
+                        let mut gate = inner
+                            .handshake_audit
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if gate.window.elapsed() >= Duration::from_secs(1) {
+                            gate.window = Instant::now();
+                            gate.written = 0;
+                        }
+                        if gate.written < HANDSHAKE_AUDIT_PER_SEC {
+                            gate.written += 1;
+                            Some(std::mem::take(&mut gate.suppressed))
+                        } else {
+                            gate.suppressed = gate.suppressed.saturating_add(1);
+                            None
+                        }
+                    };
+                    if let Some(suppressed) = suppressed {
+                        let result = if suppressed == 0 {
+                            "denied".to_owned()
+                        } else {
+                            format!("denied (+{suppressed} suppressed)")
+                        };
+                        inner.audit(&ctx, "tls_handshake", None, None, None, &result);
+                    }
+                }
+            }
         });
     }
 
@@ -248,7 +522,7 @@ impl AdminServer {
     where
         B: ReqBody,
     {
-        self.inner.handle(req, peer).await
+        self.inner.handle(req, peer, None).await
     }
 }
 
@@ -280,7 +554,32 @@ fn read_token(path: &std::path::Path) -> Result<Vec<u8>, AdminError> {
 
 #[cfg(unix)]
 fn bind_unix(path: &std::path::Path) -> Result<tokio::net::UnixListener, AdminError> {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    bind_unix_with(path, |_| {})
+}
+
+/// Bind `path` so that it is never reachable with looser permissions than 0600, not even for an
+/// instant. The socket is created inside a fresh directory that only the owner can enter
+/// (mode 0700, set at creation), restricted to 0600, and only then renamed to its final name
+/// (an atomic replace). Doing `bind` followed by `chmod` instead leaves a window in which the
+/// socket carries the process umask (typically world-connectable). No `umask` call is needed,
+/// which keeps the process-wide umask untouched.
+///
+/// `staged` runs after the bind and before the permissions are tightened, with the staging
+/// path; tests use it to inspect the window.
+#[cfg(unix)]
+fn bind_unix_with(
+    path: &std::path::Path,
+    staged: impl FnOnce(&std::path::Path),
+) -> Result<tokio::net::UnixListener, AdminError> {
+    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+    let io = |what: &'static str| {
+        move |e: std::io::Error| AdminError::Io(format!("{what}: {}", e.kind()))
+    };
+    let (Some(parent), Some(_)) = (path.parent(), path.file_name()) else {
+        return Err(AdminError::Config(
+            "admin.unixSocket needs a directory and a file name".into(),
+        ));
+    };
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_socket() {
             let _ = std::fs::remove_file(path);
@@ -290,11 +589,50 @@ fn bind_unix(path: &std::path::Path) -> Result<tokio::net::UnixListener, AdminEr
             ));
         }
     }
-    let listener = tokio::net::UnixListener::bind(path)
-        .map_err(|e| AdminError::Io(format!("unix socket: {}", e.kind())))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| AdminError::Io(format!("unix socket permissions: {}", e.kind())))?;
-    Ok(listener)
+    let parent = if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    };
+    // Short names: `sun_path` is only ~104 bytes and the staging path is longer than the
+    // final one. A name clash (another process) just retries with a different suffix.
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos())
+        ^ std::process::id();
+    let mut created = None;
+    for _ in 0..8 {
+        let candidate = parent.join(format!(".f{:06x}", seed & 0xff_ffff));
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => {
+                created = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            }
+            Err(e) => return Err(io("unix socket staging directory")(e)),
+        }
+    }
+    let stage_dir = created
+        .ok_or_else(|| AdminError::Io("unix socket staging directory: name clash".into()))?;
+    let result = (|| {
+        let staging = stage_dir.join("s");
+        let listener = tokio::net::UnixListener::bind(&staging).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidInput {
+                AdminError::Config("admin.unixSocket path is too long for a unix socket".into())
+            } else {
+                io("unix socket")(e)
+            }
+        })?;
+        staged(&staging);
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
+            .map_err(io("unix socket permissions"))?;
+        std::fs::rename(&staging, path).map_err(io("unix socket publish"))?;
+        Ok(listener)
+    })();
+    let _ = std::fs::remove_dir(&stage_dir);
+    result
 }
 
 fn now_ms() -> u64 {
@@ -307,9 +645,35 @@ fn now_ms() -> u64 {
 struct Ctx {
     request_id: String,
     actor: String,
+    role: AdminRole,
+    /// TLS client certificate verified but not mapped to a role.
+    unmapped: bool,
+    source: Option<IpAddr>,
 }
 
 impl Inner {
+    async fn serve<S>(
+        self: &Arc<Self>,
+        stream: S,
+        peer: Option<IpAddr>,
+        identity: Option<ClientIdentity>,
+    ) where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let inner = Arc::clone(self);
+        let service = service_fn(move |req: Request<Incoming>| {
+            let inner = Arc::clone(&inner);
+            let identity = identity.clone();
+            async move { Ok::<_, Infallible>(inner.handle(req, peer, identity).await) }
+        });
+        let mut builder = hyper::server::conn::http1::Builder::new();
+        builder
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_TIMEOUT);
+        let connection = builder.serve_connection(TokioIo::new(stream), service);
+        let _ = tokio::time::timeout(CONNECTION_TIMEOUT, connection).await;
+    }
+
     fn next_request_id(&self) -> String {
         format!(
             "{:08x}-{:06x}",
@@ -339,16 +703,30 @@ impl Inner {
         });
     }
 
-    async fn handle<B>(self: &Arc<Self>, req: Request<B>, peer: Option<IpAddr>) -> Resp
+    async fn handle<B>(
+        self: &Arc<Self>,
+        req: Request<B>,
+        peer: Option<IpAddr>,
+        identity: Option<ClientIdentity>,
+    ) -> Resp
     where
         B: ReqBody,
     {
+        let who = identity.as_ref().map_or("token", |i| i.actor.as_str());
         let ctx = Ctx {
             request_id: self.next_request_id(),
             actor: match peer {
-                Some(ip) => format!("token@{ip}"),
-                None => "token@unix".to_owned(),
+                Some(ip) => format!("{who}@{ip}"),
+                None => format!("{who}@unix"),
             },
+            // Token-only endpoints (loopback, unix socket) keep full access: the filesystem or
+            // loopback is the trust boundary there. With mTLS the certificate decides.
+            role: identity
+                .as_ref()
+                .and_then(|i| i.role)
+                .unwrap_or(AdminRole::Write),
+            unmapped: identity.as_ref().is_some_and(|i| i.role.is_none()),
+            source: peer,
         };
         let mut response = self.route(&ctx, req).await;
         if let Ok(value) = header::HeaderValue::from_str(&ctx.request_id) {
@@ -389,7 +767,64 @@ impl Inner {
             _ => {}
         }
 
-        if let Err(denied) = self.authenticate(req.headers()) {
+        if ctx.unmapped {
+            self.audit(
+                ctx,
+                &format!("{method} {}", truncate(&path, 128)),
+                None,
+                None,
+                None,
+                "denied_identity",
+            );
+            return error(
+                ctx,
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "client certificate is not authorized for the admin API",
+                None,
+            );
+        }
+        let blocked = self
+            .throttle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .blocked(ctx.source, Instant::now());
+        if let Some(wait) = blocked {
+            self.audit(
+                ctx,
+                &format!("{method} {}", truncate(&path, 128)),
+                None,
+                None,
+                None,
+                "throttled",
+            );
+            let mut r = error(
+                ctx,
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_failures",
+                "too many failed authentication attempts; retry later",
+                None,
+            );
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            if let Ok(value) = header::HeaderValue::from_str(&secs.max(1).to_string()) {
+                r.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return r;
+        }
+
+        let authenticated = self.authenticate(req.headers());
+        {
+            let mut throttle = self.throttle.lock().unwrap_or_else(|e| e.into_inner());
+            match &authenticated {
+                Ok(()) => throttle.success(ctx.source),
+                // Only a presented-but-wrong token is a guess; a missing header is not.
+                Err((StatusCode::FORBIDDEN, ..)) => {
+                    throttle.failure(ctx.source, Instant::now());
+                }
+                Err(_) => {}
+            }
+        }
+        if let Err(denied) = authenticated {
             let (status, code, message, result) = denied;
             self.audit(
                 ctx,
@@ -407,6 +842,30 @@ impl Inner {
                 );
             }
             return r;
+        }
+
+        let needs_write = matches!(
+            (&method, path.as_str()),
+            (&Method::PUT, "/v1/config")
+                | (&Method::POST, "/v1/config:rollback")
+                | (&Method::POST, "/v1/config:validate")
+        );
+        if needs_write && ctx.role == AdminRole::ReadOnly {
+            self.audit(
+                ctx,
+                &format!("{method} {}", truncate(&path, 128)),
+                None,
+                None,
+                None,
+                "denied_role",
+            );
+            return error(
+                ctx,
+                StatusCode::FORBIDDEN,
+                "read_only_identity",
+                "this client identity may only read; a write role is required",
+                None,
+            );
         }
 
         match path.as_str() {
@@ -575,11 +1034,15 @@ impl Inner {
     {
         let expected = match parse_if_match(req.headers(), ctx) {
             Ok(n) => n,
-            Err(r) => return r,
+            Err(r) => {
+                self.manager.record_rejected();
+                return r;
+            }
         };
         let config = match self.read_config_body(ctx, req).await {
             Ok(c) => c,
             Err(r) => {
+                self.manager.record_rejected();
                 self.audit(ctx, "apply", Some(expected), None, None, "invalid");
                 return r;
             }
@@ -603,15 +1066,22 @@ impl Inner {
         }
         let expected = match parse_if_match(req.headers(), ctx) {
             Ok(n) => n,
-            Err(r) => return r,
+            Err(r) => {
+                self.manager.record_rejected();
+                return r;
+            }
         };
         let bytes = match self.read_body(ctx, req).await {
             Ok(b) => b,
-            Err(r) => return r,
+            Err(r) => {
+                self.manager.record_rejected();
+                return r;
+            }
         };
         let target = match serde_json::from_slice::<Body_>(&bytes) {
             Ok(b) => b.target_revision,
             Err(_) => {
+                self.manager.record_rejected();
                 self.audit(ctx, "rollback", Some(expected), None, None, "invalid");
                 return error(
                     ctx,
@@ -927,4 +1397,86 @@ fn error(ctx: &Ctx, status: StatusCode, code: &str, message: &str, field: Option
             "requestId": ctx.request_id,
         }),
     )
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    use super::*;
+
+    fn mode(path: &std::path::Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    // Finding: bind-then-chmod left a window in which the socket had the process umask.
+    #[tokio::test]
+    async fn admin_review_unix_socket_is_never_reachable_with_loose_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin.sock");
+        let seen = std::cell::Cell::new(false);
+        let listener = bind_unix_with(&path, |staging| {
+            seen.set(true);
+            // The socket exists here with umask-derived permissions (typically 0755 or
+            // 0777-ish) ...
+            assert!(
+                std::fs::symlink_metadata(staging)
+                    .unwrap()
+                    .file_type()
+                    .is_socket()
+            );
+            // ... but only inside a directory nobody else can enter, and the final name does
+            // not exist yet.
+            let staging_dir = staging.parent().unwrap();
+            assert_eq!(
+                mode(staging_dir),
+                0o700,
+                "staging directory must be owner-only"
+            );
+            assert_ne!(staging_dir, dir.path());
+            assert!(
+                !path.exists(),
+                "final path must not be published before it is restricted"
+            );
+        })
+        .unwrap();
+        assert!(seen.get());
+        assert_eq!(mode(&path), 0o600);
+        // No staging directory is left behind and the socket works.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, [std::ffi::OsString::from("admin.sock")]);
+        let client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (_server_side, _) = listener.accept().await.unwrap();
+        drop(client);
+    }
+
+    // The window is closed whatever the umask is.
+    #[test]
+    fn admin_review_unix_socket_mode_does_not_depend_on_the_directory_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = dir.path().join("a.sock");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let _listener = bind_unix(&path).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        // Rebinding replaces a stale socket, but never a regular file.
+        drop(_listener);
+        let _again = bind_unix(&path).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(bind_unix(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+    }
 }

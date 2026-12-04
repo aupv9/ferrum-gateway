@@ -10,6 +10,8 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+import time
+from urllib.parse import parse_qs, urlsplit
 
 from policy_smoke import free_port, gateway, write_config
 from pingora_smoke import HOST
@@ -26,6 +28,9 @@ class Backend(BaseHTTPRequestHandler):
 
     def respond(self):
         self.server.hits += 1
+        delay = parse_qs(urlsplit(self.path).query).get("delay")
+        if delay:
+            time.sleep(float(delay[0]))
         body = json.dumps({
             "name": self.server.name,
             "method": self.command,
@@ -34,6 +39,8 @@ class Backend(BaseHTTPRequestHandler):
         }).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("x-drop", "1")
+        self.send_header("x-over", "old")
         self.end_headers()
         self.wfile.write(body)
 
@@ -111,6 +118,15 @@ def config(port, servers):
               rewrite={"path": {"type": "replaceFullPath", "value": "/fixed"}}),
         route("u-host", pathPrefix="/u/h", upstream="base", rewrite={"hostname": "rewritten.test"}),
         route("u-none", pathPrefix="/u/n", upstream="base"),
+        # Extended Gateway API features: status codes, response headers, request timeout
+        route("x-303", pathPrefix="/x/303", redirect={"statusCode": 303}),
+        route("x-307", pathPrefix="/x/307", redirect={"scheme": "https", "statusCode": 307}),
+        route("x-resp", pathPrefix="/x/resp", upstream="base", headers={"response": {
+            "set": [{"name": "x-set", "value": "set"}, {"name": "x-over", "value": "new"}],
+            "add": [{"name": "x-add", "value": "one"}, {"name": "x-add", "value": "two"}],
+            "remove": ["x-drop"]}}),
+        route("x-timeout", pathPrefix="/x/timeout", upstream="base", timeoutMs=500),
+        route("x-no-timeout", pathPrefix="/x/slow-ok", upstream="base"),
     ]
     return {
         "apiVersion": "ferrum.io/v1alpha1",
@@ -178,12 +194,63 @@ def check_rewrites(port):
     print("PASS F-026 URLRewrite prefix/full/hostname with query preserved; default keeps Host")
 
 
+def check_extended(port):
+    for path, status, location in [
+        ("/x/303/a?k=v", 303, f"http://app.test:{port}/x/303/a?k=v"),
+        ("/x/307/a", 307, "https://app.test/x/307/a"),
+    ]:
+        got, _, response = request(port, path)
+        assert got == status and response.getheader("location") == location, (path, got, response.getheader("location"))
+    print("PASS HTTPRoute303/307RedirectStatusCode redirect status codes")
+    got, _, response = request(port, "/x/resp")
+    assert got == 200
+    assert response.getheader("x-set") == "set" and response.getheader("x-over") == "new"
+    assert response.getheader("x-add") == "one, two", response.getheader("x-add")
+    assert response.getheader("x-drop") is None
+    print("PASS HTTPRouteResponseHeaderModification set/add/remove")
+    started = time.monotonic()
+    got, _, _ = request(port, "/x/timeout?delay=2")
+    elapsed = time.monotonic() - started
+    assert got == 504 and elapsed < 1.9, (got, elapsed)
+    assert request(port, "/x/timeout")[0] == 200
+    assert request(port, "/x/slow-ok?delay=1")[0] == 200  # no request timeout: default 30s
+    print("PASS HTTPRouteRequestTimeout 504 after the route timeout; fast and untimed requests succeed")
+
+
+def check_isolation(port, servers):
+    """GatewayHTTPListenerIsolation: the most specific scope owns the request (no fall-through)."""
+    cases = [
+        ("bar.com", "/empty", "base"), ("bar.com", "/wild", None),
+        ("bar.example.com", "/empty", None), ("bar.example.com", "/wild", "post"),
+        ("bar.example.com", "/abc", None),
+        ("abc.foo.example.com", "/abc", "hdr"), ("abc.foo.example.com", "/wild", None),
+        ("abc.foo.example.com", "/empty", None),
+    ]
+    for host, path, want in cases:
+        status, body, _ = request(port, path, host=host)
+        if want is None:
+            assert status == 404, (host, path, status)
+        else:
+            assert status == 200 and json.loads(body)["name"] == want, (host, path, status, body)
+    print("PASS GatewayHTTPListenerIsolation most specific listener hostname owns the request")
+
+
 def check_label(port, metrics_port):
     _, body, _ = request(metrics_port, "/metrics", host="localhost")
     text = body.decode()
     assert 'route="ns/weighted/rule-0"' in text, text[:2000]
     assert 'route="w"' not in text
     print("PASS F-027 metrics route label comes from Route.label")
+
+
+def isolation_routes():
+    def scoped(id, scope, host, path, upstream):
+        return {"id": id, "listener": "iso", "host": host, "scope": scope, "pathPrefix": path, "upstream": upstream}
+    return [
+        scoped("i-empty", "*", "*", "/empty", "base"),
+        scoped("i-wild", "*.example.com", "*.example.com", "/wild", "post"),
+        scoped("i-abc", "abc.foo.example.com", "abc.foo.example.com", "/abc", "hdr"),
+    ]
 
 
 def main():
@@ -193,14 +260,19 @@ def main():
         from contextlib import ExitStack
         with ExitStack() as stack:
             servers = {name: stack.enter_context(backend(name)) for name in names}
-            port, metrics_port = free_port(), free_port()
+            port, metrics_port, iso_port = free_port(), free_port(), free_port()
             path = Path(directory) / "config.json"
-            write_config(path, config(port, servers))
+            cfg = config(port, servers)
+            cfg["listeners"].append({"name": "iso", "bind": f"{HOST}:{iso_port}", "protocol": "http"})
+            cfg["routes"].extend(isolation_routes())
+            write_config(path, cfg)
             with gateway(binary, str(path), port, metrics_port, Path(directory) / "gw.log"):
                 check_matches(port)
                 check_weighted(port, servers)
                 check_redirects(port, servers)
                 check_rewrites(port)
+                check_extended(port)
+                check_isolation(iso_port, servers)
                 check_label(port, metrics_port)
     print("ALL V0.3 ROUTE CHECKS PASSED")
 

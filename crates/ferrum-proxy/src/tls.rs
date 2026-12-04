@@ -13,7 +13,8 @@ use arc_swap::ArcSwap;
 use ferrum_config::{ListenerCertificates, ServerCertificate, TlsAssets, sha256_hex};
 use ferrum_model::{Config, ListenerProtocol};
 use pingora::tls::ssl::{
-    AlpnError, NameType, SniError, SslAcceptor, SslAlert, SslContext, SslMethod, select_next_proto,
+    AlpnError, ClientHelloResponse, NameType, SniError, SslAcceptor, SslAlert, SslContext,
+    SslMethod, select_next_proto,
 };
 
 use crate::SetupError;
@@ -100,13 +101,13 @@ pub(crate) struct TlsIndex {
     earliest_not_after: Option<i64>,
 }
 
+/// OpenSSL allows at most 32 bytes of session-id context.
+const SESSION_CONTEXT_BYTES: usize = 32;
+/// Context of the listener's startup acceptor; replaced per connection, see below.
+const BASE_SESSION_CONTEXT: &[u8] = b"ferrum-base";
+
 impl TlsIndex {
     pub(crate) fn compile(certificates: &ListenerCertificates) -> Result<Self, SetupError> {
-        let contexts = certificates
-            .certificates
-            .iter()
-            .map(|certificate| Ok(policy_builder(certificate)?.build().into_context()))
-            .collect::<Result<Vec<_>, SetupError>>()?;
         let mut digest = Vec::new();
         for certificate in &certificates.certificates {
             for cert in &certificate.chain {
@@ -123,10 +124,22 @@ impl TlsIndex {
             certificates.default as u8,
             u8::from(certificates.strict_sni),
         ]);
+        let fingerprint = sha256_hex(&digest);
+        let mut session_context = [0u8; SESSION_CONTEXT_BYTES];
+        session_context.copy_from_slice(&fingerprint.as_bytes()[..SESSION_CONTEXT_BYTES]);
+        let contexts = certificates
+            .certificates
+            .iter()
+            .map(|certificate| {
+                let mut builder = policy_builder(certificate)?;
+                builder.set_session_id_context(&session_context)?;
+                Ok(builder.build().into_context())
+            })
+            .collect::<Result<Vec<_>, SetupError>>()?;
         Ok(Self {
             hosts: HostIndex::new(certificates),
             contexts,
-            fingerprint: sha256_hex(&digest),
+            fingerprint,
             earliest_not_after: certificates.earliest_not_after(),
         })
     }
@@ -251,6 +264,23 @@ pub(crate) fn listener_acceptor(
         .get(certificates.default)
         .ok_or("validated listener has a default certificate")?;
     let mut builder = policy_builder(default)?;
+    builder.set_session_id_context(BASE_SESSION_CONTEXT)?;
+    // FR-04 review: TLS session tickets (and the session cache) belong to the acceptor's base
+    // context, whose keys cannot be rotated without rebuilding the listener. Resumption is
+    // refused by session-id-context mismatch instead: every connection is first moved, at
+    // ClientHello time (before OpenSSL looks at a ticket or session id), onto the context of
+    // the CURRENT certificate generation, whose session-id context is derived from what is
+    // served. A session issued before a certificate change carries the old context, fails the
+    // check, and the client performs a full handshake with the new certificate. Sessions
+    // issued afterwards resume normally.
+    let hello_handle = handle.clone();
+    builder.set_client_hello_callback(move |ssl, _alert| {
+        let index = hello_handle.load();
+        if let Some(context) = index.contexts.get(index.hosts.default) {
+            ssl.set_ssl_context(context)?;
+        }
+        Ok(ClientHelloResponse::SUCCESS)
+    });
     builder.set_servername_callback(move |ssl, alert| {
         let index = handle.load();
         let pick = index.hosts.pick(ssl.servername(NameType::HOST_NAME));

@@ -1,0 +1,104 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-scheme/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/scheme",
+        "redirect": {
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-scheme/r1m0/p80/*",
+        "listener": "p80",
+        "order": 100,
+        "pathPrefix": "/scheme-and-host",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-scheme/r2m0/p80/*",
+        "listener": "p80",
+        "order": 200,
+        "pathPrefix": "/scheme-and-status",
+        "redirect": {
+          "scheme": "https",
+          "statusCode": 301
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-scheme/r3m0/p80/*",
+        "listener": "p80",
+        "order": 300,
+        "pathPrefix": "/scheme-and-host-and-status",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/redirect-scheme"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

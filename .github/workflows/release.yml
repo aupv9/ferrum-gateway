@@ -1,0 +1,82 @@
+name: Release
+
+# UNTESTED: this workflow cannot be run from the development environment. The local
+# rehearsal (deploy/docker/release-local.sh, ephemeral key) validated the build, the
+# manifest list and the sign/verify steps; the keyless OIDC flow, ghcr push and
+# attestation steps below have never executed. Run it on a pre-release tag first.
+'on':
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  image:
+    name: Build, sign and attest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write     # push to ghcr.io
+      id-token: write     # keyless signing (Sigstore OIDC)
+      attestations: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Build and push multi-arch image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: FERRUM_FEATURES=kubernetes
+          push: true
+          provenance: mode=max
+          sbom: false   # the CycloneDX SBOM below is attested explicitly
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+
+      # Always address the image by digest, never by tag.
+      - name: Generate image SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image.cdx.json
+          upload-artifact: true
+          artifact-name: sbom-image-cyclonedx
+
+      - name: Sign image (keyless)
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+
+      - name: Attest SBOM (keyless)
+        run: cosign attest --yes --type cyclonedx --predicate image.cdx.json "${IMAGE}@${DIGEST}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+
+      - name: Verify signature and attestation
+        run: |
+          identity="https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}"
+          issuer=https://token.actions.githubusercontent.com
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+          cosign verify-attestation "${IMAGE}@${DIGEST}" --type cyclonedx \
+            --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}

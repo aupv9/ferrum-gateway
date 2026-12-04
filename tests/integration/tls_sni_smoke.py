@@ -74,6 +74,31 @@ def served(port, name):
     return digest
 
 
+def new_session(port, name, version):
+    """Full handshake pinned to one TLS version; returns (context, session, cert digest)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.minimum_version = context.maximum_version = version
+    sock = socket.create_connection((HOST, port), timeout=5)
+    tls = context.wrap_socket(sock, server_hostname=name)
+    assert not tls.session_reused
+    # TLS 1.3 delivers the session ticket after the handshake: exchange a request first.
+    assert get_on(port, tls) == (200, b"one")
+    session, digest = tls.session, sha256(tls.getpeercert(True)).hexdigest()
+    tls.close()
+    return context, session, digest
+
+
+def resume(port, name, context, session):
+    """Offer `session`; returns (was it resumed, certificate digest the server presented)."""
+    sock = socket.create_connection((HOST, port), timeout=5)
+    tls = context.wrap_socket(sock, server_hostname=name, session=session)
+    result = tls.session_reused, sha256(tls.getpeercert(True)).hexdigest()
+    tls.close()
+    return result
+
+
 def refused(port, name):
     try:
         handshake(port, name)[2].close()
@@ -225,6 +250,17 @@ def run_checks(process, ports, ca, ca_key, directory, paths, fp, config_path, st
     ok_reloads = metric(metrics, 'reload_total{result="success"}')
     print("PASS expiry gauge is labelled by listener only")
 
+    # Session resumption works while nothing changes (otherwise the rotation check below
+    # would prove nothing).
+    versions = {"1.2": ssl.TLSVersion.TLSv1_2, "1.3": ssl.TLSVersion.TLSv1_3}
+    sessions = {}
+    for label, version in versions.items():
+        context, session, digest = new_session(https, "a.test", version)
+        assert digest == fp["a"]
+        assert resume(https, "a.test", context, session) == (True, fp["a"]), label
+        sessions[label] = (context, session)
+    print("PASS TLS 1.2 and 1.3 sessions resume while the certificates are unchanged")
+
     # Rotation in place + SIGHUP.
     stale_digest, _, stale = handshake(https, "a.test")
     assert get_on(https, stale) == (200, b"one")
@@ -244,6 +280,17 @@ def run_checks(process, ports, ca, ca_key, directory, paths, fp, config_path, st
     stale.close()
     assert metric(metrics, "tls_certificate_reloads_total") == reloads + 2  # both listeners
     print("PASS rotated cert files + SIGHUP: new handshakes get new certs, old connection lives")
+
+    # FR-04 review: a session issued before the rotation must not resume (it would skip the
+    # new certificate and its trust decision); sessions issued afterwards resume again.
+    for label, (context, session) in sessions.items():
+        reused, digest = resume(https, "a.test", context, session)
+        assert (reused, digest) == (False, fp["a2"]), (label, reused)
+        context, session, digest = new_session(https, "a.test", versions[label])
+        assert digest == fp["a2"]
+        assert resume(https, "a.test", context, session) == (True, fp["a2"]), label
+        sessions[label] = (context, session)
+    print("PASS sessions from before the rotation re-handshake with the new certificate")
 
     # Invalid replacement: key that does not match the certificate.
     reloads = metric(metrics, "tls_certificate_reloads_total")
@@ -287,13 +334,24 @@ def run_checks(process, ports, ca, ca_key, directory, paths, fp, config_path, st
     # Invalid replacement through the admin API is rejected before commit.
     bad = json.loads(json.dumps(candidate))
     paths["b"].with_suffix(".key").write_bytes(paths["a"].with_suffix(".key").read_bytes())
+    failures = metric(metrics, 'reload_total{result="failure"}')
     status, data, _ = api(admin, "PUT", "/v1/config", bad,
                           headers={"If-Match": f'"{revision + 1}"'})
     assert status == 422 and "keyFile" in data["field"], data
+    # Admin failures feed the same counter as SIGHUP failures.
+    assert metric(metrics, 'reload_total{result="failure"}') == failures + 1
+    status, data, _ = api(admin, "POST", "/v1/config:rollback", {"targetRevision": 999},
+                          headers={"If-Match": f'"{revision + 1}"'})
+    assert status == 404, data
+    assert metric(metrics, 'reload_total{result="failure"}') == failures + 2
     assert served(https, "b.test") == fp["b2"]
     assert api(admin, "GET", "/v1/status")[1]["committedRevision"] == revision + 1
     paths["b"].with_suffix(".key").write_bytes(b_key)
-    print("PASS invalid admin PUT (key mismatch) is a 422 and nothing changes")
+    status, data, _ = api(admin, "PUT", "/v1/config", candidate, headers={"If-Match": '"1"'})
+    assert status == 412, data
+    assert metric(metrics, 'reload_total{result="failure"}') == failures + 3
+    print("PASS invalid admin PUT (key mismatch) is a 422 and nothing changes; admin failures "
+          "(422, 404, 412) all count in reload_total")
 
     # Listener bind changes still require a restart.
     moved = json.loads(json.dumps(candidate))
@@ -308,8 +366,12 @@ def run_checks(process, ports, ca, ca_key, directory, paths, fp, config_path, st
                           headers={"If-Match": f'"{revision + 1}"'})
     assert status == 200, data
     assert served(https, "unknown.test") == fp["d2"]
-    assert served(https, "a.test") == fp["a3"], "rollback re-reads the files currently on disk"
-    print("PASS admin rollback applies live without restart")
+    # FR-04 review: the rollback restores the certificates validated for the target revision
+    # (a2, b), not the files on disk now (a3, b2 were published by the PUT above).
+    assert served(https, "a.test") == fp["a2"], "rollback restores the exact validated bytes"
+    assert served(https, "b.test") == fp["b"], "rollback restores the exact validated bytes"
+    assert fingerprint(paths["a"].with_suffix(".pem")) == fp["a3"], "files on disk differ"
+    print("PASS admin rollback applies live without restart, restoring the validated cert bytes")
     assert process.poll() is None
 
 

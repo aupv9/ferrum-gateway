@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use ferrum_model::{HeaderRules, JwtAuth, RateLimit, Route};
-use ferrum_policy::{JwksStore, JwtVerifier, RateLimiter};
+use ferrum_policy::{AuthError, Claims, JwksStore, JwtVerifier, PolicyOutcome, RateLimiter};
 use http::HeaderValue;
 
 use crate::SetupError;
@@ -69,8 +69,30 @@ impl Rules {
     }
 }
 
+/// Why [`RoutePolicy::enforce`] refused a request.
+#[derive(Debug)]
+pub(crate) enum Rejection {
+    /// Token missing or invalid (counted as a policy reject).
+    Auth(AuthError),
+    /// The per-client pre-auth limit fired before any token was parsed.
+    PreAuthLimited(PolicyOutcome),
+    /// The route's rate limit fired (after authentication).
+    Limited(PolicyOutcome),
+}
+
+impl Rejection {
+    pub(crate) fn outcome(&self) -> PolicyOutcome {
+        match self {
+            Self::Auth(error) => error.outcome(),
+            Self::PreAuthLimited(outcome) | Self::Limited(outcome) => outcome.clone(),
+        }
+    }
+}
+
 pub(crate) struct RoutePolicy {
     pub jwt: Option<Arc<JwtVerifier>>,
+    /// Per-client-IP limiter that runs BEFORE JWT verification (bounds unauthenticated CPU).
+    pub pre_auth: Option<Arc<RateLimiter>>,
     pub limiter: Option<Arc<RateLimiter>>,
     pub request: Rules,
     pub response: Rules,
@@ -83,8 +105,52 @@ pub(crate) struct RoutePolicy {
 }
 
 impl RoutePolicy {
+    /// Policy phases in order: pre-auth rate limit, JWT, route rate limit. The route limiter
+    /// may key on a claim of the token that was just verified.
+    pub(crate) fn enforce(
+        &self,
+        headers: &http::HeaderMap,
+        client_ip: Option<std::net::IpAddr>,
+        now_unix: i64,
+    ) -> Result<(), Rejection> {
+        if let Some(limiter) = &self.pre_auth {
+            let outcome = limiter
+                .check_now(&limiter.key_for(client_ip, None))
+                .outcome();
+            if !outcome.is_allow() {
+                return Err(Rejection::PreAuthLimited(outcome));
+            }
+        }
+        let mut claims: Option<Claims> = None;
+        if let Some(jwt) = &self.jwt {
+            let mut values = headers.get_all(jwt.header_name()).iter();
+            let first = values.next();
+            if values.next().is_some() {
+                return Err(Rejection::Auth(AuthError::Malformed));
+            }
+            let value = first
+                .map(|value| value.to_str().map_err(|_| AuthError::Malformed))
+                .transpose()
+                .map_err(Rejection::Auth)?;
+            claims = Some(jwt.authenticate(value, now_unix).map_err(Rejection::Auth)?);
+        }
+        if let Some(limiter) = &self.limiter {
+            let value = limiter
+                .key_header()
+                .and_then(|name| headers.get(name))
+                .and_then(|value| value.to_str().ok());
+            let key = limiter.key_for_claims(client_ip, value, claims.as_ref());
+            let outcome = limiter.check_now(&key).outcome();
+            if !outcome.is_allow() {
+                return Err(Rejection::Limited(outcome));
+            }
+        }
+        Ok(())
+    }
+
     fn is_trivial(&self) -> bool {
         self.jwt.is_none()
+            && self.pre_auth.is_none()
             && self.limiter.is_none()
             && self.request.is_empty()
             && self.response.is_empty()
@@ -134,6 +200,19 @@ impl Policies {
             if let Some(store) = jwt.as_ref().and_then(|v| v.jwks_store()) {
                 stores.push(store.clone());
             }
+            let pre_auth = jwt_config
+                .as_ref()
+                .and_then(|config| config.pre_auth_rate_limit.as_ref())
+                .map(|config| {
+                    old.filter(|o| {
+                        o.jwt_config
+                            .as_ref()
+                            .and_then(|c| c.pre_auth_rate_limit.as_ref())
+                            == Some(config)
+                    })
+                    .and_then(|o| o.pre_auth.clone())
+                    .unwrap_or_else(|| RateLimiter::pre_auth(config))
+                });
             let limit_config = route.rate_limit.clone();
             let limiter = limit_config.as_ref().map(|config| {
                 old.filter(|o| o.limit_config.as_ref() == Some(config))
@@ -143,6 +222,7 @@ impl Policies {
             let transforms = route.headers.as_ref();
             let policy = RoutePolicy {
                 jwt,
+                pre_auth,
                 limiter,
                 request: transforms
                     .and_then(|t| t.request.as_ref())
@@ -234,7 +314,7 @@ impl pingora::services::background::BackgroundService for JwksService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrum_model::{RateLimit, RateLimitKey};
+    use ferrum_model::{JwtAuth, RateLimit, RateLimitKey};
 
     // FR-12: aborting the outer refresher task must stop the inner loop (no leaked refreshers).
     #[tokio::test]
@@ -270,6 +350,7 @@ mod tests {
                 key: RateLimitKey::Route,
                 header: None,
                 max_keys: 10,
+                claim: None,
             }),
             ..Route::default()
         }
@@ -282,6 +363,190 @@ mod tests {
         let same = Policies::compile(&[limited(5)], Some(&first)).unwrap();
         let changed = Policies::compile(&[limited(6)], Some(&first)).unwrap();
         let get = |p: &Policies| p.routes["r"].limiter.clone().unwrap();
+        assert!(Arc::ptr_eq(&get(&first), &get(&same)));
+        assert!(!Arc::ptr_eq(&get(&first), &get(&changed)));
+    }
+
+    fn b64url(bytes: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b))
+                << (8 * (3 - chunk.len()));
+            for i in 0..=chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    fn hs256(secret: &[u8], sub: &str) -> String {
+        use pingora::tls::hash::{MessageDigest, hash};
+        let header = b64url(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let claims = format!(
+            r#"{{"iss":"i","aud":"a","sub":"{sub}","exp":{}}}"#,
+            4_000_000_000u64
+        );
+        let input = format!("{header}.{}", b64url(claims.as_bytes()));
+        // HMAC-SHA256 (RFC 2104), 64-byte block.
+        let mut block = [0u8; 64];
+        block[..secret.len()].copy_from_slice(secret);
+        let inner: Vec<u8> = block
+            .iter()
+            .map(|b| b ^ 0x36)
+            .chain(input.bytes())
+            .collect();
+        let inner = hash(MessageDigest::sha256(), &inner).unwrap();
+        let outer: Vec<u8> = block
+            .iter()
+            .map(|b| b ^ 0x5c)
+            .chain(inner.iter().copied())
+            .collect();
+        let mac = hash(MessageDigest::sha256(), &outer).unwrap();
+        format!("{input}.{}", b64url(&mac))
+    }
+
+    fn jwt_route(dir: &std::path::Path, pre_auth: Option<(u32, u32)>, claim_key: bool) -> Route {
+        let secret = dir.join("secret");
+        std::fs::write(&secret, [7u8; 40]).unwrap();
+        let mut limit = RateLimit {
+            requests_per_second: 1,
+            burst: 1,
+            key: if claim_key {
+                RateLimitKey::JwtClaim
+            } else {
+                RateLimitKey::Header
+            },
+            header: (!claim_key).then(|| "x-user".to_owned()),
+            max_keys: 100,
+            claim: claim_key.then(|| "sub".to_owned()),
+        };
+        limit.max_keys = 100;
+        Route {
+            id: "j".into(),
+            auth: Some(ferrum_model::RouteAuth {
+                jwt: Some(JwtAuth {
+                    issuers: vec!["i".into()],
+                    audiences: vec!["a".into()],
+                    algorithms: vec![ferrum_model::JwtAlgorithm::HS256],
+                    jwks: None,
+                    hmac_secret_file: Some(secret),
+                    clock_skew_secs: 0,
+                    required_claims: vec![],
+                    token_source: ferrum_model::JwtTokenSource::default(),
+                    pre_auth_rate_limit: pre_auth.map(|(rps, burst)| {
+                        ferrum_model::PreAuthRateLimit {
+                            requests_per_second: rps,
+                            burst,
+                            max_keys: 100,
+                        }
+                    }),
+                }),
+            }),
+            rate_limit: Some(limit),
+            ..Route::default()
+        }
+    }
+
+    fn request(token: &str, forged: &str) -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        headers.insert("x-user", forged.parse().unwrap());
+        headers
+    }
+
+    // FR-12/13 review: the pre-auth limiter fires before any token is parsed or verified, so
+    // an unauthenticated client cannot burn unlimited CPU on signature checks.
+    #[test]
+    fn fr13_review_pre_auth_limit_runs_before_jwt_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let policies =
+            Policies::compile(&[jwt_route(dir.path(), Some((1, 2)), true)], None).unwrap();
+        let policy = &policies.routes["j"];
+        let ip_a: Option<std::net::IpAddr> = Some("10.0.0.1".parse().unwrap());
+        let ip_b: Option<std::net::IpAddr> = Some("10.0.0.2".parse().unwrap());
+        let garbage = request("not.a.jwt", "x");
+        for _ in 0..2 {
+            assert!(matches!(
+                policy.enforce(&garbage, ip_a, 1_800_000_000),
+                Err(Rejection::Auth(_))
+            ));
+        }
+        assert!(matches!(
+            policy.enforce(&garbage, ip_a, 1_800_000_000),
+            Err(Rejection::PreAuthLimited(
+                PolicyOutcome::TooManyRequests { .. }
+            ))
+        ));
+        // Even a perfectly valid token is refused cheaply once the client is over its budget.
+        let valid = request(&hs256(&[7u8; 40], "alice"), "x");
+        assert!(matches!(
+            policy.enforce(&valid, ip_a, 1_800_000_000),
+            Err(Rejection::PreAuthLimited(_))
+        ));
+        // Other clients are unaffected.
+        assert!(policy.enforce(&valid, ip_b, 1_800_000_000).is_ok());
+    }
+
+    // Without the optional pre-auth limit the behaviour is unchanged (no limiter compiled).
+    #[test]
+    fn fr13_review_pre_auth_limit_is_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        let policies = Policies::compile(&[jwt_route(dir.path(), None, true)], None).unwrap();
+        assert!(policies.routes["j"].pre_auth.is_none());
+    }
+
+    // FR-13 review: with `key: jwtClaim` the bucket follows the verified `sub`, not a header the
+    // client can vary; with `key: header` the same forged-header trick evades the limit.
+    #[test]
+    fn fr13_review_claim_keyed_bucket_cannot_be_chosen_by_the_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let ip: Option<std::net::IpAddr> = Some("10.0.0.1".parse().unwrap());
+        let alice = hs256(&[7u8; 40], "alice");
+        let bob = hs256(&[7u8; 40], "bob");
+
+        let claim = Policies::compile(&[jwt_route(dir.path(), None, true)], None).unwrap();
+        let policy = &claim.routes["j"];
+        assert!(
+            policy
+                .enforce(&request(&alice, "one"), ip, 1_800_000_000)
+                .is_ok()
+        );
+        assert!(matches!(
+            policy.enforce(&request(&alice, "two"), ip, 1_800_000_000),
+            Err(Rejection::Limited(_))
+        ));
+        assert!(
+            policy
+                .enforce(&request(&bob, "one"), ip, 1_800_000_000)
+                .is_ok()
+        );
+
+        // Documented caveat: a header-keyed bucket is attacker-selectable.
+        let header = Policies::compile(&[jwt_route(dir.path(), None, false)], None).unwrap();
+        let policy = &header.routes["j"];
+        assert!(
+            policy
+                .enforce(&request(&alice, "one"), ip, 1_800_000_000)
+                .is_ok()
+        );
+        assert!(
+            policy
+                .enforce(&request(&alice, "two"), ip, 1_800_000_000)
+                .is_ok()
+        );
+    }
+
+    // The pre-auth limiter keeps its state across a reload with an unchanged config.
+    #[test]
+    fn fr13_review_pre_auth_limiter_is_reused_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Policies::compile(&[jwt_route(dir.path(), Some((1, 2)), true)], None).unwrap();
+        let same =
+            Policies::compile(&[jwt_route(dir.path(), Some((1, 2)), true)], Some(&first)).unwrap();
+        let changed =
+            Policies::compile(&[jwt_route(dir.path(), Some((5, 2)), true)], Some(&first)).unwrap();
+        let get = |p: &Policies| p.routes["j"].pre_auth.clone().unwrap();
         assert!(Arc::ptr_eq(&get(&first), &get(&same)));
         assert!(!Arc::ptr_eq(&get(&first), &get(&changed)));
     }

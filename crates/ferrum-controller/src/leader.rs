@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::api::{ApiError, Kind, KubeApi};
+use crate::fence::Fence;
 use crate::util::Clock;
 
 #[derive(Clone, Debug)]
@@ -50,6 +51,7 @@ pub struct Elector {
     cfg: LeaderConfig,
     clock: Arc<dyn Clock>,
     observed: Mutex<Option<Observed>>,
+    fence: Option<Arc<Fence>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,6 +69,30 @@ impl Elector {
             cfg,
             clock,
             observed: Mutex::new(None),
+            fence: None,
+        }
+    }
+
+    /// Opens `fence` on every successful acquire/renew and closes it as soon as the Lease is
+    /// lost, so that writers can be fenced (see `fence.rs`).
+    pub fn with_fence(mut self, fence: Arc<Fence>) -> Self {
+        self.fence = Some(fence);
+        self
+    }
+
+    /// A successful attempt that *started* at `started` keeps the fence open until that instant
+    /// plus the lease duration minus a safety margin (a fifth): other replicas time the record
+    /// from when they observe it, which is later than `started`.
+    fn granted(&self, started: Instant) {
+        if let Some(f) = &self.fence {
+            let margin = self.cfg.lease_duration / 5;
+            f.grant(started + self.cfg.lease_duration.saturating_sub(margin));
+        }
+    }
+
+    fn revoked(&self) {
+        if let Some(f) = &self.fence {
+            f.revoke();
         }
     }
 
@@ -97,6 +123,19 @@ impl Elector {
 
     /// One acquire-or-renew attempt. `Ok(true)` = we hold the Lease after this call.
     pub async fn try_once(&self) -> Result<bool, ApiError> {
+        let started = Instant::now();
+        let r = self.try_once_inner().await;
+        match &r {
+            Ok(true) => self.granted(started),
+            // Somebody else holds it (or the record is not ours): never write again.
+            Ok(false) => self.revoked(),
+            // Transient error: the window simply runs out if renewals keep failing.
+            Err(_) => {}
+        }
+        r
+    }
+
+    async fn try_once_inner(&self) -> Result<bool, ApiError> {
         let ns = Some(self.cfg.namespace.as_str());
         let cur = self.api.get(Kind::Lease, ns, &self.cfg.name).await?;
         let Some(cur) = cur else {
@@ -197,10 +236,14 @@ impl Elector {
                         last_ok = Instant::now();
                         break;
                     }
-                    Ok(false) => return Lost::Taken,
+                    Ok(false) => {
+                        self.revoked();
+                        return Lost::Taken;
+                    }
                     Err(e) => {
                         tracing::warn!(error = %e, "lease renewal failed");
                         if last_ok.elapsed() >= self.cfg.renew_deadline {
+                            self.revoked();
                             return Lost::RenewDeadline;
                         }
                         tokio::time::sleep(self.cfg.retry_period).await;
@@ -212,6 +255,7 @@ impl Elector {
 
     /// Best-effort release for a fast failover on graceful shutdown.
     pub async fn release(&self) {
+        self.revoked();
         let ns = Some(self.cfg.namespace.as_str());
         if let Ok(Some(cur)) = self.api.get(Kind::Lease, ns, &self.cfg.name).await
             && cur["spec"]["holderIdentity"].as_str() == Some(self.cfg.identity.as_str())
@@ -325,5 +369,69 @@ mod tests {
         a.release().await;
         // an empty holder is immediately takeable
         assert!(matches!(b.try_once().await, Ok(true)));
+    }
+
+    fn fenced(api: &Arc<FakeApi>, id: &str) -> (Arc<Elector>, Arc<Fence>) {
+        let fence = Arc::new(Fence::new());
+        let e = Arc::new(elector(api, id).with_fence(fence.clone()));
+        (e, fence)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_fence_leader_opens_on_acquire_and_stays_open_while_renewing() {
+        let api = Arc::new(FakeApi::new());
+        let (a, fence) = fenced(&api, "a");
+        assert!(fence.current().is_err(), "closed before acquiring");
+        a.acquire().await;
+        assert!(fence.current().is_ok());
+        let a2 = a.clone();
+        let hold = tokio::spawn(async move { a2.hold().await });
+        // 60 s of healthy renewals: far past the 12 s window of a single grant
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(fence.current().is_ok());
+        }
+        hold.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_fence_closes_the_moment_another_holder_appears() {
+        let api = Arc::new(FakeApi::new());
+        let (a, fence) = fenced(&api, "a");
+        a.acquire().await;
+        let epoch = fence.current().expect("leader");
+        let mut l = api
+            .peek(Kind::Lease, Some("ns"), "lease")
+            .unwrap_or_default();
+        l["spec"]["holderIdentity"] = json!("thief");
+        api.put(Kind::Lease, Some("ns"), "lease", l);
+        assert_eq!(a.hold().await, Lost::Taken);
+        assert!(fence.current().is_err());
+        assert!(!fence.is_valid(epoch));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_fence_closes_before_a_standby_can_take_over_when_renewals_fail() {
+        let api = Arc::new(FakeApi::new());
+        let (a, fence) = fenced(&api, "a");
+        let b = elector(&api, "b");
+        a.acquire().await; // lease record written at t0
+        assert!(matches!(b.try_once().await, Ok(false))); // b starts timing the record at t0
+        api.fail_next("get", 1000, ApiError::other("apiserver unreachable"));
+        let t0 = Instant::now();
+        // a keeps failing to renew; the fence must be closed no later than b may acquire (15 s)
+        tokio::time::sleep(Duration::from_secs(13)).await;
+        assert!(fence.current().is_err(), "window ended at 12 s");
+        assert!(t0.elapsed() < Duration::from_secs(15));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_fence_release_closes_the_fence() {
+        let api = Arc::new(FakeApi::new());
+        let (a, fence) = fenced(&api, "a");
+        a.acquire().await;
+        assert!(fence.current().is_ok());
+        a.release().await;
+        assert!(fence.current().is_err());
     }
 }

@@ -28,6 +28,9 @@ const API_TIMEOUT: Duration = Duration::from_secs(10);
 pub trait Target: Send + Sync + 'static {
     fn preflight(&self, config: &Config) -> Result<(), String>;
     fn install(&self, revision: u64, config: &Config) -> Result<(), String>;
+    /// A revision refused before `install` (materialise, load, preflight): counted in
+    /// `reload_total{result="failure"}` for parity with SIGHUP. `install` counts its own outcome.
+    fn record_rejected(&self) {}
 }
 
 impl Target for ProxyPlane {
@@ -37,6 +40,10 @@ impl Target for ProxyPlane {
 
     fn install(&self, revision: u64, config: &Config) -> Result<(), String> {
         ProxyPlane::install(self, revision, config)
+    }
+
+    fn record_rejected(&self) {
+        self.record_reload(false);
     }
 }
 

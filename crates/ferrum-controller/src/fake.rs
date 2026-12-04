@@ -22,6 +22,8 @@ struct Inner {
 #[derive(Default)]
 pub struct FakeApi {
     inner: Mutex<Inner>,
+    /// Latency of every write, in milliseconds (paused-clock tests).
+    delay_ms: std::sync::atomic::AtomicU64,
 }
 
 pub struct FixedClock(pub &'static str);
@@ -46,6 +48,19 @@ fn err(code: u16, reason: &str, msg: &str) -> ApiError {
 impl FakeApi {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Every write sleeps this long (tokio clock) before it takes effect.
+    pub fn set_delay(&self, d: std::time::Duration) {
+        self.delay_ms
+            .store(d.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn latency(&self) {
+        let ms = self.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+        if ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -247,7 +262,10 @@ impl KubeApi for FakeApi {
         ns: Option<&'a str>,
         body: &'a Value,
     ) -> BoxFut<'a, Result<Value, ApiError>> {
-        Box::pin(async move { self.do_create(kind, ns, body) })
+        Box::pin(async move {
+            self.latency().await;
+            self.do_create(kind, ns, body)
+        })
     }
     fn replace<'a>(
         &'a self,
@@ -256,7 +274,10 @@ impl KubeApi for FakeApi {
         name: &'a str,
         body: &'a Value,
     ) -> BoxFut<'a, Result<Value, ApiError>> {
-        Box::pin(async move { self.do_replace(kind, ns, name, body) })
+        Box::pin(async move {
+            self.latency().await;
+            self.do_replace(kind, ns, name, body)
+        })
     }
     fn apply<'a>(
         &'a self,
@@ -265,7 +286,10 @@ impl KubeApi for FakeApi {
         name: &'a str,
         body: &'a Value,
     ) -> BoxFut<'a, Result<Value, ApiError>> {
-        Box::pin(async move { self.do_apply(kind, ns, name, body) })
+        Box::pin(async move {
+            self.latency().await;
+            self.do_apply(kind, ns, name, body)
+        })
     }
     fn merge_patch<'a>(
         &'a self,
@@ -275,7 +299,10 @@ impl KubeApi for FakeApi {
         _status: bool,
         patch: &'a Value,
     ) -> BoxFut<'a, Result<Value, ApiError>> {
-        Box::pin(async move { self.do_merge_patch(kind, ns, name, patch) })
+        Box::pin(async move {
+            self.latency().await;
+            self.do_merge_patch(kind, ns, name, patch)
+        })
     }
     fn delete<'a>(
         &'a self,
@@ -283,6 +310,9 @@ impl KubeApi for FakeApi {
         ns: Option<&'a str>,
         name: &'a str,
     ) -> BoxFut<'a, Result<(), ApiError>> {
-        Box::pin(async move { self.do_delete(kind, ns, name) })
+        Box::pin(async move {
+            self.latency().await;
+            self.do_delete(kind, ns, name)
+        })
     }
 }

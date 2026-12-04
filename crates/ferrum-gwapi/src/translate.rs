@@ -132,11 +132,31 @@ pub(crate) fn translate(
     let mut emitted: Vec<Route> = Vec::new();
     let mut route_status = Vec::new();
 
+    // GatewayHTTPListenerIsolation: on a port shared by HTTP listeners with different hostnames,
+    // each listener's routes only see the requests whose host that listener owns most specifically.
+    let isolated_ports: BTreeSet<u16> = {
+        let mut by_port: BTreeMap<u16, BTreeSet<Option<&str>>> = BTreeMap::new();
+        for listener in listeners
+            .iter()
+            .filter(|l| l.programmable && l.proto == Proto::Http)
+        {
+            by_port
+                .entry(listener.port)
+                .or_default()
+                .insert(listener.hostname.as_deref());
+        }
+        by_port
+            .into_iter()
+            .filter(|(_, hosts)| hosts.len() > 1)
+            .map(|(port, _)| port)
+            .collect()
+    };
+
     for (position, (key, route)) in routes.iter().enumerate() {
         let analysis = analyze_route(&mut ctx, key, route, &mut upstreams);
         let mut parents = Vec::new();
-        // port -> hosts the route serves there.
-        let mut served: BTreeMap<u16, BTreeSet<String>> = BTreeMap::new();
+        // (port, isolation scope) -> hosts the route serves there.
+        let mut served: Served = BTreeMap::new();
         let mut accepted_any = false;
         let route_hosts = route_hostnames(route);
         for parent in route.spec.parent_refs.iter().flatten() {
@@ -156,7 +176,13 @@ pub(crate) fn translate(
                     let listener = &listeners[index];
                     for host in effective_hosts(listener.hostname.as_deref(), &route_hosts) {
                         if listener.programmable {
-                            served.entry(listener.port).or_default().insert(host);
+                            let scope = isolated_ports.contains(&listener.port).then(|| {
+                                listener.hostname.clone().unwrap_or_else(|| "*".to_owned())
+                            });
+                            served
+                                .entry((listener.port, scope))
+                                .or_default()
+                                .insert(host);
                         }
                     }
                 }
@@ -863,6 +889,8 @@ struct RouteAnalysis {
 
 struct RuleOut {
     index: usize,
+    /// `HTTPRouteNamedRouteRule`: the rule's `name`, used as the metrics/log label.
+    name: Option<String>,
     matches: Vec<MatchOut>,
     action: Action,
     headers: Option<HeaderTransforms>,
@@ -938,8 +966,7 @@ fn invalid_for_ferrum(
     analysis: &RouteAnalysis,
     upstreams: &BTreeMap<String, Upstream>,
 ) -> Option<String> {
-    let served: BTreeMap<u16, BTreeSet<String>> =
-        BTreeMap::from([(1, BTreeSet::from(["example.com".to_owned()]))]);
+    let served: Served = BTreeMap::from([((1, None), BTreeSet::from(["example.com".to_owned()]))]);
     let mut probe = Vec::new();
     emit_routes(&mut probe, 0, key, analysis, &served);
     probe.iter().find_map(|route| {
@@ -1096,6 +1123,7 @@ fn analyze_rule(
     (
         RuleOut {
             index: rule_index,
+            name: rule.name.clone().filter(|n| !n.is_empty()),
             matches,
             action,
             headers,
@@ -1535,23 +1563,28 @@ fn endpoints_for(view: &dyn ClusterView, service: &ObjectKey, port_name: &str) -
         .collect()
 }
 
+/// (port, isolation scope) -> hosts served there.
+type Served = BTreeMap<(u16, Option<String>), BTreeSet<String>>;
+
 fn emit_routes(
     out: &mut Vec<Route>,
     position: usize,
     key: &ObjectKey,
     analysis: &RouteAnalysis,
-    served: &BTreeMap<u16, BTreeSet<String>>,
+    served: &Served,
 ) {
     for rule in &analysis.rules {
         for spec_match in &rule.matches {
-            for (port, hosts) in served {
+            for ((port, scope), hosts) in served {
                 for host in hosts {
                     let listener = format!("p{port}");
+                    let suffix = scope.as_ref().map(|s| format!("@{s}")).unwrap_or_default();
                     let mut route = Route {
                         id: format!(
-                            "{}/{}/r{}m{}/{listener}/{host}",
+                            "{}/{}/r{}m{}/{listener}/{host}{suffix}",
                             key.namespace, key.name, rule.index, spec_match.index
                         ),
+                        scope: scope.clone(),
                         listener,
                         host: host.clone(),
                         path: spec_match.path.clone(),
@@ -1564,7 +1597,10 @@ fn emit_routes(
                                 + (rule.index as u64) * 100
                                 + spec_match.index as u64,
                         ),
-                        label: Some(format!("{}/{}/r{}", key.namespace, key.name, rule.index)),
+                        label: Some(match &rule.name {
+                            Some(name) => format!("{}/{}/{name}", key.namespace, key.name),
+                            None => format!("{}/{}/r{}", key.namespace, key.name, rule.index),
+                        }),
                         timeout_ms: rule.timeout_ms,
                         headers: rule.headers.clone(),
                         websocket: rule.websocket,

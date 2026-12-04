@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Ferrum v0.3 Kubernetes smoke suite (design section 14, scenarios a-i). Runs against k3d cluster "ferrum" with the
-# chart installed (tests/conformance/k3d-up.sh). Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j
+# chart installed (tests/conformance/k3d-up.sh). Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/lib.sh"
 KEEP=0; ONLY=()
-for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-j]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
+for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-l]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
 want() { [ ${#ONLY[@]} -eq 0 ] && return 0; local s; for s in "${ONLY[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 
 gateway_yaml() { # gateway_yaml <name> <listeners-yaml>
@@ -238,6 +238,44 @@ YAML
   gonej() { [ -z "$(KN get deploy,svc,secret,configmap,sa,role,rolebinding,pdb -l "$selj" -o name 2>/dev/null)" ]; }
   check "j: a Gateway that stops being ours loses its data plane and config Secret within 60s" retry 60 1 gonej
   KN delete gateway smoke-j --wait=false >/dev/null 2>&1
+fi
+
+# k) controller RBAC least privilege (ClusterRole and leader Role of the chart)
+if want k; then
+  log "== k) controller RBAC can-i"
+  asc="system:serviceaccount:$SYS:ferrum-controller"
+  ctl() { K auth can-i "$@" --as "$asc" 2>/dev/null; }
+  check "k: may list gateways" test "$(ctl list gateways.gateway.networking.k8s.io -A)" = yes
+  # `resource/name` would treat "status" as an object name; the subresource needs --subresource.
+  check "k: may patch gateways/status" test "$(ctl patch gateways.gateway.networking.k8s.io --subresource=status -n "$NS")" = yes
+  check "k: may NOT patch gateways (spec)" test "$(ctl patch gateways.gateway.networking.k8s.io -n "$NS")" = no
+  check "k: may NOT delete gateways" test "$(ctl delete gateways.gateway.networking.k8s.io -n "$NS")" = no
+  check "k: may NOT update httproutes (spec)" test "$(ctl update httproutes.gateway.networking.k8s.io -n "$NS")" = no
+  check "k: may NOT read pod logs/exec" test "$(ctl create pods/exec -n "$NS")" = no
+  check "k: may NOT delete pods" test "$(ctl delete pods -n "$NS")" = no
+  check "k: may NOT get nodes" test "$(ctl get nodes)" = no
+  check "k: may NOT escalate or bind roles" test "$(ctl escalate clusterroles.rbac.authorization.k8s.io)$(ctl bind clusterroles.rbac.authorization.k8s.io)" = nono
+  check "k: may NOT patch secrets (only create/update/delete)" test "$(ctl patch secrets -n "$NS")" = no
+  check "k: may NOT update deployments (SSA patch only)" test "$(ctl update deployments.apps -n "$NS")" = no
+  check "k: may NOT get leases outside its own name" test "$(ctl get leases.coordination.k8s.io/other -n "$SYS")" = no
+  check "k: may update its own lease" test "$(ctl update leases.coordination.k8s.io/ferrum-controller-leader -n "$SYS")" = yes
+fi
+
+# l) ACK trust: a forged ACK key of a pod that does not exist is pruned and cannot change Programmed
+if want l; then
+  log "== l) forged ACK is not believed"
+  KN get gateway smoke-a >/dev/null 2>&1 || { { gateway_yaml smoke-a "    - {name: http, port: 80, protocol: HTTP}"; echo ---; route_yaml smoke-a smoke-a; } | KN apply -f - >/dev/null; wait_programmed smoke-a; }
+  cm="$(status_cm smoke-a)"
+  forged='{"format":1,"podUid":"forged","desiredRevision":999999,"appliedRevision":999999,"result":"applied","digest":"d","listenerHash":"h","reason":null,"message":"","observedAt":"2026-12-04T10:00:00Z","ferrumVersion":"0.3.0"}'
+  python3 -I -c 'import json,sys; print(json.dumps({"data":{"forged-pod":sys.argv[1]}}))' "$forged" > "${TMPDIR:-/tmp}/ferrum-forged-ack.json"
+  KN patch configmap "$cm" --type=merge --patch-file "${TMPDIR:-/tmp}/ferrum-forged-ack.json" >/dev/null
+  rm -f "${TMPDIR:-/tmp}/ferrum-forged-ack.json"
+  gone() { ! KN get configmap "$cm" -o jsonpath='{.data}' | grep -q forged-pod; }
+  check "l: forged ACK key pruned by the controller within 30s" retry 30 1 gone
+  sec="$(config_secret smoke-a)"
+  rev() { KN get secret "$sec" -o jsonpath='{.metadata.annotations.ferrum\.io/revision}'; }
+  check "l: revision not inflated by the forged ACK (< 1000)" test "$(rev)" -lt 1000
+  check "l: Gateway still Programmed" wait_programmed smoke-a 30s
 fi
 
 if [ "$KEEP" = 0 ]; then K delete namespace "$NS" --wait=false >/dev/null 2>&1; fi

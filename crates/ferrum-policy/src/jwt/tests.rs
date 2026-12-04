@@ -21,6 +21,7 @@ fn auth(algs: &[JwtAlgorithm]) -> JwtAuth {
         clock_skew_secs: 60,
         required_claims: vec![],
         token_source: JwtTokenSource::default(),
+        pre_auth_rate_limit: None,
     }
 }
 
@@ -355,6 +356,7 @@ fn key_rotation_via_file_reload() {
         fetch_timeout_ms: 2000,
         max_keys: 8,
         max_bytes: 65536,
+        max_key_age_secs: None,
     });
     let v = JwtVerifier::from_config(&a).unwrap();
     let t_old = token(&old, JwtAlgorithm::ES256, json!({"kid":"old"}), &claims());

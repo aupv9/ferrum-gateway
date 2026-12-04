@@ -138,6 +138,11 @@ def build_config(port, jwks_path, upstreams):
          }},
         {"id": "limited", "pathPrefix": "/limited", "upstream": "plain",
          "rateLimit": {"requestsPerSecond": 1, "burst": 3}},
+        {"id": "preauth", "pathPrefix": "/preauth", "upstream": "plain",
+         "auth": {"jwt": dict(jwt, preAuthRateLimit={"requestsPerSecond": 1, "burst": 2})}},
+        {"id": "claimkey", "pathPrefix": "/claimkey", "upstream": "plain",
+         "auth": {"jwt": jwt},
+         "rateLimit": {"requestsPerSecond": 1, "burst": 2, "key": "jwtClaim", "claim": "sub"}},
         {"id": "flaky", "pathPrefix": "/flaky", "upstream": "flaky"},
         {"id": "balanced", "pathPrefix": "/balanced", "upstream": "balanced"},
     ]
@@ -230,6 +235,29 @@ def check_rate_limit(port, metrics_port):
     print("PASS FR-13 burst then 429 with Retry-After, then refill")
 
 
+def check_pre_auth_and_claim_key(port, metrics_port, key):
+    # FR-12/13 review: the per-IP pre-auth limiter fires before any token is verified.
+    garbage = {"Authorization": "Bearer not.a.jwt"}
+    assert [get(port, "/preauth", garbage)[0] for _ in range(2)] == [401, 401]
+    status, _, response = get(port, "/preauth", garbage)
+    assert status == 429 and int(response.getheader("retry-after")) >= 1, status
+    # Even a valid token is refused while the IP is over its pre-auth budget.
+    assert get(port, "/preauth", {"Authorization": f"Bearer {key.token()}"})[0] == 429
+    print("PASS FR-12 review: pre-auth per-IP limit fires before JWT verification")
+
+    # The claim key comes from the verified token; a spoofed header cannot choose the bucket.
+    def call(sub, **extra):
+        headers = {"Authorization": f"Bearer {key.token(sub=sub)}"}
+        headers.update(extra)
+        return get(port, "/claimkey", headers)[0]
+
+    assert [call("alice", **{"X-Api-Key": str(i)}) for i in range(2)] == [200, 200]
+    assert call("alice", **{"X-Api-Key": "fresh"}) == 429
+    assert call("bob") == 200
+    assert 'rate_limited_total{route="claimkey"}' in metrics(metrics_port)
+    print("PASS FR-13 review: jwtClaim-keyed limit is per verified subject and not header-evadable")
+
+
 def check_breaker(port, metrics_port, flaky):
     flaky.fail.set()
     for _ in range(3):
@@ -291,6 +319,7 @@ def main():
             token = key1.token()
             check_jwt(port, metrics_port, key1, key2, process, jwks_path, config_path, config)
             check_rate_limit(port, metrics_port)
+            check_pre_auth_and_claim_key(port, metrics_port, key2)
             check_breaker(port, metrics_port, flaky)
             check_least_active(port, a, b)
         check_secrets_not_logged(log_path, token)

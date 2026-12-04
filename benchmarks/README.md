@@ -50,3 +50,7 @@ For a local harness smoke test, set `--rps 12 --vus 8 --duration 1 --warmup 1 --
 Local smoke ran six HTTP/1.1 measurements at 12 offered requests per second across Pingora on macOS arm64 and NGINX in a Linux arm64 container. Both response sizes passed with zero failed or dropped requests. Curl negotiated HTTP/2 over TLS on both proxies with a temporary trusted certificate. k6 v2.4.0 on Linux arm64 also passed the HTTP/1.1-over-TLS and HTTP/2-over-TLS checks against NGINX.
 
 Dedicated Linux measurements on three hosts are pending.
+
+## Local indicative harness (non-authoritative)
+
+`benchmarks/local_docker.py` runs the same comparison with every component in a container on one docker VM (fixture upstream, NGINX, Ferrum, k6 runner) with pinned CPU sets. Results are for relative orders of magnitude only and must not be used for performance claims; see [docs/benchmarks/local-indicative.md](../docs/benchmarks/local-indicative.md). The dedicated three-host measurement above is still pending.

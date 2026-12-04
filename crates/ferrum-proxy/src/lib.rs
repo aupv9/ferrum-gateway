@@ -28,7 +28,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ferrum_config::{Revision, RevisionManager, TlsAssets};
 use ferrum_model::{Config, Limits, ListenerProtocol, Upstream, UpstreamProtocol};
-use ferrum_policy::{AuthError, PolicyOutcome};
+use ferrum_policy::PolicyOutcome;
 use ferrum_router::{RequestView, RouteIndex, normalize_authority};
 use ferrum_telemetry::{
     AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
@@ -56,7 +56,7 @@ use health::{HealthService, ProbeTarget};
 use operations::{DrainSignal, Operations, metrics_address};
 pub use plane::{Extension, Extras, ProxyPlane, ReloadHook};
 use plane::{ExtensionService, Immutables, PlaneInner};
-use policy::{JwksService, Policies, RoutePolicy};
+use policy::{JwksService, Policies, Rejection, RoutePolicy};
 use reload::ReloadService;
 use route::{RequestFacts, RouteRuntime};
 use tls::{TlsCandidate, listener_acceptor};
@@ -533,28 +533,23 @@ impl ProxyHttp for Gateway {
         // Policy phases (TDD section 10): authentication, then rate limiting.
         if let Some(policy) = snapshot.value.policies.routes.get(&route.id).cloned() {
             ctx.policy = Some(policy.clone());
-            if let Some(jwt) = &policy.jwt
-                && let Err(error) = authenticate(jwt, session.req_header())
-            {
-                self.metrics
-                    .record_policy_reject(PolicyRejectReason::from_label(error.reason()));
-                return reject_policy(session, &error.outcome()).await;
-            }
-            if let Some(limiter) = &policy.limiter {
-                let request = session.req_header();
-                let ip = session
-                    .client_addr()
-                    .and_then(|peer| peer.as_inet())
-                    .map(|peer| peer.ip());
-                let value = limiter
-                    .key_header()
-                    .and_then(|name| request.headers.get(name))
-                    .and_then(|value| value.to_str().ok());
-                let outcome = limiter.check_now(&limiter.key_for(ip, value)).outcome();
-                if !outcome.is_allow() {
-                    self.metrics.record_rate_limited(Some(label));
-                    return reject_policy(session, &outcome).await;
+            let ip = session
+                .client_addr()
+                .and_then(|peer| peer.as_inet())
+                .map(|peer| peer.ip());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+                });
+            if let Err(rejection) = policy.enforce(&session.req_header().headers, ip, now) {
+                match &rejection {
+                    Rejection::Auth(error) => self
+                        .metrics
+                        .record_policy_reject(PolicyRejectReason::from_label(error.reason())),
+                    _ => self.metrics.record_rate_limited(Some(label)),
                 }
+                return reject_policy(session, &rejection.outcome()).await;
             }
         }
 
@@ -941,26 +936,6 @@ fn upgrade_request(request: &RequestHeader, http2: bool) -> Upgrade {
     } else {
         Upgrade::Other
     }
-}
-
-fn authenticate(
-    jwt: &ferrum_policy::JwtVerifier,
-    request: &RequestHeader,
-) -> std::result::Result<(), AuthError> {
-    let mut values = request.headers.get_all(jwt.header_name()).iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(AuthError::Malformed);
-    }
-    let value = first
-        .map(|value| value.to_str().map_err(|_| AuthError::Malformed))
-        .transpose()?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        });
-    jwt.authenticate(value, now).map(|_| ())
 }
 
 async fn reject_policy(session: &mut Session, outcome: &PolicyOutcome) -> Result<bool> {

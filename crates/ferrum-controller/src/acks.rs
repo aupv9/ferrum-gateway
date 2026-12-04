@@ -18,6 +18,9 @@ pub struct PodAck {
 pub struct PodInfo {
     pub name: String,
     pub uid: String,
+    /// `ferrum.io/listener-hash` of the pod template this pod was created from (what the API
+    /// server says, not what the pod claims).
+    pub listener_hash: Option<String>,
     pub ready: bool,
 }
 
@@ -49,6 +52,38 @@ pub fn data_of(cm: &Value) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// Splits parsed ACK records into trusted ones and the keys of untrusted ones.
+///
+/// The status ConfigMap is writable by every pod of the Gateway (one shared ServiceAccount), so a
+/// record is only believed when the API server's own view of the pod backs it up (design
+/// amendment "ACK trust model"):
+/// - the key names a live, non-terminating pod of this Gateway (informer), and
+/// - `podUid` equals that pod's UID (a record of a previous incarnation, or one a neighbour
+///   fabricated for this pod name without knowing the UID, is not trusted), and
+/// - the record's `listenerHash` equals the `ferrum.io/listener-hash` annotation of the pod
+///   template the pod was created from (a pod cannot claim to belong to another generation of
+///   the Deployment: stale ReplicaSet pods never count towards the current listener set).
+///
+/// Untrusted keys are returned so that the caller prunes them.
+pub fn trusted(acks: Vec<PodAck>, pods: &[PodInfo]) -> (Vec<PodAck>, Vec<String>) {
+    let mut ok = Vec::new();
+    let mut untrusted = Vec::new();
+    for a in acks {
+        let backed = pods.iter().any(|p| {
+            p.name == a.pod
+                && !p.uid.is_empty()
+                && p.uid == a.record.pod_uid
+                && p.listener_hash.as_deref() == Some(a.record.listener_hash.as_str())
+        });
+        if backed {
+            ok.push(a);
+        } else {
+            untrusted.push(a.pod);
+        }
+    }
+    (ok, untrusted)
 }
 
 /// Keys to delete from the ConfigMap: unparsable ones and those of pods that no longer exist.
@@ -142,10 +177,13 @@ pub fn programmed(i: &ProgrammedInput<'_>) -> Condition {
     )
 }
 
-/// Highest revision any pod has reported, so a recreated Secret never goes backwards.
-pub fn max_reported_revision(acks: &[PodAck]) -> u64 {
+/// Highest revision any (trusted) pod has reported, so a recreated Secret never goes backwards.
+/// Each record is clamped on its own: one claiming more than `ceiling` is ignored without
+/// discarding the honest ones.
+pub fn max_reported_revision(acks: &[PodAck], ceiling: u64) -> u64 {
     acks.iter()
         .map(|a| a.record.desired_revision.max(a.record.applied_revision))
+        .filter(|r| *r <= ceiling)
         .max()
         .unwrap_or(0)
 }
@@ -174,6 +212,7 @@ mod tests {
         PodInfo {
             name: n.into(),
             uid: format!("uid-{n}"),
+            listener_hash: Some("lh".into()),
             ready,
         }
     }
@@ -290,6 +329,53 @@ mod tests {
         let (ok, bad) = parse_acks(&data);
         assert_eq!(ok.len(), 1);
         assert_eq!(bad, vec!["b".to_string(), "c".to_string()]);
-        assert_eq!(max_reported_revision(&ok), 1);
+        assert_eq!(max_reported_revision(&ok, 100), 1);
+    }
+
+    #[test]
+    fn fr16_ack_spoof_foreign_stale_and_wrong_generation_records_are_untrusted() {
+        let pods = [pod("a", true), pod("b", true)];
+        let acks = vec![
+            // honest
+            ack("a", rec("uid-a", 3, 3, AckResult::Applied, "lh")),
+            // pod "a" writes a record under pod "b"'s key with a guessed uid
+            ack("b", rec("uid-guess", 9, 9, AckResult::Applied, "lh")),
+            // key of a pod that does not exist (neighbour fabricates an entry)
+            ack("ghost", rec("uid-ghost", 9, 9, AckResult::Applied, "lh")),
+            // a pod claims a listener hash other than the template it was created from
+            ack("c", rec("uid-c", 3, 3, AckResult::Applied, "other")),
+        ];
+        let mut pods = pods.to_vec();
+        pods.push(pod("c", true));
+        let (ok, bad) = trusted(acks, &pods);
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].pod, "a");
+        assert_eq!(
+            bad,
+            vec!["b".to_string(), "ghost".to_string(), "c".to_string()]
+        );
+        // a pod without the template annotation (unknown generation) is never trusted
+        let mut p = pod("d", true);
+        p.listener_hash = None;
+        let (ok, bad) = trusted(
+            vec![ack("d", rec("uid-d", 1, 1, AckResult::Applied, "lh"))],
+            &[p],
+        );
+        assert!(ok.is_empty());
+        assert_eq!(bad, vec!["d".to_string()]);
+    }
+
+    #[test]
+    fn fr16_ack_spoof_revisions_are_clamped_per_record() {
+        let acks = [
+            ack("a", rec("uid-a", 5, 5, AckResult::Applied, "lh")),
+            ack(
+                "b",
+                rec("uid-b", u64::MAX, u64::MAX, AckResult::Applied, "lh"),
+            ),
+        ];
+        // the hostile record does not discard the honest one
+        assert_eq!(max_reported_revision(&acks, 100), 5);
+        assert_eq!(max_reported_revision(&acks[1..], 100), 0);
     }
 }

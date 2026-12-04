@@ -1,0 +1,65 @@
+{{- if .Values.dataPlane.ackPolicy.enabled }}
+# Optional (opt-in, needs Kubernetes >= 1.30 for ValidatingAdmissionPolicy and pod-bound ServiceAccount tokens, which
+# carry the pod name in userInfo.extra since 1.29). Closes the ACK spoofing gap that RBAC cannot: every data-plane pod of a
+# Gateway shares one ServiceAccount and may patch the Gateway's status ConfigMap, so without this policy a compromised pod
+# can overwrite its neighbours' ACK keys. With it, a ServiceAccount identity may only add, change or remove the key named
+# after the pod its token is bound to. The controller (and any human or non-ServiceAccount identity) is exempt.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "ferrum.fullname" . }}-ack-keys
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [configmaps]
+  matchConditions:
+    - name: ferrum-status-configmap
+      expression: >-
+        oldObject.metadata.name.endsWith('-status') &&
+        has(oldObject.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['app.kubernetes.io/managed-by'] == 'ferrum-controller'
+    - name: not-the-controller
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:') &&
+        request.userInfo.username != {{ printf "system:serviceaccount:%s:%s" .Release.Namespace (include "ferrum.fullname" .) | quote }}
+  variables:
+    - name: pod
+      expression: >-
+        has(request.userInfo.extra) && 'authentication.kubernetes.io/pod-name' in request.userInfo.extra ?
+        request.userInfo.extra['authentication.kubernetes.io/pod-name'][0] : ''
+    - name: newData
+      expression: "has(object.data) ? object.data : {}"
+    - name: oldData
+      expression: "has(oldObject.data) ? oldObject.data : {}"
+  validations:
+    # The match above reads the OLD object, so a patch cannot opt out by removing the label in the
+    # same request; the label must also survive the write unchanged.
+    - expression: >-
+        has(object.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'ferrum-controller'
+      message: "the managed-by label of a status ConfigMap cannot be removed or changed"
+    - expression: "variables.pod != ''"
+      message: "status ConfigMap writes need a pod-bound ServiceAccount token"
+    - expression: >-
+        variables.newData.all(k, k == variables.pod || (k in variables.oldData && variables.oldData[k] == variables.newData[k]))
+      message: "a pod may only write its own ACK key"
+    - expression: >-
+        variables.oldData.all(k, k == variables.pod || k in variables.newData)
+      message: "a pod may only delete its own ACK key"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "ferrum.fullname" . }}-ack-keys
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "ferrum.fullname" . }}-ack-keys
+  validationActions: [Deny]
+{{- end }}

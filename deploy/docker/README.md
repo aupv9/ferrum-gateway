@@ -37,3 +37,9 @@ docker buildx build --platform linux/amd64,linux/arm64 \
   --file deploy/docker/Dockerfile \
   --output type=oci,dest=ferrum-gateway.oci.tar .
 ```
+
+## Release rehearsal, SBOM and signing
+
+- `deploy/docker/release-local.sh [tag]` builds `linux/arm64` and `linux/amd64` (Kubernetes feature, both binaries) into a throwaway local registry, checks that the pushed index contains exactly those platforms, signs the digest with an ephemeral cosign key and verifies it (and that a different key is rejected). Keys go outside the repository. The amd64 half runs under QEMU on an arm64 host and takes much longer than native.
+- `deploy/docker/sbom.sh OUT_DIR [IMAGE_REF]` writes CycloneDX 1.5 SBOMs for the workspace crates (cargo-cyclonedx) and, with an image reference, per-platform image SBOMs (syft).
+- Published releases are built, signed (keyless) and SBOM-attested by `.github/workflows/release.yml`; see [docs/release.md](../../docs/release.md) for what was and was not exercised.

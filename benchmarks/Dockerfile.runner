@@ -1,0 +1,7 @@
+# Load generator image for the local docker harness: k6 + the python runner.
+FROM grafana/k6:2.4.0 AS k6
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+COPY --from=k6 /usr/bin/k6 /usr/local/bin/k6
+COPY run.py http.js /bench/
+WORKDIR /bench
+ENTRYPOINT ["python3", "/bench/run.py"]

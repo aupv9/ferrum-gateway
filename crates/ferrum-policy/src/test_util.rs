@@ -160,3 +160,97 @@ pub fn token(key: &TestKey, alg: JwtAlgorithm, header_extra: Value, claims: &Val
     let sig = key.sign(alg, input.as_bytes());
     format!("{input}.{}", B64.encode(sig))
 }
+
+/// A throwaway CA plus leaf issuance, for TLS tests.
+pub mod pki {
+    use openssl::asn1::Asn1Time;
+    use openssl::bn::BigNum;
+    use openssl::hash::MessageDigest;
+    use openssl::pkey::{PKey, Private};
+    use openssl::rsa::Rsa;
+    use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
+    use openssl::x509::{X509, X509NameBuilder};
+
+    pub struct Ca {
+        pub cert: X509,
+        key: PKey<Private>,
+    }
+
+    fn name(cn: &str) -> openssl::x509::X509Name {
+        let mut n = X509NameBuilder::new().unwrap();
+        n.append_entry_by_text("CN", cn).unwrap();
+        n.build()
+    }
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    impl Ca {
+        pub fn new(cn: &str) -> Self {
+            let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+            let mut b = X509::builder().unwrap();
+            b.set_version(2).unwrap();
+            let serial = BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap();
+            b.set_serial_number(&serial).unwrap();
+            let n = name(cn);
+            b.set_subject_name(&n).unwrap();
+            b.set_issuer_name(&n).unwrap();
+            b.set_pubkey(&key).unwrap();
+            b.set_not_before(&Asn1Time::from_unix(now() - 3600).unwrap())
+                .unwrap();
+            b.set_not_after(&Asn1Time::from_unix(now() + 86_400).unwrap())
+                .unwrap();
+            b.append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+                .unwrap();
+            b.sign(&key, MessageDigest::sha256()).unwrap();
+            Self {
+                cert: b.build(),
+                key,
+            }
+        }
+
+        /// Leaf with `cn` and SAN entries `(kind, value)` where kind is `dns`, `ip`, `uri`
+        /// or `email`; valid from `now + not_before` to `now + not_after` seconds.
+        pub fn leaf(
+            &self,
+            cn: &str,
+            sans: &[(&str, &str)],
+            not_before: i64,
+            not_after: i64,
+        ) -> (X509, PKey<Private>) {
+            let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+            let mut b = X509::builder().unwrap();
+            b.set_version(2).unwrap();
+            let serial = BigNum::from_u32(2).unwrap().to_asn1_integer().unwrap();
+            b.set_serial_number(&serial).unwrap();
+            b.set_subject_name(&name(cn)).unwrap();
+            b.set_issuer_name(self.cert.subject_name()).unwrap();
+            b.set_pubkey(&key).unwrap();
+            b.set_not_before(&Asn1Time::from_unix(now() + not_before).unwrap())
+                .unwrap();
+            b.set_not_after(&Asn1Time::from_unix(now() + not_after).unwrap())
+                .unwrap();
+            if !sans.is_empty() {
+                let mut san = SubjectAlternativeName::new();
+                for (kind, value) in sans {
+                    match *kind {
+                        "dns" => san.dns(value),
+                        "ip" => san.ip(value),
+                        "uri" => san.uri(value),
+                        _ => san.email(value),
+                    };
+                }
+                let ext = san
+                    .build(&b.x509v3_context(Some(&self.cert), None))
+                    .unwrap();
+                b.append_extension(ext).unwrap();
+            }
+            b.sign(&self.key, MessageDigest::sha256()).unwrap();
+            (b.build(), key)
+        }
+    }
+}

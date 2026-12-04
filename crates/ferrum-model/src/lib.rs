@@ -96,6 +96,14 @@ pub struct Route {
     /// v0.3 exact query parameter matches (names case-sensitive).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub query_matches: Vec<QueryMatch>,
+    /// Listener isolation scope (Gateway API `GatewayHTTPListenerIsolation`): the hostname of the
+    /// Gateway listener this route is attached through (`*` for a listener without hostname).
+    /// When any route of a listener carries a scope, a request is first assigned to the most
+    /// specific scope matching its host (exact, then longest wildcard, then `*`) and only routes
+    /// of that scope are considered: there is no fall-through to a less specific scope. All
+    /// routes of one listener must either carry a scope or none must.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// v0.3 final tie-break, lower wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
@@ -233,6 +241,20 @@ pub struct JwtAuth {
     pub required_claims: Vec<String>,
     #[serde(default)]
     pub token_source: JwtTokenSource,
+    /// Optional per-client-IP limit evaluated BEFORE signature verification, to bound the CPU
+    /// an unauthenticated client can burn on JWT verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_auth_rate_limit: Option<PreAuthRateLimit>,
+}
+
+/// Pre-authentication limiter: always keyed by client IP.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreAuthRateLimit {
+    pub requests_per_second: u32,
+    pub burst: u32,
+    #[serde(default = "default_rate_limit_max_keys")]
+    pub max_keys: usize,
 }
 
 fn default_clock_skew_secs() -> u64 {
@@ -278,6 +300,10 @@ pub struct JwksConfig {
     pub max_keys: usize,
     #[serde(default = "default_jwks_max_bytes")]
     pub max_bytes: usize,
+    /// Keys older than this (since the last successful load) are no longer trusted: tokens are
+    /// rejected until a refresh succeeds. Absent means keys never expire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_key_age_secs: Option<u64>,
 }
 
 fn default_jwks_refresh_secs() -> u64 {
@@ -333,6 +359,9 @@ pub struct RateLimit {
     /// Cap on tracked keys; least-recently-used keys are evicted beyond it.
     #[serde(default = "default_rate_limit_max_keys")]
     pub max_keys: usize,
+    /// Claim name; required when `key` is `jwtClaim` (needs JWT auth on the route).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<String>,
 }
 
 fn default_rate_limit_max_keys() -> usize {
@@ -346,7 +375,10 @@ pub enum RateLimitKey {
     #[default]
     Route,
     ClientIp,
+    /// Attacker-selectable unless the route is behind a trusted proxy; see `docs/TDD.md`.
     Header,
+    /// A claim of the verified JWT (for example `sub`). Requests without it share one bucket.
+    JwtClaim,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -458,6 +490,28 @@ pub struct AdminMtls {
     pub cert_file: PathBuf,
     pub key_file: PathBuf,
     pub client_ca_file: PathBuf,
+    /// Client identities allowed to call the admin API and their role. A client whose
+    /// certificate verifies but matches no entry is refused (403). Required with `mtls`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<AdminIdentity>,
+}
+
+/// Maps a verified client certificate to an admin role. `subject` is matched exactly against
+/// the certificate's SAN entries (DNS, URI, email) and then its subject common name.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdminIdentity {
+    pub subject: String,
+    pub role: AdminRole,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AdminRole {
+    /// GET endpoints and `config:validate` only.
+    ReadOnly,
+    /// Everything, including PUT config and rollback.
+    Write,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]

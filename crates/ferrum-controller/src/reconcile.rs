@@ -15,12 +15,15 @@ use serde_json::{Value, json};
 
 use crate::acks::{self, PodAck, ProgrammedInput};
 use crate::api::{ApiError, Kind, KubeApi};
+use crate::fence::Fence;
 use crate::health::Metrics;
 use crate::provision::{self, Objects, Spec, body_hash};
 use crate::status::{self, StatusError, StatusWriter};
 use crate::stores::{
     Index, Key, Live, SecretCache, StoreView, Stores, object_key, parse_tls_secret,
 };
+use crate::util::sanitize_message;
+use crate::validate;
 
 /// Seam over the translator so that tests can drive the reconciler without it.
 pub type GatewayTranslator =
@@ -84,6 +87,10 @@ pub struct Settings {
 struct GwState {
     revision: u64,
     digest: String,
+    /// Digest of the unfiltered compiled config last seen, and the routes that were excluded
+    /// from it, so an unchanged config is not validated again.
+    raw_digest: String,
+    excluded: BTreeMap<ObjectKey, String>,
     /// resourceVersion of the config Secret as last written or verified by us.
     secret_rv: Option<String>,
     /// kind -> (hash of the desired body, resourceVersion returned by the apply)
@@ -95,9 +102,24 @@ struct GwState {
 enum SecretSync {
     Ready {
         revision: u64,
+        /// HTTPRoutes left out of the published config because they made it invalid (review
+        /// finding 3: one tenant's conflicting route must not freeze the Gateway for the others).
+        excluded: BTreeMap<ObjectKey, String>,
     },
-    /// The compiled config cannot be stored; message for the `Programmed` condition.
-    Invalid(String),
+    /// The compiled config cannot be stored; message for the `Programmed` condition and the
+    /// routes the problem is attributable to.
+    Invalid {
+        message: String,
+        routes: BTreeSet<ObjectKey>,
+    },
+}
+
+/// Result of provisioning one Gateway.
+struct Provisioned {
+    programmed: Condition,
+    address: Option<String>,
+    /// Routes whose rules made the compiled config invalid, with the reason.
+    invalid_routes: BTreeMap<ObjectKey, String>,
 }
 
 pub struct Reconciler {
@@ -112,6 +134,8 @@ pub struct Reconciler {
     pub metrics: Arc<Metrics>,
     pub translate_gateway: GatewayTranslator,
     pub translate_class: ClassTranslator,
+    /// Leadership fence: a reconcile is abandoned when the fence closes (`None` = unfenced).
+    fence: Option<Arc<Fence>>,
     state: Mutex<HashMap<ObjectKey, GwState>>,
 }
 
@@ -139,8 +163,23 @@ impl Reconciler {
             metrics,
             translate_gateway: Arc::new(|v, k, o| ferrum_gwapi::translate_gateway(v, k, o)),
             translate_class: Arc::new(ferrum_gwapi::translate_class),
+            fence: None,
             state: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Workers stop (in-flight reconciles are dropped) as soon as `fence` closes. The same fence
+    /// must also wrap the `KubeApi` handed to `new` (`FencedApi`) so that no write escapes.
+    pub fn with_fence(mut self, fence: Arc<Fence>) -> Self {
+        self.fence = Some(fence);
+        self
+    }
+
+    /// Drops cached TLS key material no Gateway references any more (and anything past its
+    /// lifetime). Cheap; called after dependency changes and periodically.
+    pub fn sweep_secrets(&self) -> usize {
+        self.secret_cache
+            .retain_referenced(&self.index.referenced_secrets())
     }
 
     fn with_state<R>(&self, gw: &ObjectKey, f: impl FnOnce(&mut GwState) -> R) -> R {
@@ -156,14 +195,29 @@ impl Reconciler {
         self.index.forget_gateway(gw);
         self.metrics
             .forget_gateway(&format!("{}/{}", gw.namespace, gw.name));
+        self.sweep_secrets();
     }
 
     /// Entry point of the workers.
     pub async fn handle(&self, key: &Key) -> Result<(), ReconcileError> {
         let t = Instant::now();
-        let r = match key {
-            Key::Class(name) => self.reconcile_class(name).await,
-            Key::Gateway(gw) => self.reconcile_gateway(gw).await,
+        let work = async {
+            match key {
+                Key::Class(name) => self.reconcile_class(name).await,
+                Key::Gateway(gw) => self.reconcile_gateway(gw).await,
+            }
+        };
+        let r = match &self.fence {
+            None => work.await,
+            Some(f) => {
+                let epoch = f.current()?;
+                // In-flight work is dropped at its next await point once leadership is gone.
+                tokio::select! {
+                    biased;
+                    _ = f.lost(epoch) => Err(ReconcileError::Api(ApiError::not_leader())),
+                    r = work => r,
+                }
+            }
         };
         self.metrics.observe_reconcile(t.elapsed(), r.is_ok());
         r
@@ -253,8 +307,13 @@ impl Reconciler {
             return self.release(gw).await;
         }
         self.index.set_deps(gw, outcome.deps.clone());
+        self.sweep_secrets();
 
-        let (programmed, address) = self.provision(gw, &uid, &outcome).await?;
+        let Provisioned {
+            programmed,
+            address,
+            invalid_routes,
+        } = self.provision(gw, &uid, &outcome).await?;
         let live =
             serde_json::to_value(&*gw_obj).map_err(|e| ReconcileError::Internal(e.to_string()))?;
         let first = self
@@ -265,7 +324,8 @@ impl Reconciler {
             .await
             .map(|_| ())
             .map_err(ReconcileError::from);
-        let routes = self.write_route_statuses(gw, &outcome.routes).await;
+        let route_status = mark_invalid_routes(&outcome.routes, &invalid_routes);
+        let routes = self.write_route_statuses(gw, &route_status).await;
         first.and(routes)
     }
 
@@ -312,7 +372,7 @@ impl Reconciler {
         gw: &ObjectKey,
         uid: &str,
         outcome: &GatewayOutcome,
-    ) -> Result<(Condition, Option<String>), ReconcileError> {
+    ) -> Result<Provisioned, ReconcileError> {
         let programmed = |status: bool, reason: &str, message: String| Condition {
             type_: "Programmed".into(),
             status,
@@ -335,10 +395,11 @@ impl Reconciler {
                     self.api.delete(kind, ns, name).await?;
                 }
             }
-            return Ok((
-                programmed(false, "Invalid", "no listener can be programmed".into()),
-                None,
-            ));
+            return Ok(Provisioned {
+                programmed: programmed(false, "Invalid", "no listener can be programmed".into()),
+                address: None,
+                invalid_routes: BTreeMap::new(),
+            });
         }
 
         let objs = provision::build(&Spec {
@@ -376,20 +437,38 @@ impl Reconciler {
         )
         .await?;
 
-        // ACKs first: the highest revision any pod has seen bounds the next revision.
+        // ACKs first: the highest revision any pod has seen bounds the next revision. The ACK
+        // ConfigMap is writable by every pod of the Gateway, so only records backed by the API
+        // server's view of the live pods are believed (acks::trusted).
         let cm_key = object_key(ns, &names.status_configmap);
-        let (acks, bad) = match self.stores.configmap(&cm_key) {
+        let (parsed, mut bad) = match self.stores.configmap(&cm_key) {
             Some(cm) => acks::parse_acks(&cm.data.clone().unwrap_or_default()),
             None => (Vec::new(), Vec::new()),
         };
+        let pods = self.stores.pods_of(gw);
+        let (acks, untrusted) = acks::trusted(parsed, &pods);
+        if !untrusted.is_empty() {
+            tracing::warn!(
+                gateway = %format!("{}/{}", gw.namespace, gw.name),
+                count = untrusted.len(),
+                "ignoring ACK records that no live pod of this Gateway backs"
+            );
+            bad.extend(untrusted);
+        }
 
-        let revision = match self
-            .sync_secret(gw, uid, names, outcome, acks::max_reported_revision(&acks))
-            .await?
-        {
-            SecretSync::Ready { revision } => revision,
-            SecretSync::Invalid(msg) => {
-                return Ok((programmed(false, "Invalid", msg), None));
+        let excluded_routes: BTreeMap<ObjectKey, String>;
+        let revision = match self.sync_secret(gw, uid, names, outcome, &acks).await? {
+            SecretSync::Ready { revision, excluded } => {
+                excluded_routes = excluded;
+                revision
+            }
+            SecretSync::Invalid { message, routes } => {
+                let reason = sanitize_message(&message, 256);
+                return Ok(Provisioned {
+                    programmed: programmed(false, "Invalid", message),
+                    address: None,
+                    invalid_routes: routes.into_iter().map(|r| (r, reason.clone())).collect(),
+                });
             }
         };
 
@@ -427,7 +506,6 @@ impl Reconciler {
             })
             .filter(|ip| !ip.is_empty() && ip != "None");
 
-        let pods = self.stores.pods_of(gw);
         let cond = acks::programmed(&ProgrammedInput {
             cluster_ip: cluster_ip.as_deref(),
             desired_revision: revision,
@@ -439,7 +517,11 @@ impl Reconciler {
         self.record_ack_lag(gw, revision, &pods, &acks);
         self.prune_acks(&names.status_configmap, gw, &acks, &bad, &pods)
             .await;
-        Ok((cond, cluster_ip))
+        Ok(Provisioned {
+            programmed: cond,
+            address: cluster_ip,
+            invalid_routes: excluded_routes,
+        })
     }
 
     fn record_ack_lag(
@@ -528,11 +610,11 @@ impl Reconciler {
         uid: &str,
         names: &ResourceNames,
         outcome: &GatewayOutcome,
-        acks_max: u64,
+        acks: &[PodAck],
     ) -> Result<SecretSync, ReconcileError> {
-        let config_json = serde_json::to_vec(&outcome.config)
+        let raw_json = serde_json::to_vec(&outcome.config)
             .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
-        let dig = digest(&config_json, &outcome.assets);
+        let raw_dig = digest(&raw_json, &outcome.assets);
         let skey = object_key(Some(&gw.namespace), &names.config_secret);
         let store_rv = self
             .stores
@@ -540,12 +622,47 @@ impl Reconciler {
             .and_then(|m| m.metadata.resource_version.clone());
 
         let fast = self.with_state(gw, |s| {
-            (s.digest == dig && s.revision > 0 && s.secret_rv.is_some() && s.secret_rv == store_rv)
-                .then_some(s.revision)
+            (s.raw_digest == raw_dig
+                && s.revision > 0
+                && s.secret_rv.is_some()
+                && s.secret_rv == store_rv)
+                .then(|| (s.revision, s.excluded.clone()))
         });
-        if let Some(revision) = fast {
-            return Ok(SecretSync::Ready { revision });
+        if let Some((revision, excluded)) = fast {
+            return Ok(SecretSync::Ready { revision, excluded });
         }
+
+        // The pods run the same whole-config validation and would NACK; never write a Secret
+        // they cannot apply. A route that makes the config invalid is left out (it gets
+        // Accepted=False) so the other tenants' changes keep flowing; an error that cannot be
+        // attributed to a route keeps the last good Secret serving.
+        let (config, excluded) = match filter_invalid_routes(&outcome.config) {
+            Ok(v) => v,
+            Err(inv) => {
+                tracing::warn!(
+                    gateway = %format!("{}/{}", gw.namespace, gw.name),
+                    error = %inv.message,
+                    "compiled configuration failed whole-config validation; keeping the last good Secret"
+                );
+                return Ok(SecretSync::Invalid {
+                    message: format!(
+                        "compiled configuration is invalid and was not published (the last good revision keeps serving): {}",
+                        inv.message
+                    ),
+                    routes: inv.routes,
+                });
+            }
+        };
+        if !excluded.is_empty() {
+            tracing::warn!(
+                gateway = %format!("{}/{}", gw.namespace, gw.name),
+                routes = excluded.len(),
+                "left routes out of the published configuration because they make it invalid"
+            );
+        }
+        let config_json = serde_json::to_vec(&config)
+            .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
+        let dig = digest(&config_json, &outcome.assets);
 
         let existing = self
             .api
@@ -565,10 +682,13 @@ impl Reconciler {
                         self.with_state(gw, |s| {
                             s.revision = d.meta.revision;
                             s.digest = dig.clone();
+                            s.raw_digest = raw_dig.clone();
+                            s.excluded = excluded.clone();
                             s.secret_rv = cur_rv.clone();
                         });
                         return Ok(SecretSync::Ready {
                             revision: d.meta.revision,
+                            excluded,
                         });
                     }
                 }
@@ -584,15 +704,19 @@ impl Reconciler {
             }
         }
 
-        // ACK data is written by the pods and is not trusted: a revision far above anything we
-        // issued is ignored instead of wedging the Gateway (and the sum cannot overflow).
+        // Even trusted ACKs are pod-written data: a record claiming a revision far above anything
+        // we issued is ignored on its own (the rest still count) instead of wedging the Gateway,
+        // and the sum cannot overflow.
         let base = self.with_state(gw, |s| s.revision).max(prev_revision);
-        let acks_max = if acks_max > base.saturating_add(MAX_ACK_REVISION_AHEAD) {
+        let ceiling = base.saturating_add(MAX_ACK_REVISION_AHEAD);
+        if acks
+            .iter()
+            .any(|a| a.record.desired_revision.max(a.record.applied_revision) > ceiling)
+        {
             tracing::warn!(gateway = %format!("{}/{}", gw.namespace, gw.name), "ignoring implausible ACK revision");
-            0
-        } else {
-            acks_max
-        };
+        }
+        let acks_max = acks::max_reported_revision(acks, ceiling);
+
         let revision = base.max(acks_max).saturating_add(1);
         let meta = SecretMeta {
             format: FORMAT,
@@ -601,12 +725,15 @@ impl Reconciler {
             listener_hash: outcome.listener_hash.clone(),
             generation: outcome.gateway.generation,
         };
-        let data = match encode_secret(&meta, &outcome.config, &outcome.assets) {
+        let data = match encode_secret(&meta, &config, &outcome.assets) {
             Ok(d) => d,
             Err(ContractError::TooLarge { what, limit }) => {
-                return Ok(SecretSync::Invalid(format!(
-                    "compiled configuration is too large to distribute ({what} exceeds {limit} bytes)"
-                )));
+                return Ok(SecretSync::Invalid {
+                    message: format!(
+                        "compiled configuration is too large to distribute ({what} exceeds {limit} bytes)"
+                    ),
+                    routes: BTreeSet::new(),
+                });
             }
             Err(e) => {
                 return Err(ReconcileError::Internal(format!(
@@ -636,9 +763,11 @@ impl Reconciler {
         self.with_state(gw, |s| {
             s.revision = revision;
             s.digest = dig;
+            s.raw_digest = raw_dig;
+            s.excluded = excluded.clone();
             s.secret_rv = new_rv;
         });
-        Ok(SecretSync::Ready { revision })
+        Ok(SecretSync::Ready { revision, excluded })
     }
 
     async fn write_route_statuses(
@@ -719,6 +848,63 @@ impl Reconciler {
     }
 }
 
+/// Validate `config`; while the error is attributable to an HTTPRoute, drop that route's rules
+/// and try again (bounded). Returns the config to publish and the routes that were left out.
+fn filter_invalid_routes(
+    config: &ferrum_model::Config,
+) -> Result<(ferrum_model::Config, BTreeMap<ObjectKey, String>), validate::Invalid> {
+    let mut cfg = config.clone();
+    let mut excluded = BTreeMap::new();
+    for _ in 0..MAX_EXCLUSION_ROUNDS {
+        let inv = match validate::validate_config(&cfg) {
+            Ok(()) => return Ok((cfg, excluded)),
+            Err(inv) => inv,
+        };
+        let before = cfg.routes.len();
+        for key in &inv.routes {
+            let prefix = format!("{}/{}/", key.namespace, key.name);
+            cfg.routes.retain(|r| !r.id.starts_with(&prefix));
+            excluded.insert(key.clone(), sanitize_message(&inv.message, 256));
+        }
+        if cfg.routes.len() == before {
+            return Err(inv);
+        }
+    }
+    match validate::validate_config(&cfg) {
+        Ok(()) => Ok((cfg, excluded)),
+        Err(inv) => Err(inv),
+    }
+}
+
+const MAX_EXCLUSION_ROUNDS: usize = 64;
+
+/// Route status with `Accepted=False/UnsupportedValue` on every parent of the routes that made
+/// the compiled config invalid.
+fn mark_invalid_routes(
+    routes: &[ferrum_gwapi::RouteStatusOut],
+    invalid: &BTreeMap<ObjectKey, String>,
+) -> Vec<ferrum_gwapi::RouteStatusOut> {
+    let mut out = routes.to_vec();
+    for r in &mut out {
+        let Some(reason) = invalid.get(&r.route) else {
+            continue;
+        };
+        for p in &mut r.parents {
+            p.conditions.retain(|c| c.type_ != "Accepted");
+            p.conditions.insert(
+                0,
+                Condition {
+                    type_: "Accepted".into(),
+                    status: false,
+                    reason: "UnsupportedValue".into(),
+                    message: format!("the route makes the Gateway configuration invalid: {reason}"),
+                },
+            );
+        }
+    }
+    out
+}
+
 /// `data` of a Secret as raw bytes (the API returns base64; `ByteString` decodes it).
 fn raw_data(v: &Value) -> BTreeMap<String, Vec<u8>> {
     serde_json::from_value::<Secret>(v.clone())
@@ -750,6 +936,10 @@ mod tests {
         ports: Vec<u16>,
         routes: Vec<String>,
         tls_secret: Option<ObjectKey>,
+        /// Routes placed in the compiled config (whole-config validation tests).
+        cfg_routes: Vec<ferrum_model::Route>,
+        /// Duplicate the first listener (an error no route is to blame for).
+        dup_listener: bool,
     }
 
     struct H {
@@ -794,7 +984,22 @@ mod tests {
     }
 
     fn outcome_for(plan: &Plan, view: &dyn ClusterView) -> GatewayOutcome {
-        let config = config_for(&plan.ports);
+        let mut config = config_for(&plan.ports);
+        if plan.dup_listener {
+            let l = config.listeners[0].clone();
+            config.listeners.push(l);
+        }
+        if !plan.cfg_routes.is_empty() {
+            config.routes = plan.cfg_routes.clone();
+            config.upstreams = vec![ferrum_model::Upstream {
+                id: "u".into(),
+                endpoints: vec![ferrum_model::Endpoint {
+                    address: std::net::SocketAddr::from(([10, 0, 0, 1], 8080)),
+                    weight: 1,
+                }],
+                ..Default::default()
+            }];
+        }
         let mut assets = vec![];
         if let Some(k) = &plan.tls_secret
             && let SecretLookup::Found(t) = view.tls_secret(k)
@@ -848,22 +1053,35 @@ mod tests {
                     }],
                 })
                 .collect(),
-            deps: Default::default(),
+            deps: ferrum_gwapi::Dependencies {
+                secrets: plan.tls_secret.iter().cloned().collect(),
+                ..Default::default()
+            },
             config,
             assets,
         }
     }
 
-    fn harness_with(plan: Plan, api: Arc<FakeApi>, stores: Arc<Stores>, w: Writers) -> H {
+    fn harness_with(
+        plan: Plan,
+        api: Arc<FakeApi>,
+        stores: Arc<Stores>,
+        w: Writers,
+        fence: Option<Arc<Fence>>,
+    ) -> H {
         let metrics = Arc::new(Metrics::default());
+        let kapi: Arc<dyn KubeApi> = match &fence {
+            Some(f) => Arc::new(crate::fence::FencedApi::new(api.clone(), f.clone())),
+            None => api.clone(),
+        };
         let writer = Arc::new(StatusWriter::new(
-            api.clone(),
+            kapi.clone(),
             Arc::new(FixedClock("2026-12-04T10:00:00Z")),
             metrics.clone(),
             CONTROLLER.into(),
         ));
         let mut rec = Reconciler::new(
-            api.clone(),
+            kapi,
             stores.clone(),
             Arc::new(Index::default()),
             Arc::new(Live::default()),
@@ -880,6 +1098,9 @@ mod tests {
             },
             metrics,
         );
+        if let Some(f) = fence {
+            rec = rec.with_fence(f);
+        }
         let plan = Arc::new(Mutex::new(plan));
         let p2 = plan.clone();
         rec.translate_gateway = Arc::new(move |view, _k, _o| {
@@ -909,10 +1130,13 @@ mod tests {
                 ports: vec![80],
                 routes: vec![],
                 tls_secret: None,
+                cfg_routes: vec![],
+                dup_listener: false,
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
             w,
+            None,
         );
         seed_gateway(&h);
         h
@@ -1025,7 +1249,8 @@ mod tests {
             &mut h.w.pods,
             obj(json!({
                 "metadata": {"namespace": NS, "name": name, "uid": format!("uid-{name}"),
-                    "labels": {"ferrum.io/gateway-hash": gateway_hash(NS, GW)}},
+                    "labels": {"ferrum.io/gateway-hash": gateway_hash(NS, GW)},
+                    "annotations": {"ferrum.io/listener-hash": current_hash()}},
                 "status": {"conditions": [{"type": "Ready", "status": if ready {"True"} else {"False"}}]}
             })),
         );
@@ -1439,7 +1664,10 @@ mod tests {
         h.rec.reconcile_gateway(&gw_key()).await.expect("first");
         echo(&mut h);
         assert!(secret_rev(&h).is_some());
-        set_plan(&h, |p| p.owned = false);
+        set_plan(&h, |p| {
+            p.owned = false;
+            p.tls_secret = None;
+        });
         h.rec.reconcile_gateway(&gw_key()).await.expect("release");
         let n = &h.names;
         for (kind, name) in [
@@ -1588,5 +1816,386 @@ mod tests {
         // unchanged: no second write
         h.rec.reconcile_class("ferrum").await.expect("again");
         assert_eq!(h.api.count("merge_patch", Kind::GatewayClass), 1);
+    }
+
+    // ---- hardening: fencing, whole-config validation, ACK trust, secret cache ----
+
+    fn fenced_start(fence: &Arc<Fence>) -> H {
+        let (stores, w) = Stores::new();
+        let mut h = harness_with(
+            Plan {
+                owned: true,
+                ports: vec![80],
+                routes: vec![],
+                tls_secret: None,
+                cfg_routes: vec![],
+                dup_listener: false,
+            },
+            Arc::new(FakeApi::new()),
+            Arc::new(stores),
+            w,
+            Some(fence.clone()),
+        );
+        seed_gateway(&h);
+        sync_gateway(&mut h);
+        h
+    }
+
+    fn cfg_route(ns: &str, name: &str, host: &str, path: &str) -> ferrum_model::Route {
+        ferrum_model::Route {
+            id: format!("{ns}/{name}/r0m0/p80/{host}"),
+            listener: "p80".into(),
+            host: host.into(),
+            path: Some(path.into()),
+            upstream: "u".into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_fence_deposed_leader_issues_no_secret_status_or_provisioning_write() {
+        let fence = Arc::new(Fence::new());
+        let h = fenced_start(&fence);
+        // never leader: nothing may be written
+        let r = h.rec.handle(&Key::Gateway(gw_key())).await;
+        assert!(
+            matches!(r, Err(ReconcileError::Api(ref e)) if e.is_not_leader()),
+            "{r:?}"
+        );
+        let writes: Vec<_> = h
+            .api
+            .calls()
+            .into_iter()
+            .filter(|(op, ..)| *op != "get")
+            .collect();
+        assert_eq!(writes, vec![]);
+
+        // leader: the same reconcile works
+        fence.grant(tokio::time::Instant::now() + std::time::Duration::from_secs(12));
+        h.rec
+            .handle(&Key::Gateway(gw_key()))
+            .await
+            .expect("leader reconciles");
+        assert_eq!(secret_rev(&h), Some(1));
+
+        // deposed (lease taken): every further reconcile is refused before any write
+        fence.revoke();
+        set_plan(&h, |p| p.ports = vec![80, 8080]);
+        h.api.clear_calls();
+        let r = h.rec.handle(&Key::Gateway(gw_key())).await;
+        assert!(matches!(r, Err(ReconcileError::Api(ref e)) if e.is_not_leader()));
+        assert!(
+            h.api.calls().iter().all(|(op, ..)| *op == "get"),
+            "{:?}",
+            h.api.calls()
+        );
+        assert_eq!(secret_rev(&h), Some(1), "the Secret was not touched");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_fence_lease_expiry_mid_reconcile_stops_before_the_secret_write() {
+        let fence = Arc::new(Fence::new());
+        let h = fenced_start(&fence);
+        fence.grant(tokio::time::Instant::now() + std::time::Duration::from_secs(12));
+        // the reconcile is slow (apiserver latency) and the window ends while it runs
+        h.api.set_delay(std::time::Duration::from_secs(5));
+        let r = h.rec.handle(&Key::Gateway(gw_key())).await;
+        assert!(
+            matches!(r, Err(ReconcileError::Api(ref e)) if e.is_not_leader()),
+            "{r:?}"
+        );
+        // whatever was written before the window closed is bounded by it: no Secret revision
+        // is written after expiry
+        assert!(
+            h.api
+                .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+                .is_none()
+                || secret_rev(&h) == Some(1)
+        );
+        let after: Vec<_> = h.api.calls();
+        h.api.clear_calls();
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        assert_eq!(
+            h.api.calls(),
+            vec![],
+            "nothing continues in the background ({after:?})"
+        );
+    }
+
+    // Review finding 3: a conflicting route of one tenant is left out (Accepted=False) and does
+    // not freeze the Gateway for everybody else.
+    #[tokio::test]
+    async fn fr16_review_conflicting_route_is_excluded_and_does_not_freeze_the_gateway() {
+        let mut h = start();
+        seed_route(&mut h, "web", json!([]));
+        seed_route(&mut h, "evil", json!([]));
+        seed_route(&mut h, "other", json!([]));
+        set_plan(&h, |p| {
+            p.routes = vec!["web".into(), "evil".into(), "other".into()];
+            p.cfg_routes = vec![cfg_route(NS, "web", "x.example.com", "/api")];
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("good");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1));
+
+        // another tenant's route collides on host+path: precedence conflict
+        set_plan(&h, |p| {
+            p.cfg_routes = vec![
+                cfg_route(NS, "web", "x.example.com", "/api"),
+                cfg_route(NS, "evil", "x.example.com", "/api"),
+            ];
+        });
+        h.api.clear_calls();
+        h.rec
+            .reconcile_gateway(&gw_key())
+            .await
+            .expect("an excluded route is a status, not an error");
+        // what is published equals the good config, so nothing is rewritten
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        assert_eq!(secret_rev(&h), Some(1));
+        assert_ne!(programmed(&h)["reason"], "Invalid");
+        let evil = h
+            .api
+            .peek(Kind::HttpRoute, Some(NS), "evil")
+            .unwrap_or_default();
+        let acc = &evil["status"]["parents"][0]["conditions"][0];
+        assert_eq!(acc["type"], "Accepted");
+        assert_eq!(acc["status"], "False");
+        assert_eq!(acc["reason"], "UnsupportedValue");
+        let web = h
+            .api
+            .peek(Kind::HttpRoute, Some(NS), "web")
+            .unwrap_or_default();
+        assert_eq!(
+            web["status"]["parents"][0]["conditions"][0]["status"],
+            "True"
+        );
+
+        // a third tenant's new route is still published while the conflict persists
+        set_plan(&h, |p| {
+            p.cfg_routes = vec![
+                cfg_route(NS, "web", "x.example.com", "/api"),
+                cfg_route(NS, "evil", "x.example.com", "/api"),
+                cfg_route(NS, "other", "y.example.com", "/"),
+            ];
+        });
+        for r in ["web", "evil", "other"] {
+            let cur = h
+                .api
+                .peek(Kind::HttpRoute, Some(NS), r)
+                .map(|v| v["status"]["parents"].clone())
+                .unwrap_or_default();
+            seed_route(&mut h, r, cur);
+        }
+        sync_gateway(&mut h);
+        echo(&mut h);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("other");
+        assert_eq!(secret_rev(&h), Some(2), "other tenants keep flowing");
+        let v = h
+            .api
+            .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+            .unwrap_or_default();
+        let d = decode_secret(&raw_data(&v)).expect("decodes");
+        let cfg: ferrum_model::Config = serde_json::from_slice(&d.config_json).expect("config");
+        let ids: Vec<&str> = cfg.routes.iter().map(|r| r.id.as_str()).collect();
+        assert!(
+            ids.iter().any(|i| i.starts_with(&format!("{NS}/web/"))),
+            "{ids:?}"
+        );
+        assert!(
+            ids.iter().any(|i| i.starts_with(&format!("{NS}/other/"))),
+            "{ids:?}"
+        );
+        assert!(
+            !ids.iter().any(|i| i.starts_with(&format!("{NS}/evil/"))),
+            "{ids:?}"
+        );
+    }
+
+    // An error that no route is to blame for still keeps the last good Secret serving.
+    #[tokio::test]
+    async fn fr16_review_unattributable_invalid_config_keeps_last_good_secret() {
+        let mut h = start();
+        set_plan(&h, |p| {
+            p.cfg_routes = vec![cfg_route(NS, "web", "x.example.com", "/api")];
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("good");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1));
+        set_plan(&h, |p| p.dup_listener = true);
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("status");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        assert_eq!(secret_rev(&h), Some(1));
+        let p = programmed(&h);
+        assert_eq!(
+            (p["status"].clone(), p["reason"].clone()),
+            (json!("False"), json!("Invalid"))
+        );
+    }
+
+    #[tokio::test]
+    async fn fr16_validate_whole_config_invalid_first_config_writes_no_secret_and_no_deployment() {
+        let h = start();
+        set_plan(&h, |p| p.dup_listener = true);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert!(
+            h.api
+                .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+                .is_none()
+        );
+        assert!(
+            h.api
+                .peek(Kind::Deployment, Some(NS), &h.names.deployment)
+                .is_none()
+        );
+        assert_eq!(programmed(&h)["reason"], "Invalid");
+    }
+
+    #[tokio::test]
+    async fn fr16_ack_spoof_foreign_ack_cannot_fake_programmed_or_bump_revisions() {
+        let mut h = start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("first");
+        echo(&mut h);
+        seed_pod(&mut h, "p1", true);
+        seed_pod(&mut h, "p2", true);
+        // p1 (compromised) fabricates records under p2's key with a guessed uid, a record for a
+        // pod that does not exist and an absurd revision; its own record is honest but old
+        seed_acks(
+            &mut h,
+            &[
+                (
+                    "p2",
+                    ack_json("uid-guess", 1, 1, "applied", &current_hash()),
+                ),
+                (
+                    "ghost",
+                    ack_json("uid-ghost", 1, 1, "applied", &current_hash()),
+                ),
+                ("p1", ack_json("uid-p1", 0, 0, "rejected", &current_hash())),
+            ],
+        );
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        let p = programmed(&h);
+        assert_eq!(
+            p["status"], "False",
+            "spoofed ACKs must not program the Gateway: {p}"
+        );
+        // foreign keys are pruned from the ConfigMap
+        let cm = h
+            .api
+            .peek(Kind::ConfigMap, Some(NS), &h.names.status_configmap)
+            .unwrap_or_default();
+        assert!(cm["data"].get("ghost").is_none_or(|v| v.is_null()));
+        assert!(cm["data"].get("p2").is_none_or(|v| v.is_null()));
+        // a pod whose record names another generation of the Deployment is not believed either
+        seed_acks(
+            &mut h,
+            &[(
+                "p1",
+                ack_json("uid-p1", 1, 1, "applied", "some-other-listener-hash"),
+            )],
+        );
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(programmed(&h)["status"], "False");
+        // the honest record of the right pod, uid and generation programs it
+        seed_acks(
+            &mut h,
+            &[("p1", ack_json("uid-p1", 1, 1, "applied", &current_hash()))],
+        );
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(programmed(&h)["status"], "True");
+    }
+
+    #[tokio::test]
+    async fn fr16_ack_spoof_hostile_revision_does_not_discard_honest_acks() {
+        let mut h = start();
+        seed_pod(&mut h, "good", true);
+        seed_pod(&mut h, "evil", true);
+        seed_acks(
+            &mut h,
+            &[
+                (
+                    "good",
+                    ack_json("uid-good", 7, 7, "applied", &current_hash()),
+                ),
+                (
+                    "evil",
+                    ack_json("uid-evil", u64::MAX, u64::MAX, "applied", &current_hash()),
+                ),
+            ],
+        );
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        // restart case: the honest ACK still lifts the revision past 7, the hostile one is clamped
+        assert_eq!(secret_rev(&h), Some(8));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_secret_cache_evicted_when_no_gateway_references_it() {
+        let mut h = start();
+        let tls = object_key(Some(NS), "tls");
+        h.api.put(
+            Kind::Secret,
+            Some(NS),
+            "tls",
+            json!({"metadata": {"namespace": NS}, "type": "kubernetes.io/tls",
+                   "data": {"tls.crt": k8s_openapi::ByteString(b"C".to_vec()),
+                            "tls.key": k8s_openapi::ByteString(b"K".to_vec())}}),
+        );
+        let rv = h
+            .api
+            .peek(Kind::Secret, Some(NS), "tls")
+            .map(|v| v["metadata"]["resourceVersion"].clone())
+            .unwrap_or_default();
+        put(
+            &mut h.w.secrets,
+            obj(json!({"metadata": {"namespace": NS, "name": "tls", "resourceVersion": rv}})),
+        );
+        set_plan(&h, |p| p.tls_secret = Some(tls.clone()));
+        h.rec.reconcile_gateway(&gw_key()).await.expect("with tls");
+        assert_eq!(h.rec.secret_cache.len(), 1);
+        echo(&mut h);
+
+        // still referenced: kept, even long after the grace period
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        assert_eq!(h.rec.sweep_secrets(), 0);
+        assert_eq!(h.rec.secret_cache.len(), 1);
+
+        // the listener stops referencing it: the very next reconcile drops the key bytes
+        set_plan(&h, |p| p.tls_secret = None);
+        h.rec
+            .reconcile_gateway(&gw_key())
+            .await
+            .expect("without tls");
+        assert_eq!(h.rec.secret_cache.len(), 0, "key material evicted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr16_secret_cache_evicted_when_the_gateway_goes_away() {
+        let mut h = start();
+        let tls = object_key(Some(NS), "tls");
+        h.api.put(
+            Kind::Secret,
+            Some(NS),
+            "tls",
+            json!({"metadata": {"namespace": NS}, "type": "kubernetes.io/tls",
+                   "data": {"tls.crt": k8s_openapi::ByteString(b"C".to_vec()),
+                            "tls.key": k8s_openapi::ByteString(b"K".to_vec())}}),
+        );
+        put(
+            &mut h.w.secrets,
+            obj(json!({"metadata": {"namespace": NS, "name": "tls", "resourceVersion": "1"}})),
+        );
+        set_plan(&h, |p| p.tls_secret = Some(tls.clone()));
+        h.rec.reconcile_gateway(&gw_key()).await.expect("with tls");
+        assert_eq!(h.rec.secret_cache.len(), 1);
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        // the Gateway stops being ours
+        set_plan(&h, |p| {
+            p.owned = false;
+            p.tls_secret = None;
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("release");
+        assert_eq!(h.rec.secret_cache.len(), 0);
     }
 }

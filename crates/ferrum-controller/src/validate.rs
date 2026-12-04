@@ -1,0 +1,158 @@
+//! Whole-config validation in the controller (design amendment: the controller must never write
+//! a Secret that every data-plane pod would reject).
+//!
+//! The translator already validates every route in isolation. What only the whole config can
+//! reveal (route precedence conflicts between routes of different tenants, listener binding
+//! conflicts, route table compilation) is checked here with the real `ferrum_config::validate`,
+//! the same function the pods run.
+//!
+//! TLS material is deliberately not read here: key bytes never touch the controller's disk.
+//! Listener TLS is replaced by plain HTTP in the copy that is validated (and upstream `caFile`
+//! references are dropped); certificate parsing and SNI checks remain the job of the translator
+//! (which parses the Secret) and of the pods.
+
+use std::collections::BTreeSet;
+
+use ferrum_gwapi::ObjectKey;
+use ferrum_model::{Config, ListenerProtocol};
+
+use crate::util::sanitize_message;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invalid {
+    /// Sanitized, bounded error text (never contains key material).
+    pub message: String,
+    /// HTTPRoutes the error is attributable to (`routes[N]` of the compiled config).
+    pub routes: BTreeSet<ObjectKey>,
+}
+
+/// `Ok` when the pods would accept this config (modulo TLS file contents, see module docs).
+pub fn validate_config(config: &Config) -> Result<(), Invalid> {
+    let mut copy = config.clone();
+    for l in &mut copy.listeners {
+        if l.tls.take().is_some() {
+            l.protocol = ListenerProtocol::Http;
+        }
+    }
+    for u in &mut copy.upstreams {
+        u.ca_file = None;
+    }
+    let Err(e) = ferrum_config::validate(&copy) else {
+        return Ok(());
+    };
+    let mut routes = BTreeSet::new();
+    if let Some(i) = route_index(e.field())
+        && let Some(r) = config.routes.get(i)
+        && let Some(k) = route_key_of_id(&r.id)
+    {
+        routes.insert(k);
+    }
+    Err(Invalid {
+        message: sanitize_message(&e.to_string(), 256),
+        routes,
+    })
+}
+
+/// `routes[12].pathPrefix` -> 12
+fn route_index(field: &str) -> Option<usize> {
+    let rest = field.strip_prefix("routes[")?;
+    rest[..rest.find(']')?].parse().ok()
+}
+
+/// Route ids are `<namespace>/<name>/r<rule>m<match>/<listener>/<host>` (see the translator).
+fn route_key_of_id(id: &str) -> Option<ObjectKey> {
+    let mut it = id.splitn(3, '/');
+    let (ns, name) = (it.next()?, it.next()?);
+    (!ns.is_empty() && !name.is_empty()).then(|| ObjectKey {
+        namespace: ns.to_string(),
+        name: name.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrum_model::{Endpoint, Listener, Route, Upstream};
+
+    fn base() -> Config {
+        Config {
+            api_version: "ferrum.io/v1alpha1".into(),
+            listeners: vec![Listener {
+                name: "p80".into(),
+                bind: std::net::SocketAddr::from(([0, 0, 0, 0], 80)),
+                protocol: ListenerProtocol::Http,
+                tls: None,
+            }],
+            routes: vec![],
+            upstreams: vec![Upstream {
+                id: "u".into(),
+                endpoints: vec![Endpoint {
+                    address: std::net::SocketAddr::from(([10, 0, 0, 1], 8080)),
+                    weight: 1,
+                }],
+                ..Default::default()
+            }],
+            limits: Default::default(),
+            admin: None,
+            telemetry: None,
+        }
+    }
+
+    fn route(ns: &str, name: &str, host: &str, path: &str) -> Route {
+        Route {
+            id: format!("{ns}/{name}/r0m0/p80/{host}"),
+            listener: "p80".into(),
+            host: host.into(),
+            path: Some(path.into()),
+            upstream: "u".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fr16_validate_accepts_a_sound_config() {
+        let mut c = base();
+        c.routes.push(route("a", "r1", "x.example.com", "/"));
+        c.routes.push(route("b", "r2", "x.example.com", "/other"));
+        assert_eq!(validate_config(&c), Ok(()));
+    }
+
+    #[test]
+    fn fr16_validate_precedence_conflict_between_tenants_names_the_later_route() {
+        let mut c = base();
+        c.routes
+            .push(route("tenant-a", "web", "x.example.com", "/api"));
+        c.routes
+            .push(route("tenant-b", "evil", "x.example.com", "/api"));
+        let e = validate_config(&c).expect_err("conflict");
+        assert!(e.message.contains("conflicts"), "{}", e.message);
+        assert_eq!(
+            e.routes.into_iter().collect::<Vec<_>>(),
+            vec![ObjectKey {
+                namespace: "tenant-b".into(),
+                name: "evil".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn fr16_validate_unattributable_error_has_no_routes() {
+        let mut c = base();
+        c.listeners.push(c.listeners[0].clone()); // duplicate listener
+        let e = validate_config(&c).expect_err("duplicate");
+        assert!(e.routes.is_empty());
+    }
+
+    #[test]
+    fn fr16_validate_does_not_read_tls_files() {
+        let mut c = base();
+        c.listeners[0].protocol = ListenerProtocol::Https;
+        c.listeners[0].tls = Some(ferrum_model::ListenerTls {
+            cert_file: Some("assets/does-not-exist".into()),
+            key_file: Some("assets/does-not-exist".into()),
+            certificates: vec![],
+            strict_sni: false,
+        });
+        assert_eq!(validate_config(&c), Ok(()));
+    }
+}
