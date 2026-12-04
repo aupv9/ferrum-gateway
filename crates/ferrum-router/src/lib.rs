@@ -2,11 +2,14 @@
 
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::HashMap,
     error::Error,
     fmt,
     net::{Ipv4Addr, Ipv6Addr},
 };
+
+use http::HeaderName;
 
 use ferrum_model::{Route, RouteHost, parse_route_host, validate_route_path};
 
@@ -99,23 +102,176 @@ pub fn normalize_authority(authority: &str) -> Result<(Cow<'_, str>, Option<u16>
     Ok((normalize_exact_host(host), port))
 }
 
+/// A route plus its precompiled predicates and sort key.
+#[derive(Debug)]
+struct Candidate {
+    route: Route,
+    headers: Vec<(HeaderName, String)>,
+    /// Sorted (name, value) pairs used for duplicate detection.
+    query_key: Vec<(String, String)>,
+    sort_key: (bool, Reverse<usize>, Reverse<usize>, u64, usize),
+}
+
+impl Candidate {
+    fn new(route: &Route, index: usize) -> Result<Self, (&'static str, &'static str)> {
+        let mut headers = Vec::with_capacity(route.header_matches.len());
+        for matcher in &route.header_matches {
+            let name = HeaderName::from_bytes(matcher.name.to_ascii_lowercase().as_bytes())
+                .map_err(|_| ("headerMatches", "invalid header name"))?;
+            headers.push((name, matcher.value.clone()));
+        }
+        headers.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut query_key: Vec<_> = route
+            .query_matches
+            .iter()
+            .map(|matcher| (matcher.name.clone(), matcher.value.clone()))
+            .collect();
+        query_key.sort();
+        let sort_key = (
+            route.method.is_none(),
+            Reverse(headers.len()),
+            Reverse(query_key.len()),
+            route.order.unwrap_or(u64::MAX),
+            index,
+        );
+        Ok(Self {
+            route: route.clone(),
+            headers,
+            query_key,
+            sort_key,
+        })
+    }
+
+    /// Two candidates in one path list that no request could tell apart.
+    fn same_key(&self, other: &Self) -> bool {
+        self.route.method == other.route.method
+            && self.route.order == other.route.order
+            && self.headers == other.headers
+            && self.query_key == other.query_key
+    }
+
+    fn matches(&self, request: &RequestView<'_>) -> bool {
+        if let Some(method) = &self.route.method
+            && request.method.as_str() != method
+        {
+            return false;
+        }
+        for (name, expected) in &self.headers {
+            if !joined_equals(request.headers.get_all(name), expected.as_bytes()) {
+                return false;
+            }
+        }
+        self.route.query_matches.iter().all(|matcher| {
+            query_value(request.query, &matcher.name)
+                .is_some_and(|value| decoded(value).eq(matcher.value.bytes()))
+        })
+    }
+}
+
+/// True when the header lines joined with ", " equal `expected`; no allocation.
+fn joined_equals(values: http::header::GetAll<'_, http::HeaderValue>, expected: &[u8]) -> bool {
+    let mut rest = expected;
+    let mut first = true;
+    for value in values {
+        if !first {
+            let Some(tail) = rest.strip_prefix(b", ") else {
+                return false;
+            };
+            rest = tail;
+        }
+        first = false;
+        let Some(tail) = rest.strip_prefix(value.as_bytes()) else {
+            return false;
+        };
+        rest = tail;
+    }
+    !first && rest.is_empty()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(|digit| digit as u8)
+}
+
+/// Percent-decoding iterator; malformed escapes pass through literally.
+fn decoded(raw: &str) -> impl Iterator<Item = u8> + '_ {
+    let bytes = raw.as_bytes();
+    let mut position = 0;
+    std::iter::from_fn(move || {
+        let byte = *bytes.get(position)?;
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(position + 1).copied().and_then(hex),
+                bytes.get(position + 2).copied().and_then(hex),
+            )
+        {
+            position += 3;
+            return Some(high << 4 | low);
+        }
+        position += 1;
+        Some(byte)
+    })
+}
+
+/// Raw value of the first query pair whose decoded name equals `name`.
+fn query_value<'a>(query: Option<&'a str>, name: &str) -> Option<&'a str> {
+    query?
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            decoded(key).eq(name.bytes()).then_some(value)
+        })
+}
+
+/// The request facets the router needs. `path` excludes the query.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestView<'a> {
+    pub authority: &'a str,
+    pub path: &'a str,
+    pub query: Option<&'a str>,
+    pub method: &'a http::Method,
+    pub headers: &'a http::HeaderMap,
+}
+
+fn insert_candidate(list: &mut Vec<Candidate>, candidate: Candidate) -> bool {
+    if list.iter().any(|existing| existing.same_key(&candidate)) {
+        return true;
+    }
+    let at = list.partition_point(|existing| existing.sort_key < candidate.sort_key);
+    list.insert(at, candidate);
+    false
+}
+
+fn first_match<'a>(
+    list: &'a [Candidate],
+    accept: &impl Fn(&Candidate) -> bool,
+) -> Option<&'a Route> {
+    list.iter()
+        .find(|candidate| accept(candidate))
+        .map(|candidate| &candidate.route)
+}
+
 #[derive(Debug, Default)]
 struct PathIndex {
-    exact: HashMap<String, Route>,
+    exact: HashMap<String, Vec<Candidate>>,
     prefixes: PrefixIndex,
 }
 
 impl PathIndex {
-    fn find(&self, path: &str) -> Option<&Route> {
-        self.exact.get(path).or_else(|| self.prefixes.find(path))
+    fn find(&self, path: &str, accept: &impl Fn(&Candidate) -> bool) -> Option<&Route> {
+        self.exact
+            .get(path)
+            .and_then(|list| first_match(list, accept))
+            .or_else(|| self.prefixes.find(path, accept))
     }
 }
 
 #[derive(Debug, Default)]
 struct PrefixNode {
+    parent: usize,
     children: HashMap<String, usize>,
-    route: Option<Route>,
-    slash_route: Option<Route>,
+    routes: Vec<Candidate>,
+    slash_routes: Vec<Candidate>,
 }
 
 /// The arena keeps insertion, matching and destruction independent of the call stack.
@@ -125,13 +281,13 @@ struct PrefixIndex {
 }
 
 impl PrefixIndex {
-    fn insert(&mut self, prefix: &str, route: Route) -> bool {
+    fn insert(&mut self, prefix: &str, candidate: Candidate) -> bool {
         if self.nodes.is_empty() {
             self.nodes.push(PrefixNode::default());
         }
         let path = &prefix[1..];
         if path.is_empty() {
-            return self.nodes[0].slash_route.replace(route).is_some();
+            return insert_candidate(&mut self.nodes[0].slash_routes, candidate);
         }
         let without_trailing_slash = path.strip_suffix('/');
         let mut node = 0;
@@ -141,34 +297,55 @@ impl PrefixIndex {
                 None => {
                     let child = self.nodes.len();
                     self.nodes[node].children.insert(segment.to_owned(), child);
-                    self.nodes.push(PrefixNode::default());
+                    self.nodes.push(PrefixNode {
+                        parent: node,
+                        ..PrefixNode::default()
+                    });
                     child
                 }
             };
         }
-        let entry = if without_trailing_slash.is_some() {
-            &mut self.nodes[node].slash_route
+        let list = if without_trailing_slash.is_some() {
+            &mut self.nodes[node].slash_routes
         } else {
-            &mut self.nodes[node].route
+            &mut self.nodes[node].routes
         };
-        entry.replace(route).is_some()
+        insert_candidate(list, candidate)
     }
 
-    fn find(&self, path: &str) -> Option<&Route> {
+    /// Candidates from the longest matching prefix to the shortest.
+    fn find(&self, path: &str, accept: &impl Fn(&Candidate) -> bool) -> Option<&Route> {
+        let mut index = 0;
         let mut node = self.nodes.first()?;
-        let mut best = node.slash_route.as_ref();
+        let mut more = false;
         let mut segments = path[1..].split('/').peekable();
         while let Some(segment) = segments.next() {
             let Some(&child) = node.children.get(segment) else {
                 break;
             };
+            index = child;
             node = &self.nodes[child];
-            best = node.route.as_ref().or(best);
-            if segments.peek().is_some() {
-                best = node.slash_route.as_ref().or(best);
-            }
+            more = segments.peek().is_some();
         }
-        best
+        // `index` is the deepest node reached. A trailing-slash prefix needs another
+        // segment after its node; every ancestor is followed by one by construction.
+        let mut slash_applies = more;
+        loop {
+            let node = &self.nodes[index];
+            if (slash_applies || index == 0)
+                && let Some(route) = first_match(&node.slash_routes, accept)
+            {
+                return Some(route);
+            }
+            if let Some(route) = first_match(&node.routes, accept) {
+                return Some(route);
+            }
+            if index == 0 {
+                return None;
+            }
+            index = node.parent;
+            slash_applies = true;
+        }
     }
 }
 
@@ -180,10 +357,10 @@ struct HostIndex {
 }
 
 impl HostIndex {
-    fn find(&self, host: &str, path: &str) -> Option<&Route> {
+    fn find(&self, host: &str, path: &str, accept: &impl Fn(&Candidate) -> bool) -> Option<&Route> {
         self.exact
             .get(host)
-            .and_then(|paths| paths.find(path))
+            .and_then(|paths| paths.find(path, accept))
             .or_else(|| {
                 if self.wildcards.is_empty()
                     || host.starts_with('[')
@@ -194,10 +371,10 @@ impl HostIndex {
                 host.match_indices('.').find_map(|(boundary, _)| {
                     self.wildcards
                         .get(&host[boundary + 1..])
-                        .and_then(|paths| paths.find(path))
+                        .and_then(|paths| paths.find(path, accept))
                 })
             })
-            .or_else(|| self.catch_all.find(path))
+            .or_else(|| self.catch_all.find(path, accept))
     }
 }
 
@@ -239,10 +416,12 @@ impl RouteIndex {
                     .or_default(),
                 RouteHost::Any => &mut hosts.catch_all,
             };
+            let candidate = Candidate::new(route, route_index)
+                .map_err(|(field, message)| error(field, message))?;
             let conflict = if route.path.is_some() {
-                paths.exact.insert(path.clone(), route.clone()).is_some()
+                insert_candidate(paths.exact.entry(path.clone()).or_default(), candidate)
             } else {
-                paths.prefixes.insert(path, route.clone())
+                paths.prefixes.insert(path, candidate)
             };
             if conflict {
                 return Err(error(
@@ -254,7 +433,7 @@ impl RouteIndex {
         Ok(Self { listeners })
     }
 
-    /// Find the highest precedence route on a listener.
+    /// Find the first route whose path matches, ignoring method, headers and query.
     ///
     /// Among routes whose paths match, an exact host wins, followed by the
     /// longest wildcard suffix and the catch-all. Each host prefers an exact
@@ -278,6 +457,32 @@ impl RouteIndex {
         Ok(self
             .listeners
             .get(listener)
-            .and_then(|hosts| hosts.find(&host, path)))
+            .and_then(|hosts| hosts.find(&host, path, &|_: &Candidate| true)))
+    }
+
+    /// Find the route for a full request, per Gateway API precedence.
+    ///
+    /// Hosts resolve as in [`RouteIndex::find`], falling through to the next host
+    /// class when no candidate matches. Within a host: exact path candidates,
+    /// then prefixes from longest to shortest; the first candidate whose method,
+    /// header and query predicates all hold wins. Candidates in a list are sorted
+    /// by method presence, header count, query count and `order`, then config index.
+    /// Header values compare exactly with repeated lines joined by ", "; query
+    /// values compare after percent-decoding, using the first occurrence of a name.
+    pub fn find_request(
+        &self,
+        listener: &str,
+        request: &RequestView<'_>,
+    ) -> Result<Option<&Route>, MatchError> {
+        let (host, _) = normalize_authority(request.authority)?;
+        if request.path.contains(['#', '?']) {
+            return Err(MatchError::InvalidPath);
+        }
+        validate_route_path(request.path).map_err(|_| MatchError::InvalidPath)?;
+        Ok(self.listeners.get(listener).and_then(|hosts| {
+            hosts.find(&host, request.path, &|candidate: &Candidate| {
+                candidate.matches(request)
+            })
+        }))
     }
 }

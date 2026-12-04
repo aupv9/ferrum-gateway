@@ -7,6 +7,10 @@ publish.workspace = true
 
 [dependencies]
 ferrum-model = { path = "../ferrum-model" }
+http.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

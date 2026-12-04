@@ -7,7 +7,7 @@ mod admin_host;
 
 use std::{env, path::Path, process::ExitCode};
 
-const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum version\n  ferrum [--help | --version]\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material) exactly as `run` does before serving.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error.";
+const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum version\n  ferrum [--help | --version]\n\n`run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and\nreports ACK/NACK into the status ConfigMap; it excludes a config path.\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material) exactly as `run` does before serving.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -24,7 +24,10 @@ fn main() -> ExitCode {
         [cmd, flag, path] if *cmd == "check" && *flag == "--deep" => {
             return check(Path::new(path), true);
         }
-        [cmd, path] if *cmd == "run" => return run(Path::new(path)),
+        [cmd, path] if *cmd == "run" && !path.to_string_lossy().starts_with("--") => {
+            return run(Path::new(path));
+        }
+        [cmd, rest @ ..] if *cmd == "run" => return run_kubernetes(rest),
         _ => {
             eprintln!("{HELP}");
             return ExitCode::from(2);
@@ -84,5 +87,119 @@ fn run(path: &Path) -> ExitCode {
             eprintln!("{}: {error}", path.display());
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `ferrum run --kubernetes-secret ns/name [--kubernetes-status ns/name]` (design section 10).
+/// Flags accept `--flag value` and `--flag=value`; a config path cannot be combined with them.
+#[cfg(any(feature = "kubernetes", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct KubeFlags {
+    secret: Option<String>,
+    status: Option<String>,
+}
+
+#[cfg(any(feature = "kubernetes", test))]
+fn parse_kube_flags(args: &[&std::ffi::OsStr]) -> Result<KubeFlags, String> {
+    let mut flags = KubeFlags::default();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let arg = arg.to_str().ok_or("arguments must be valid UTF-8")?;
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg, None),
+        };
+        let slot = match name {
+            "--kubernetes-secret" => &mut flags.secret,
+            "--kubernetes-status" => &mut flags.status,
+            _ if name.starts_with("--") => return Err(format!("unknown flag {name}")),
+            _ => return Err("a config path cannot be combined with --kubernetes-secret".into()),
+        };
+        let value = match inline {
+            Some(value) => value,
+            None => iter
+                .next()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| format!("{name} needs a value"))?
+                .to_owned(),
+        };
+        if slot.replace(value).is_some() {
+            return Err(format!("{name} given twice"));
+        }
+    }
+    if flags.secret.is_none() {
+        return Err(if flags.status.is_some() {
+            "--kubernetes-status needs --kubernetes-secret"
+        } else {
+            "run needs a config path or --kubernetes-secret"
+        }
+        .into());
+    }
+    Ok(flags)
+}
+
+#[cfg(feature = "kubernetes")]
+fn run_kubernetes(args: &[&std::ffi::OsStr]) -> ExitCode {
+    use ferrum_k8s_provider::{ProviderArgs, parse_object_ref};
+
+    let parsed = parse_kube_flags(args).and_then(|flags| {
+        let secret = parse_object_ref(flags.secret.as_deref().unwrap_or_default())
+            .map_err(|e| format!("--kubernetes-secret: {e}"))?;
+        let status = flags
+            .status
+            .as_deref()
+            .map(parse_object_ref)
+            .transpose()
+            .map_err(|e| format!("--kubernetes-status: {e}"))?;
+        Ok(ProviderArgs { secret, status })
+    });
+    match parsed {
+        Ok(args) => match ferrum_k8s_provider::run(args) {
+            0 => ExitCode::SUCCESS,
+            code => ExitCode::from(code as u8),
+        },
+        Err(message) => {
+            eprintln!("ferrum: {message}\n\n{HELP}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(not(feature = "kubernetes"))]
+fn run_kubernetes(args: &[&std::ffi::OsStr]) -> ExitCode {
+    let asked = args
+        .iter()
+        .any(|arg| arg.to_str().is_some_and(|a| a.starts_with("--kubernetes-")));
+    if asked {
+        eprintln!(
+            "ferrum: --kubernetes-secret and --kubernetes-status need a build with the `kubernetes` feature"
+        );
+    } else {
+        eprintln!("{HELP}");
+    }
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    fn parse(args: &[&str]) -> Result<KubeFlags, String> {
+        let owned: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        parse_kube_flags(&owned)
+    }
+
+    #[test]
+    fn fr16_kube_flags_forms_and_errors() {
+        let ok = parse(&["--kubernetes-secret", "a/b", "--kubernetes-status=a/c"]).unwrap();
+        assert_eq!(ok.secret.as_deref(), Some("a/b"));
+        assert_eq!(ok.status.as_deref(), Some("a/c"));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--kubernetes-status", "a/c"]).is_err());
+        assert!(parse(&["--kubernetes-secret", "a/b", "cfg.yaml"]).is_err());
+        assert!(parse(&["--kubernetes-secret"]).is_err());
+        assert!(parse(&["--kubernetes-secret", "a/b", "--kubernetes-secret", "a/c"]).is_err());
+        assert!(parse(&["--bogus", "x"]).is_err());
     }
 }

@@ -1,0 +1,102 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/service-types/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "path": "/manual-endpointslices",
+        "upstream": "gateway-conformance-infra/manual-endpointslices:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/service-types/r1m0/p80/*",
+        "listener": "p80",
+        "order": 100,
+        "path": "/headless",
+        "upstream": "gateway-conformance-infra/headless:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/service-types/r2m0/p80/*",
+        "listener": "p80",
+        "order": 200,
+        "path": "/headless-manual-endpointslices",
+        "upstream": "gateway-conformance-infra/headless-manual-endpointslices:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/service-types"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [],
+        "id": "gateway-conformance-infra/headless-manual-endpointslices:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/headless:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [],
+        "id": "gateway-conformance-infra/manual-endpointslices:8080",
+        "tls": false
+      }
+    ]
+  }
+}

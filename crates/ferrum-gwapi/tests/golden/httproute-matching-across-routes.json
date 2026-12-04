@@ -1,0 +1,157 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "example.com",
+        "id": "gateway-conformance-infra/matching-part1/r0m0/p80/example.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "example.net",
+        "id": "gateway-conformance-infra/matching-part1/r0m0/p80/example.net",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "one"
+          }
+        ],
+        "host": "example.com",
+        "id": "gateway-conformance-infra/matching-part1/r0m1/p80/example.com",
+        "listener": "p80",
+        "order": 1,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "one"
+          }
+        ],
+        "host": "example.net",
+        "id": "gateway-conformance-infra/matching-part1/r0m1/p80/example.net",
+        "listener": "p80",
+        "order": 1,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "example.com",
+        "id": "gateway-conformance-infra/matching-part2/r0m0/p80/example.com",
+        "listener": "p80",
+        "order": 10000,
+        "pathPrefix": "/v2",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "two"
+          }
+        ],
+        "host": "example.com",
+        "id": "gateway-conformance-infra/matching-part2/r0m1/p80/example.com",
+        "listener": "p80",
+        "order": 10001,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 2,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/matching-part1"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/matching-part2"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.8.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v2:8080",
+        "tls": false
+      }
+    ]
+  }
+}

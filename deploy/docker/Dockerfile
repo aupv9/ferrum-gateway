@@ -10,12 +10,15 @@ COPY .cargo/config.toml .cargo/config.toml
 COPY crates crates
 
 ARG TARGETARCH
+# Cargo features for ferrum-bin. The Kubernetes data plane image uses FERRUM_FEATURES=kubernetes.
+ARG FERRUM_FEATURES=
 # Refresh workspace timestamps before consulting Cargo's persistent target cache.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=ferrum-registry-${TARGETARCH},sharing=locked \
     --mount=type=cache,target=/src/target,id=ferrum-target-${TARGETARCH},sharing=locked \
     find crates -type f -exec touch {} + \
-    && cargo build --locked --release -p ferrum-bin \
-    && install -Dm555 target/release/ferrum /out/ferrum
+    && cargo build --locked --release -p ferrum-bin ${FERRUM_FEATURES:+--features "${FERRUM_FEATURES}"} -p ferrum-controller \
+    && install -Dm555 target/release/ferrum /out/ferrum \
+    && install -Dm555 target/release/ferrum-controller /out/ferrum-controller
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
@@ -24,6 +27,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /out/ferrum /usr/local/bin/ferrum
+COPY --from=build /out/ferrum-controller /usr/local/bin/ferrum-controller
 
 ENV FERRUM_METRICS_ADDR=127.0.0.1:9090
 USER 65532:65532

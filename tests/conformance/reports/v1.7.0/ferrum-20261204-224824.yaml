@@ -1,0 +1,25 @@
+apiVersion: gateway.networking.k8s.io/v1
+date: "2026-12-04T15:48:12Z"
+gatewayAPIChannel: standard
+gatewayAPIVersion: v1.7.0
+implementation:
+  contact:
+  - https://github.com/ferrum-gateway/ferrum-gateway/issues
+  organization: Ferrum
+  project: ferrum-gateway
+  url: https://github.com/ferrum-gateway/ferrum-gateway
+  version: 0.3.0
+kind: ConformanceReport
+mode: default
+profiles:
+- core:
+    result: success
+    statistics:
+      Failed: 0
+      Passed: 40
+      Skipped: 0
+  name: GATEWAY-HTTP
+  summary: Core tests succeeded.
+succeededProvisionalTests:
+- GatewayPreserveForeignConditions
+- HTTPRoutePreserveForeignStatus

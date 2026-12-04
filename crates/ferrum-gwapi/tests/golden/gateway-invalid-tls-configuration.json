@@ -1,0 +1,114 @@
+{
+  "gateway-conformance-infra/gateway-certificate-malformed-secret": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=False/InvalidCertificateRef",
+          "Programmed=False/Invalid"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/gateway-certificate-nonexistent-secret": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=False/InvalidCertificateRef",
+          "Programmed=False/Invalid"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/gateway-certificate-unsupported-group": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=False/InvalidCertificateRef",
+          "Programmed=False/Invalid"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/gateway-certificate-unsupported-kind": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=False/InvalidCertificateRef",
+          "Programmed=False/Invalid"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [],
+    "upstreams": []
+  }
+}

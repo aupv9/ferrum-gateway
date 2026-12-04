@@ -41,11 +41,11 @@ Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks cont
 | F-022 OTel and gRPC/WebSocket | 6 | F-013,F-017 | FR-15 and bounded exporters |
 | FR-04 SNI and certificate hot swap | done | `ferrum-config` `tls_certificates` tests; `ferrum-proxy` `tls::tests`; `tests/integration/tls_sni_smoke.py`; [configuration.md](configuration.md#https-listeners-and-certificates-fr-04) |
 | F-023 v0.2 qualification | 5 | F-018–022 | release gates |
-| F-024 kube controller and watch | 8 | F-017 | idempotent reconcile |
-| F-025 Gateway API mapping | 8 | F-024 | route semantics tests |
-| F-026 references, Secret and EndpointSlice | 7 | F-024,F-025 | auth and rotation tests |
-| F-027 revision distribution and status | 7 | F-024,F-011 | ACK/NACK convergence |
-| F-028 Helm and conformance | 10 | F-025–027 | FR-16 |
+| F-024 kube controller and watch | done (Core) | `ferrum-controller` unit tests (idempotent no-op reconcile); smoke a-j; see ACCEPTANCE section 6. Extended features not claimed |
+| F-025 Gateway API mapping | done (Core) | `ferrum-gwapi` golden and rule tests; conformance Core 40/40; see ACCEPTANCE section 6. Extended features not claimed |
+| F-026 references, Secret and EndpointSlice | done (Core) | `ferrum-gwapi` and `ferrum-controller` tests; smoke c (TLS rotation); conformance ReferenceGrant cases; see ACCEPTANCE section 6. Extended features not claimed |
+| F-027 revision distribution and status | done (Core) | `ferrum-k8s-contract` and `ferrum-k8s-provider` tests; smoke d, e (NACK, restore), i; see ACCEPTANCE section 6. Extended features not claimed |
+| F-028 Helm and conformance | done (Core) | Helm chart `deploy/helm/ferrum-gateway`; conformance report `ferrum-20261204-224824.yaml`: Core 40/0/0; see ACCEPTANCE section 6. Extended features not claimed |
 | F-029 tenant ownership and budgets | 10 | F-020,F-028 | FR-17 |
 | F-030 tenant regression/pilot | 10 | F-029 | no cross-tenant leakage |
 

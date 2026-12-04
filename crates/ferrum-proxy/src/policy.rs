@@ -17,7 +17,7 @@ pub(crate) struct Rules {
 }
 
 impl Rules {
-    fn compile(rules: &HeaderRules) -> Result<Self, SetupError> {
+    pub(crate) fn compile(rules: &HeaderRules) -> Result<Self, SetupError> {
         let convert = |entries: &[ferrum_model::HeaderEntry]| {
             entries
                 .iter()

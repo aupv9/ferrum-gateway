@@ -1,0 +1,48 @@
+# Controller image (the same image also carries the `ferrum` data-plane binary).
+image:
+  repository: ferrum-gateway
+  tag: dev
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2            # controller replicas; one is leader, all serve /readyz
+nameOverride: ""
+fullnameOverride: ferrum-controller
+
+controller:
+  leaderElection: true
+  leaseName: ferrum-controller-leader
+  debounceMs: 100
+  # Advertised in GatewayClass.status.supportedFeatures. The conformance suite infers its feature set from there and
+  # needs the Core names for the GATEWAY-HTTP profile. Keep equal to tests/conformance/features.txt.
+  supportedFeatures: [Gateway, HTTPRoute, ReferenceGrant]
+  logLevel: info
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  extraArgs: []
+
+dataPlane:
+  # Image of provisioned per-Gateway data planes. Empty = same as `image`.
+  image: ""
+  replicas: 2              # --default-replicas; conformance values set 1
+
+gatewayClass:
+  create: true
+  name: ferrum
+  controllerName: ferrum.io/gateway-controller
+
+# The Gateway API v1.7.0 standard CRDs ship in crds/ (installed on `helm install` only, never upgraded or removed by Helm).
+# To opt out because the cluster already owns the CRDs, install with `helm install --skip-crds`.
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+serviceMonitor:
+  enabled: false           # needs the prometheus-operator CRDs
+  interval: 30s
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

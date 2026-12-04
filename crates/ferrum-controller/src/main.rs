@@ -1,0 +1,253 @@
+//! `ferrum-controller`: wiring, signal handling, exit on lost leadership (design section 8).
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ferrum_controller::api::{KubeApi, RealApi};
+use ferrum_controller::config::{Config, ParseError, USAGE};
+use ferrum_controller::health::{self, Metrics};
+use ferrum_controller::leader::{Elector, LeaderConfig};
+use ferrum_controller::queue::{QueueConfig, WorkQueue};
+use ferrum_controller::reconcile::{ReconcileError, Reconciler, Settings};
+use ferrum_controller::status::StatusWriter;
+use ferrum_controller::stores::{Events, Index, Key, Live, Stores, Synced, spawn_watchers};
+use ferrum_controller::util::SystemClock;
+use ferrum_gwapi::Options;
+use tracing_subscriber::EnvFilter;
+
+const WORKERS: usize = 4;
+const RESYNC: Duration = Duration::from_secs(600);
+
+fn init_tracing(json: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let b = tracing_subscriber::fmt().with_env_filter(filter);
+    if json {
+        b.json().init();
+    } else {
+        b.init();
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = match Config::parse(&args, &|k| std::env::var(k).ok()) {
+        Ok(c) => c,
+        Err(ParseError::Help) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(ParseError::Usage(m)) => {
+            eprintln!("ferrum-controller: {m}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    init_tracing(cfg.json_logs);
+    match run(cfg).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!(error = %e, "fatal");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn identity() -> String {
+    let base = std::env::var("POD_NAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "ferrum-controller".into());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!("{base}_{nanos:08x}")
+}
+
+async fn wait_for_signal() {
+    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot install SIGTERM handler");
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        }
+    };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+async fn run(cfg: Config) -> Result<(), String> {
+    tracing::info!(
+        controller = %cfg.controller_name,
+        class = %cfg.class_name,
+        namespace = %cfg.namespace,
+        leader_election = cfg.leader_election,
+        replicas = cfg.default_replicas,
+        "starting ferrum-controller"
+    );
+    let client = kube::Client::try_default()
+        .await
+        .map_err(|e| format!("kubernetes client: {e}"))?;
+    let api: Arc<dyn KubeApi> = Arc::new(RealApi::new(client.clone()));
+    let clock = Arc::new(SystemClock);
+    let metrics = Arc::new(Metrics::default());
+
+    let listener = health::bind(cfg.metrics_addr)
+        .await
+        .map_err(|e| format!("binding {}: {e}", cfg.metrics_addr))?;
+    tokio::spawn(health::serve(listener, metrics.clone()));
+
+    let (stores, writers) = Stores::new();
+    let stores = Arc::new(stores);
+    let queue: Arc<WorkQueue<Key>> = Arc::new(WorkQueue::new(QueueConfig {
+        debounce: Duration::from_millis(cfg.debounce_ms),
+        ..QueueConfig::default()
+    }));
+    let index = Arc::new(Index::default());
+    let live = Arc::new(Live::default());
+    let events = Arc::new(Events::new(
+        stores.clone(),
+        index.clone(),
+        live.clone(),
+        queue.clone(),
+    ));
+    let synced = Arc::new(Synced::default());
+    spawn_watchers(&client, writers, &events, &synced);
+
+    {
+        let (synced, metrics) = (synced.clone(), metrics.clone());
+        tokio::spawn(async move {
+            while !synced.all_done() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            metrics.set_ready(true);
+            tracing::info!("informers synced");
+        });
+    }
+    {
+        let (queue, metrics) = (queue.clone(), metrics.clone());
+        tokio::spawn(async move {
+            loop {
+                metrics.set_queue_depth(queue.len());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+    }
+
+    let writer = Arc::new(StatusWriter::new(
+        api.clone(),
+        clock.clone(),
+        metrics.clone(),
+        cfg.controller_name.clone(),
+    ));
+    let opts = Options {
+        controller_name: cfg.controller_name.clone(),
+        supported_features: cfg.supported_features.clone(),
+        listen_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    };
+    let rec = Arc::new(Reconciler::new(
+        api.clone(),
+        stores.clone(),
+        index,
+        live,
+        writer,
+        opts,
+        Settings {
+            image: cfg.data_plane_image.clone(),
+            replicas: cfg.default_replicas,
+            service_type: cfg.service_type.clone(),
+        },
+        metrics.clone(),
+    ));
+
+    let elector = cfg.leader_election.then(|| {
+        Arc::new(Elector::new(
+            api.clone(),
+            LeaderConfig::new(cfg.namespace.clone(), cfg.lease_name.clone(), identity()),
+            clock.clone(),
+        ))
+    });
+
+    let leading = {
+        let elector = elector.clone();
+        let metrics = metrics.clone();
+        async move {
+            if let Some(e) = &elector {
+                e.acquire().await;
+                tracing::info!("acquired leadership");
+            }
+            metrics.set_leader(true);
+        }
+    };
+    tokio::select! {
+        _ = leading => {}
+        _ = wait_for_signal() => return Ok(()),
+    }
+    if let Some(e) = elector.clone() {
+        tokio::spawn(async move {
+            let lost = e.hold().await;
+            // The Deployment restarts us; informers and caches start clean.
+            tracing::error!(?lost, "lost leadership, exiting");
+            std::process::exit(1);
+        });
+    }
+
+    while !synced.all_done() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    events.all();
+    for _ in 0..WORKERS {
+        tokio::spawn(worker(queue.clone(), rec.clone(), stores.clone()));
+    }
+    {
+        let events = events.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(RESYNC).await;
+                events.all();
+            }
+        });
+    }
+
+    wait_for_signal().await;
+    tracing::info!("shutting down");
+    if let Some(e) = &elector {
+        e.release().await;
+    }
+    Ok(())
+}
+
+async fn worker(queue: Arc<WorkQueue<Key>>, rec: Arc<Reconciler>, stores: Arc<Stores>) {
+    loop {
+        let key = queue.next().await;
+        // A separate task so that a panic in a translator or builder fails one reconcile only.
+        let (rec2, key2) = (rec.clone(), key.clone());
+        let res = tokio::spawn(async move { rec2.handle(&key2).await }).await;
+        let ok = match res {
+            Ok(Ok(())) => true,
+            Ok(Err(ReconcileError::Conflict)) => {
+                tracing::debug!(?key, "status conflict, requeueing");
+                false
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(?key, error = %e, "reconcile failed");
+                false
+            }
+            Err(e) => {
+                tracing::error!(?key, error = %e, "reconcile task panicked");
+                false
+            }
+        };
+        queue.done(&key, ok);
+        if let Key::Gateway(g) = &key
+            && ok
+            && stores.gateway(g).is_none()
+        {
+            queue.forget(&key);
+        }
+    }
+}

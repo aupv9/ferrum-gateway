@@ -1,0 +1,21 @@
+# Conformance runner: the pinned gateway-api conformance package compiled with `go test -c` (design section 5).
+# Built inside Docker (linux, native arch); nothing is compiled on the macOS host.
+ARG GO_IMAGE=golang:1.27-trixie
+FROM ${GO_IMAGE} AS build
+ARG GATEWAY_API_TAG=v1.7.0
+ARG GATEWAY_API_SHA
+ARG TARGETARCH
+RUN test -n "${GATEWAY_API_SHA}"
+WORKDIR /src
+RUN git clone --quiet --branch "${GATEWAY_API_TAG}" --depth 1 https://github.com/kubernetes-sigs/gateway-api.git . \
+    && test "$(git rev-parse HEAD)" = "${GATEWAY_API_SHA}"
+WORKDIR /src/conformance
+RUN --mount=type=cache,target=/go/pkg/mod,id=ferrum-gomod \
+    --mount=type=cache,target=/root/.cache/go-build,id=ferrum-gobuild-${TARGETARCH} \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go test -c -o /out/conformance.test .
+
+FROM busybox:1.37
+COPY --from=build /out/conformance.test /usr/local/bin/conformance.test
+# The suite resolves its embedded manifests itself; the binary has no other file dependencies.
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/conformance.test"]

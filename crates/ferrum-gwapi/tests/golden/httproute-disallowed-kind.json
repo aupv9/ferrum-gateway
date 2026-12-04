@@ -1,0 +1,44 @@
+{
+  "gateway-conformance-infra/tlsroutes-only": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=False/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=False/UnsupportedProtocol",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=False/Invalid"
+        ],
+        "name": "tls",
+        "supportedKinds": []
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/NotAllowedByListeners",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "tlsroutes-only",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/disallowed-kind"
+      }
+    ],
+    "servicePorts": [],
+    "upstreams": []
+  }
+}

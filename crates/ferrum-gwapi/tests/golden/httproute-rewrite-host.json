@@ -1,0 +1,133 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "rewrite.example",
+        "id": "gateway-conformance-infra/rewrite-host/r0m0/p80/rewrite.example",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/one",
+        "rewrite": {
+          "hostname": "one.example.org"
+        },
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "rewrite.example",
+        "id": "gateway-conformance-infra/rewrite-host/r1m0/p80/rewrite.example",
+        "listener": "p80",
+        "order": 100,
+        "pathPrefix": "/",
+        "rewrite": {
+          "hostname": "example.org"
+        },
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "headers": {
+          "request": {
+            "add": [
+              {
+                "name": "X-Header-Add",
+                "value": "header-val-1"
+              },
+              {
+                "name": "X-Header-Add-Append",
+                "value": "header-val-2"
+              }
+            ],
+            "remove": [
+              "X-Header-Remove"
+            ],
+            "set": [
+              {
+                "name": "X-Header-Set",
+                "value": "set-overwrites-values"
+              }
+            ]
+          }
+        },
+        "host": "rewrite.example",
+        "id": "gateway-conformance-infra/rewrite-host/r2m0/p80/rewrite.example",
+        "listener": "p80",
+        "order": 200,
+        "pathPrefix": "/rewrite-host-and-modify-headers",
+        "rewrite": {
+          "hostname": "test.example.org"
+        },
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/rewrite-host"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.8.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v2:8080",
+        "tls": false
+      }
+    ]
+  }
+}

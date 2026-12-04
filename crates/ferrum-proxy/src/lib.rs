@@ -7,6 +7,7 @@ mod operations;
 mod plane;
 mod policy;
 mod reload;
+mod route;
 mod tls;
 mod transport;
 
@@ -28,7 +29,7 @@ use bytes::Bytes;
 use ferrum_config::{Revision, RevisionManager, TlsAssets};
 use ferrum_model::{Config, Limits, ListenerProtocol, Upstream, UpstreamProtocol};
 use ferrum_policy::{AuthError, PolicyOutcome};
-use ferrum_router::{RouteIndex, normalize_authority};
+use ferrum_router::{RequestView, RouteIndex, normalize_authority};
 use ferrum_telemetry::{
     AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
     RequestSpanInfo, RequestTrace, Tracer, TracingConfig,
@@ -57,6 +58,7 @@ pub use plane::{Extension, Extras, ProxyPlane, ReloadHook};
 use plane::{ExtensionService, Immutables, PlaneInner};
 use policy::{JwksService, Policies, RoutePolicy};
 use reload::ReloadService;
+use route::{RequestFacts, RouteRuntime};
 use tls::{TlsCandidate, listener_acceptor};
 use transport::{BoundListener, Guards};
 
@@ -67,6 +69,8 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Snapshot {
     routes: RouteIndex,
+    /// Per-route backends, redirect and rewrite, keyed by route id.
+    runtimes: HashMap<String, Arc<RouteRuntime>>,
     upstreams: HashMap<String, Arc<UpstreamPool>>,
     limits: Limits,
     policies: Policies,
@@ -88,8 +92,13 @@ impl Snapshot {
             );
         }
         let policies = Policies::compile(&config.routes, previous.map(|state| &state.policies))?;
+        let mut runtimes = HashMap::with_capacity(config.routes.len());
+        for route in &config.routes {
+            runtimes.insert(route.id.clone(), Arc::new(RouteRuntime::compile(route)?));
+        }
         Ok(Self {
             routes,
+            runtimes,
             upstreams,
             limits: config.limits.clone(),
             policies,
@@ -262,6 +271,9 @@ const DEFAULT_RETRY_BUDGET_PERCENT: u32 = 10;
 struct Gateway {
     listener: String,
     default_port: u16,
+    /// Listener terminates TLS (request scheme for redirects) and its bound port.
+    https: bool,
+    bind_port: u16,
     revisions: Arc<RevisionManager<Snapshot>>,
     permits: Arc<Semaphore>,
     metrics: Metrics,
@@ -281,6 +293,8 @@ struct RequestContext {
     connect_duration: Option<Duration>,
     route: Option<String>,
     upstream: Option<String>,
+    runtime: Option<Arc<RouteRuntime>>,
+    backend: Option<usize>,
     endpoint: Option<SocketAddr>,
     deadline: Option<Instant>,
     replayable: bool,
@@ -309,6 +323,8 @@ impl RequestContext {
             connect_duration: None,
             route: None,
             upstream: None,
+            runtime: None,
+            backend: None,
             endpoint: None,
             deadline: None,
             replayable: false,
@@ -462,26 +478,41 @@ impl ProxyHttp for Gateway {
             }
         }
 
-        let Some(authority) = request_authority(request, self.default_port) else {
+        let Some(authority) = request_authority(request, self.default_port).map(str::to_owned)
+        else {
             return reject(session, 400).await;
         };
+        let authority = authority.as_str();
         let snapshot = ctx.snapshot.clone();
-        let route = match snapshot
-            .value
-            .routes
-            .find(&self.listener, authority, request.uri.path())
-        {
+        let route = match snapshot.value.routes.find_request(
+            &self.listener,
+            &RequestView {
+                authority,
+                path: request.uri.path(),
+                query: request.uri.query(),
+                method: &request.method,
+                headers: &request.headers,
+            },
+        ) {
             Ok(Some(route)) => route,
             Ok(None) => return reject(session, 404).await,
             Err(_) => return reject(session, 400).await,
         };
-        ctx.route = Some(route.id.clone());
-        ctx.upstream = Some(route.upstream.clone());
-        match upgrade_request(session.req_header(), session.is_http2()) {
-            Upgrade::None => {}
-            Upgrade::WebSocket if route.websocket => ctx.websocket = true,
-            // FR-15: only an explicit, well-formed WebSocket upgrade on an opted-in route.
-            Upgrade::WebSocket | Upgrade::Other => return reject(session, 400).await,
+        let Some(runtime) = snapshot.value.runtimes.get(&route.id).cloned() else {
+            return reject(session, 500).await;
+        };
+        // The bounded label (default: the id) names the route in metrics, traces and logs;
+        // policy maps stay keyed by the unique id.
+        let label = runtime.label.as_deref().unwrap_or(&route.id);
+        ctx.route = Some(label.to_owned());
+        ctx.runtime = Some(runtime.clone());
+        if runtime.redirect.is_none() {
+            match upgrade_request(session.req_header(), session.is_http2()) {
+                Upgrade::None => {}
+                Upgrade::WebSocket if route.websocket => ctx.websocket = true,
+                // FR-15: only an explicit, well-formed WebSocket upgrade on an opted-in route.
+                Upgrade::WebSocket | Upgrade::Other => return reject(session, 400).await,
+            }
         }
         let timeout = Duration::from_millis(route.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
         // The route deadline replaces the default and runs from request start.
@@ -521,10 +552,57 @@ impl ProxyHttp for Gateway {
                     .and_then(|value| value.to_str().ok());
                 let outcome = limiter.check_now(&limiter.key_for(ip, value)).outcome();
                 if !outcome.is_allow() {
-                    self.metrics.record_rate_limited(Some(&route.id));
+                    self.metrics.record_rate_limited(Some(label));
                     return reject_policy(session, &outcome).await;
                 }
             }
+        }
+
+        if let Some(redirect) = &runtime.redirect {
+            let request = session.req_header();
+            let host = normalize_authority(authority)
+                .ok()
+                .map(|(host, _)| host.into_owned());
+            let location = host.map(|host| {
+                route::location(
+                    redirect,
+                    &runtime.prefix,
+                    &RequestFacts {
+                        https: self.https,
+                        listener_port: self.bind_port,
+                        host: &host,
+                        path: request.uri.path(),
+                        query: request.uri.query(),
+                    },
+                )
+            });
+            let Some(location) = location else {
+                return reject(session, 400).await;
+            };
+            return respond_redirect(session, redirect.status_code, &location).await;
+        }
+
+        let Some(index) = runtime.pick() else {
+            return reject(session, 500).await;
+        };
+        ctx.backend = Some(index);
+        let Some(upstream) = runtime
+            .backends
+            .get(index)
+            .and_then(|backend| backend.upstream.as_ref())
+        else {
+            // Invalid backend reference (missing, forbidden or unsupported target).
+            return reject(session, 500).await;
+        };
+        ctx.upstream = Some(upstream.clone());
+        if snapshot
+            .value
+            .upstreams
+            .get(upstream)
+            .is_some_and(|pool| pool.settings.endpoints.is_empty())
+        {
+            // Dynamic upstream without ready endpoints.
+            return reject(session, 503).await;
         }
         Ok(false)
     }
@@ -604,6 +682,14 @@ impl ProxyHttp for Gateway {
         }
         if let Some(policy) = &ctx.policy {
             policy.request.apply_request(request);
+        }
+        if let Some(runtime) = ctx.runtime.clone() {
+            if let Some(backend) = ctx.backend.and_then(|index| runtime.backends.get(index)) {
+                backend.headers.apply_request(request);
+            }
+            if let Some(rewrite) = &runtime.rewrite {
+                rewrite_request(request, rewrite, &runtime.prefix)?;
+            }
         }
         if let Some(trace) = &ctx.trace {
             // Always replace: the gateway is a hop in the trace. `tracestate` is not
@@ -897,6 +983,65 @@ async fn reject_policy(session: &mut Session, outcome: &PolicyOutcome) -> Result
     Ok(true)
 }
 
+async fn respond_redirect(session: &mut Session, status: u16, location: &str) -> Result<bool> {
+    let mut response = ResponseHeader::build(status, Some(3))?;
+    if response.insert_header("location", location).is_err() {
+        return reject(session, 500).await;
+    }
+    response.insert_header("content-length", "0")?;
+    if !session.is_body_empty() {
+        session.set_keepalive(None);
+    }
+    session
+        .as_downstream_mut()
+        .write_error_response(response, Bytes::new())
+        .await?;
+    Ok(true)
+}
+
+/// Apply `URLRewrite`: upstream Host and/or path; the query string is preserved.
+fn rewrite_request(
+    request: &mut RequestHeader,
+    rewrite: &ferrum_model::RouteRewrite,
+    prefix: &str,
+) -> Result<()> {
+    if let Some(hostname) = &rewrite.hostname {
+        request.insert_header("host", hostname.as_str())?;
+    }
+    let mut parts = request.uri.clone().into_parts();
+    let mut changed = false;
+    if let Some(hostname) = &rewrite.hostname
+        && parts.authority.is_some()
+    {
+        parts.authority = Some(
+            hostname
+                .parse()
+                .map_err(|_| Error::explain(InternalError, "invalid rewrite hostname"))?,
+        );
+        changed = true;
+    }
+    if rewrite.path.is_some() {
+        let path = route::modified_path(rewrite.path.as_ref(), prefix, request.uri.path());
+        let target = match request.uri.query() {
+            Some(query) => format!("{path}?{query}"),
+            None => path,
+        };
+        parts.path_and_query = Some(
+            target
+                .parse()
+                .map_err(|_| Error::explain(InternalError, "invalid rewritten path"))?,
+        );
+        changed = true;
+    }
+    if changed {
+        request.set_uri(
+            http::Uri::from_parts(parts)
+                .map_err(|_| Error::explain(InternalError, "invalid rewritten uri"))?,
+        );
+    }
+    Ok(())
+}
+
 async fn reject(session: &mut Session, status: u16) -> Result<bool> {
     session.set_keepalive(None);
     session.respond_error(status).await?;
@@ -1062,6 +1207,8 @@ pub fn run(
         let gateway = Gateway {
             listener: listener.name,
             default_port: if tls.is_some() { 443 } else { 80 },
+            https: tls.is_some(),
+            bind_port: listener.bind.port(),
             revisions: revisions.clone(),
             permits: permits.clone(),
             metrics: metrics.clone(),
@@ -1171,6 +1318,7 @@ mod tests {
             circuit_breaker: None,
             load_balancing: Default::default(),
             protocol: Default::default(),
+            ..Default::default()
         };
         let pool = UpstreamPool::compile(&upstream, &TlsAssets::default(), None).unwrap();
         let retries_for = |percent: u32| {

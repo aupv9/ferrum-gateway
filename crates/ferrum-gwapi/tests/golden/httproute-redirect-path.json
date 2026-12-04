@@ -1,0 +1,146 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-path/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/original-prefix",
+        "redirect": {
+          "path": {
+            "type": "replacePrefixMatch",
+            "value": "/replacement-prefix"
+          },
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-path/r1m0/p80/*",
+        "listener": "p80",
+        "order": 100,
+        "pathPrefix": "/full",
+        "redirect": {
+          "path": {
+            "type": "replaceFullPath",
+            "value": "/full-path-replacement"
+          },
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-path/r2m0/p80/*",
+        "listener": "p80",
+        "order": 200,
+        "pathPrefix": "/path-and-host",
+        "redirect": {
+          "hostname": "example.org",
+          "path": {
+            "type": "replacePrefixMatch",
+            "value": "/replacement-prefix"
+          },
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-path/r3m0/p80/*",
+        "listener": "p80",
+        "order": 300,
+        "pathPrefix": "/path-and-status",
+        "redirect": {
+          "path": {
+            "type": "replacePrefixMatch",
+            "value": "/replacement-prefix"
+          },
+          "statusCode": 301
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-path/r4m0/p80/*",
+        "listener": "p80",
+        "order": 400,
+        "pathPrefix": "/full-path-and-host",
+        "redirect": {
+          "hostname": "example.org",
+          "path": {
+            "type": "replaceFullPath",
+            "value": "/replacement-full"
+          },
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/redirect-path/r5m0/p80/*",
+        "listener": "p80",
+        "order": 500,
+        "pathPrefix": "/full-path-and-status",
+        "redirect": {
+          "path": {
+            "type": "replaceFullPath",
+            "value": "/replacement-full"
+          },
+          "statusCode": 301
+        },
+        "upstream": ""
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/redirect-path"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

@@ -31,3 +31,39 @@ No new external crates. `ferrum-bin` opts into workspace entries that already ex
 `tokio` and `async-trait` (admin extension), `ferrum-model`; dev-only `h2`, `tokio-tungstenite`,
 `openssl`, `tokio-openssl` and `serde_json` for the FR-15 tests. `Cargo.lock` is unchanged apart
 from `ferrum-bin`'s own dependency list.
+
+## v0.3 Kubernetes set (P0)
+
+Declared in `[workspace.dependencies]` (design section 12); `Cargo.lock` regenerated once (263 -> 347 packages, +84).
+Verified on rustc 1.98.1, edition 2024: `cargo check --workspace --all-features --locked` is clean, and
+`cargo check`/`cargo test` of the existing workspace is unchanged.
+
+| Dependency | Resolved | Features | Used by |
+|---|---|---|---|
+| `kube` | 5.2.0 | `default-features = false`, `client`, `runtime`, `derive`, `openssl-tls` | controller, provider |
+| `k8s-openapi` | 0.29.0 | `v1_35` | gwapi, controller, provider |
+| `gateway-api` | 0.23.0 | default (standard channel) | gwapi, controller |
+| `futures` | 0.3 | `std`, `async-await` | controller, provider |
+| `tracing`, `tracing-subscriber` | 0.1 / 0.3 | subscriber: `fmt`, `json`, `env-filter` | controller |
+| `flate2` | 1 | `default-features = false`, `rust_backend` (miniz_oxide) | contract |
+| `serde-saphyr` | 2.2 | `deserialize` | gwapi (dev) |
+
+Outcomes of the P0 checks:
+
+- The `openssl-tls` pick works as designed: `hyper-openssl` 0.10.3 sits on the workspace `openssl` 0.10; there is no
+  `rustls` or `ring` anywhere in the lockfile. No fallback was needed. Open question 16.1 is decided: `flate2`
+  with the pure-Rust backend.
+- `cargo tree -d` (normal edges): no duplicate `openssl`, `tokio`, `hyper`, `http`, `bytes`, `h2`. The only duplicates
+  (getrandom, hashbrown, indexmap, libc, lock_api, parking_lot, parking_lot_core, syn) are identical to the v0.1/v0.2 baseline.
+- `cargo tree -p ferrum-bin` without `--features kubernetes` is identical to the pre-P0 tree (compared against a clean
+  checkout of HEAD, modulo checkout path). The kube client is only linked with `ferrum-bin --features kubernetes`
+  (optional dependency `ferrum-k8s-provider`).
+- `cargo audit` (cargo-audit 0.23.0, RustSec db 1597 advisories, 2026-12-04): no vulnerabilities; 3 "unmaintained"
+  warnings, all pre-existing and all reached through Pingora 0.9.1: `chrono` 0.4.45 (RUSTSEC-2026-0543), `derivative` 2.2.0
+  (RUSTSEC-2024-0388), `unsafe-libyaml` 0.2.11 via `serde_yaml` (RUSTSEC-2024-0449). None come from the new set.
+- Crate notes: the Gateway API route type is exported as `HttpRoute` by `gateway-api`; `ferrum-gwapi` re-exports it as
+  `HTTPRoute`. `ferrum-k8s-contract` depends only on `ferrum-model`, `flate2`, `openssl`, `serde`, `serde_json`.
+- Review amendment (independent FR-16 review): `ferrum-gwapi` now depends on `ferrum-config` (previously a
+  dev-dependency) so the translator can run `ferrum_config::validate_route_fragment` on every route it emits. No new
+  external crate; `ferrum-config` was already linked into the controller image through the workspace.
+

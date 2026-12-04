@@ -190,6 +190,7 @@ mod tests {
                 open_duration_ms: 60_000,
                 half_open_max_probes: 1,
             }),
+            ..Default::default()
         };
         (upstream, vec![(a, NonZeroU32::MIN), (b, NonZeroU32::MIN)])
     }

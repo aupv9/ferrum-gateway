@@ -1,0 +1,56 @@
+{
+  "gateway-conformance-infra/gateway-with-one-not-matching-port-and-section-name-route": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/NoMatchingParent",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gateway-with-one-not-matching-port-and-section-name-route",
+              "namespace": "gateway-conformance-infra",
+              "port": 81,
+              "sectionName": "http"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-listener-section-name-not-matching-port"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

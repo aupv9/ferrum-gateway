@@ -1,0 +1,56 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/NoMatchingParent",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace",
+              "namespace": "gateway-conformance-infra",
+              "port": 80,
+              "sectionName": "http1"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-listener-not-matching-section-name"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

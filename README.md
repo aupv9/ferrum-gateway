@@ -12,6 +12,36 @@ ferrum check --deep config/examples/api-gateway.yaml   # also validates referenc
 ferrum run config/examples/standalone-http.yaml        # SIGHUP reloads, SIGTERM drains
 ```
 
+## Kubernetes quick start (v0.3)
+
+Ferrum ships a Gateway API controller (`ferrum-controller`) and a Helm chart. The controller provisions one data-plane
+Deployment per `Gateway` and distributes compiled config through a per-Gateway Secret. It passes the Gateway API v1.7.0
+GATEWAY-HTTP Core conformance profile (no Extended features claimed). Design: [docs/v0.3-kubernetes-design.md](docs/v0.3-kubernetes-design.md).
+Needs Docker, k3d, kubectl and helm.
+
+```sh
+tests/conformance/k3d-up.sh        # k3d cluster "ferrum", Gateway API CRDs, image build + import, helm install
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: web, namespace: default}
+spec:
+  gatewayClassName: ferrum
+  listeners: [{name: http, port: 80, protocol: HTTP}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: web, namespace: default}
+spec:
+  parentRefs: [{name: web}]
+  rules: [{backendRefs: [{name: my-service, port: 8080}]}]
+EOF
+kubectl get gateway web              # PROGRAMMED=True once a pod applied the config; ADDRESS is the Service ClusterIP
+tests/k8s/run.sh                     # smoke suite; tests/conformance/run.sh runs the conformance suite
+```
+
+See [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md#6-v03-kubernetes-fr-16-reproduce) for evidence, reproduction and limits.
+
 ## Develop locally
 
 Install Rust with rustup. Cargo uses the version and components in [rust-toolchain.toml](rust-toolchain.toml).
@@ -58,7 +88,7 @@ cargo test --workspace --all-features --locked
 
 ## Project layout
 
-- [crates](crates) contains the CLI and library boundaries from the TDD. The admin and Kubernetes controller crates are reserved for later milestones.
+- [crates](crates) contains the CLI and library boundaries from the TDD. `ferrum-controller`, `ferrum-gwapi`, `ferrum-k8s-contract` and `ferrum-k8s-provider` implement the v0.3 Kubernetes integration.
 - [config/examples](config/examples) contains the proposed YAML contract. The [standalone HTTP example](config/examples/standalone-http.yaml) is a design example until F-004 adds validation.
 - [tests/integration](tests/integration) contains the protocol smoke test. `benchmarks/` and `deploy/` reserve paths for the Linux benchmark harness and deployment assets.
 

@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ferrum.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 1}
+  selector:
+    matchLabels: {{- include "ferrum.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ferrum.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "ferrum.fullname" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: controller
+          image: {{ include "ferrum.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/ferrum-controller"]
+          args:
+            - --controller-name={{ .Values.gatewayClass.controllerName }}
+            - --class-name={{ .Values.gatewayClass.name }}
+            - --namespace=$(POD_NAMESPACE)
+            - --leader-election={{ .Values.controller.leaderElection }}
+            - --lease-name={{ .Values.controller.leaseName }}
+            - --data-plane-image={{ include "ferrum.dataPlaneImage" . }}
+            - --default-replicas={{ .Values.dataPlane.replicas }}
+            - --metrics-addr=0.0.0.0:8081
+            - --debounce-ms={{ .Values.controller.debounceMs }}
+            - --supported-features={{ join "," .Values.controller.supportedFeatures }}
+            {{- range .Values.controller.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: RUST_LOG
+              value: {{ .Values.controller.logLevel | quote }}
+          ports:
+            - {name: http, containerPort: 8081}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.controller.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

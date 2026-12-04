@@ -1,0 +1,7 @@
+# Supported features advertised by Ferrum (one per line, Gateway API feature names).
+# The suite infers features from GatewayClass.status.supportedFeatures and refuses an empty set, so the Core
+# names for the GATEWAY-HTTP profile are listed explicitly (no Extended feature is claimed).
+# Must equal GatewayClass.status.supportedFeatures and the committed report.
+Gateway
+HTTPRoute
+ReferenceGrant

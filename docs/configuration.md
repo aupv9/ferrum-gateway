@@ -14,6 +14,7 @@ Examples: `config/examples/api-gateway.yaml` (every v0.2 field), `config/example
 | `ferrum check <config>` | schema and cross-reference validation; reads TLS files but no secrets; binds nothing |
 | `ferrum check --deep <config>` | also what `run` checks before serving: JWKS files, HMAC secret and admin token files (size, `chmod 600`), admin mTLS material |
 | `ferrum run <config>` | load, deep-check, recover persisted admin state if any, start; SIGHUP reloads; SIGTERM/SIGINT drains |
+| `ferrum run --kubernetes-secret <ns>/<name> [--kubernetes-status <ns>/<name>]` | Kubernetes mode (build feature `kubernetes`; see below). Excludes a config path |
 | `ferrum version`, `--version`, `--help` | |
 
 Exit codes: **0** success; **1** invalid config, failed asset check, failed startup (bind failure,
@@ -27,6 +28,38 @@ bad admin token, unrecoverable state) or abnormal runtime failure; **2** usage e
 | `FERRUM_METRICS_ADDR` | off | loopback `host:port` for `/healthz`, `/readyz`, `/metrics` |
 | `FERRUM_SHUTDOWN_GRACE_MS` | 30000 | single shutdown deadline (drain, then trace flush) |
 | `FERRUM_HEADER_TIMEOUT_MS`, `FERRUM_KEEPALIVE_TIMEOUT_MS`, `FERRUM_HANDSHAKE_TIMEOUT_MS`, `FERRUM_DEADLINE_KILL_GRACE_MS` | 10000, 30000, 5000, 1000 | connection budgets |
+
+## Kubernetes mode (v0.3, FR-16)
+
+Built with `--features kubernetes` (the container image does). `ferrum run --kubernetes-secret
+<ns>/<name>` is mutually exclusive with a config path; a build without the feature, a malformed
+`<ns>/<name>`, or `--kubernetes-status` without pod identity exits **2**. The per-Gateway Secret is
+written by `ferrum-controller` (contract: `docs/v0.3-kubernetes-design.md` section 4).
+
+- Boot: GET the Secret (retry with backoff for up to 120 s, then exit 1), decode and verify size caps and
+  digest, write `ferrum.json` and `assets/<id>` under `$FERRUM_K8S_RUN_DIR/rev-<n>/` (directory 0700, files
+  0600), validate exactly like `ferrum run <config>` (relative paths resolve against that directory), start at
+  the Secret's revision. A rejected boot config is reported (ACK `rejected`) and the process exits 1.
+- Updates: a watch on the Secret. A new revision goes through the same preflight and install as SIGHUP and
+  the admin API, so failure keeps the last good configuration. Revisions that are not newer, or whose digest
+  equals the applied one, are ignored. If the Secret is deleted the process keeps serving. Watch loss
+  resumes or re-lists automatically. The admin API is not available (a config with an `admin` section is
+  rejected). Only the current and previous revision directories are kept.
+- Listener changes cannot be applied live: the revision is rejected with reason `restart-required` and the
+  controller rolls the pods.
+- ACK/NACK: with `--kubernetes-status`, the pod merge-patches only its own key (`FERRUM_POD_NAME`) of that
+  ConfigMap with an `AckRecord` (`applied`/`rejected`, `appliedRevision`, `desiredRevision`, `digest`,
+  `listenerHash`, reason `invalid-config` | `asset-error` | `restart-required` | `internal`, message of at most
+  512 bytes). Written on every apply or reject, re-sent every 30 s, and coalesced to at most one write per second.
+- The standalone loader limit of 1 MiB for the decompressed config applies in this mode as well.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FERRUM_POD_NAME`, `FERRUM_POD_NAMESPACE`, `FERRUM_POD_UID` | required with `--kubernetes-status` | pod identity from the downward API |
+| `FERRUM_K8S_RUN_DIR` | `/run/ferrum` | materialisation root (an in-memory emptyDir in the provisioned pods) |
+
+The Kubernetes client uses the in-cluster service account; outside a cluster it falls back to `KUBECONFIG`
+(used by the tests in `crates/ferrum-bin/tests/kubernetes.rs` and `crates/ferrum-k8s-provider/tests/`).
 
 ## Top level
 

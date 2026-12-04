@@ -1,0 +1,22 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ferrum.fullname" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "ferrum.selector" . | nindent 4 }}
+  ports: [{name: http, port: 8081, targetPort: http}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "ferrum.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "ferrum.selector" . | nindent 6 }}
+  endpoints: [{port: http, path: /metrics, interval: {{ .Values.serviceMonitor.interval }}}]
+{{- end }}

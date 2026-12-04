@@ -1,0 +1,383 @@
+{
+  "gateway-conformance-infra/gw-httproute-exact-hostname-x": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "abc.example.com",
+        "id": "gateway-conformance-infra/httproute-wc-hostname-x-older/r0m0/p80/abc.example.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-exact-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gw-httproute-exact-hostname-x",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-wc-hostname-x-older"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/gw-httproute-exact-hostname-x-path": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "abc.example.com",
+        "id": "gateway-conformance-infra/httproute-wc-hostname-x-path-older/r0m0/p80/abc.example.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/path/prefix",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-exact-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gw-httproute-exact-hostname-x-path",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-wc-hostname-x-path-older"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/gw-httproute-exact-hostname-x-path-header": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "headerMatches": [
+          {
+            "name": "header-b",
+            "value": "B"
+          }
+        ],
+        "host": "abc.example.com",
+        "id": "gateway-conformance-infra/httproute-wc-hostname-x-path-header-older/r0m0/p80/abc.example.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/path/prefix",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-exact-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gw-httproute-exact-hostname-x-path-header",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-wc-hostname-x-path-header-older"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/gw-httproute-wc-hostname-x": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-wc-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/UnsupportedValue",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gw-httproute-wc-hostname-x",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-less-specific-wc-hostname-x-older"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/gw-httproute-wc-hostname-x-path": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-wc-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/UnsupportedValue",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gw-httproute-wc-hostname-x-path",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-less-specific-wc-hostname-x-path-older"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/gw-httproute-wc-hostname-x-path-header": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-wc-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/UnsupportedValue",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "gw-httproute-wc-hostname-x-path-header",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-less-specific-wc-hostname-x-path-header-older"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

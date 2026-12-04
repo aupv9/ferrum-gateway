@@ -9,7 +9,13 @@ publish.workspace = true
 name = "ferrum"
 path = "src/main.rs"
 
+[features]
+default = []
+# v0.3: --kubernetes-secret / --kubernetes-status (design section 10)
+kubernetes = ["dep:ferrum-k8s-provider"]
+
 [dependencies]
+ferrum-k8s-provider = { path = "../ferrum-k8s-provider", optional = true }
 async-trait.workspace = true
 ferrum-model = { path = "../ferrum-model" }
 tokio.workspace = true

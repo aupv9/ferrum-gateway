@@ -84,7 +84,33 @@ pub struct Route {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_prefix: Option<String>,
+    /// Single upstream id; empty means unset (then `backends` or `redirect` is used).
+    #[serde(default)]
     pub upstream: String,
+    /// v0.3 request method match (uppercase token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// v0.3 exact header matches (names case-insensitive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_matches: Vec<HeaderMatch>,
+    /// v0.3 exact query parameter matches (names case-sensitive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query_matches: Vec<QueryMatch>,
+    /// v0.3 final tie-break, lower wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
+    /// v0.3 weighted backends; exclusive with `upstream` and `redirect`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backends: Vec<RouteBackend>,
+    /// v0.3 redirect; exclusive with `upstream` and `backends`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<RouteRedirect>,
+    /// v0.3 request rewrite; only with upstream/backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<RouteRewrite>,
+    /// v0.3 metrics/log label; defaults to `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// v0.2 route authentication (FR-12).
@@ -102,6 +128,78 @@ pub struct Route {
     /// Opt in to WebSocket upgrades on this route (FR-15). Default false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub websocket: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderMatch {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryMatch {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteBackend {
+    /// `None` is an invalid backend; requests selecting it answer 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    #[serde(default = "default_backend_weight")]
+    pub weight: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<HeaderRules>,
+}
+
+fn default_backend_weight() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RedirectScheme {
+    Http,
+    Https,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteRedirect {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<RedirectScheme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathModifier>,
+    #[serde(default = "default_redirect_status")]
+    pub status_code: u16,
+}
+
+fn default_redirect_status() -> u16 {
+    302
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteRewrite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathModifier>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum PathModifier {
+    ReplaceFullPath { value: String },
+    ReplacePrefixMatch { value: String },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -396,7 +494,7 @@ fn default_otel_timeout_ms() -> u64 {
     3_000
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Upstream {
     pub id: String,
@@ -418,6 +516,9 @@ pub struct Upstream {
     /// h2c otherwise) and is what gRPC upstreams need (FR-15).
     #[serde(default, skip_serializing_if = "is_default_protocol")]
     pub protocol: UpstreamProtocol,
+    /// v0.3: endpoints are supplied by a controller; empty `endpoints` is valid and yields 503.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dynamic: bool,
 }
 
 fn is_default_protocol(value: &UpstreamProtocol) -> bool {
@@ -542,4 +643,63 @@ pub fn validate_route_path(value: &str) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr16_route_v03_fields_round_trip() {
+        let json = r#"{"id":"r","listener":"l","host":"*","pathPrefix":"/a","method":"GET",
+          "headerMatches":[{"name":"X-A","value":"1"}],"queryMatches":[{"name":"q","value":"v"}],
+          "order":3,"label":"ns/r/0",
+          "backends":[{"upstream":"u","weight":5},{"upstream":"v"},{}],
+          "rewrite":{"hostname":"h","path":{"type":"replacePrefixMatch","value":"/x"}}}"#;
+        let route: Route = serde_json::from_str(json).unwrap();
+        assert_eq!(route.upstream, "");
+        assert_eq!(route.backends[1].weight, 1);
+        assert_eq!(route.backends[2].upstream, None);
+        let again: Route = serde_json::from_str(&serde_json::to_string(&route).unwrap()).unwrap();
+        assert_eq!(again.backends, route.backends);
+        assert_eq!(again.rewrite, route.rewrite);
+        assert_eq!(again.header_matches, route.header_matches);
+        assert_eq!(again.order, Some(3));
+    }
+
+    #[test]
+    fn fr16_redirect_defaults_and_unknown_fields() {
+        let r: RouteRedirect = serde_json::from_str(
+            r#"{"scheme":"https","path":{"type":"replaceFullPath","value":"/"}}"#,
+        )
+        .unwrap();
+        assert_eq!(r.status_code, 302);
+        assert_eq!(r.scheme, Some(RedirectScheme::Https));
+        assert!(serde_json::from_str::<RouteRedirect>(r#"{"bogus":1}"#).is_err());
+        assert!(serde_json::from_str::<HeaderMatch>(r#"{"name":"a","value":"b","x":1}"#).is_err());
+    }
+
+    #[test]
+    fn fr16_existing_route_and_upstream_serialize_unchanged() {
+        let route: Route =
+            serde_json::from_str(r#"{"id":"r","listener":"l","host":"*","upstream":"u"}"#).unwrap();
+        let out = serde_json::to_string(&route).unwrap();
+        for key in [
+            "method",
+            "headerMatches",
+            "backends",
+            "redirect",
+            "rewrite",
+            "label",
+            "order",
+        ] {
+            assert!(!out.contains(key), "{key} leaked into {out}");
+        }
+        let up: Upstream = serde_json::from_str(r#"{"id":"u","endpoints":[]}"#).unwrap();
+        assert!(!up.dynamic);
+        assert!(!serde_json::to_string(&up).unwrap().contains("dynamic"));
+        let dynamic: Upstream =
+            serde_json::from_str(r#"{"id":"u","endpoints":[],"dynamic":true}"#).unwrap();
+        assert!(dynamic.dynamic);
+    }
 }

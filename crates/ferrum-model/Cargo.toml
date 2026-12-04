@@ -10,3 +10,6 @@ serde = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

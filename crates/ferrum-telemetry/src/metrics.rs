@@ -619,7 +619,12 @@ mod tests {
             None,
             Duration::ZERO,
         );
-        metrics.record_request(Some(&"x".repeat(81)), "CLIENT-METHOD", None, Duration::ZERO);
+        metrics.record_request(
+            Some(&"x".repeat(129)),
+            "CLIENT-METHOD",
+            None,
+            Duration::ZERO,
+        );
         let output = metrics.render_prometheus();
         assert_eq!(
             output.matches("requests_total{route=\"route-").count(),

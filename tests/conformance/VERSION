@@ -1,0 +1,8 @@
+# Pins for the v0.3 Kubernetes conformance harness (design section 5). Sourced by the scripts.
+GATEWAY_API_TAG=v1.7.0
+GATEWAY_API_SHA=e26d183dbbc1bb782b78addbd26faba03955c152
+GATEWAY_API_CRDS_URL=https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+GATEWAY_API_CRDS_SHA256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
+GO_TOOLCHAIN_IMAGE=golang:1.27-trixie
+K3S_IMAGE=rancher/k3s:v1.35.11-k3s1
+K3D_CLUSTER=ferrum

@@ -1,0 +1,21 @@
+[package]
+name = "ferrum-gwapi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrum-config = { path = "../ferrum-config" }
+ferrum-k8s-contract = { path = "../ferrum-k8s-contract" }
+ferrum-model = { path = "../ferrum-model" }
+gateway-api.workspace = true
+k8s-openapi.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde-saphyr.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

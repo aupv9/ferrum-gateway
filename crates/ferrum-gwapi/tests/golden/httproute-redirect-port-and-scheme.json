@@ -1,0 +1,639 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-80/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/scheme-nil-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-80/r1m0/p80/*",
+        "listener": "p80",
+        "order": 100,
+        "pathPrefix": "/scheme-nil-and-port-80",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 80,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-80/r2m0/p80/*",
+        "listener": "p80",
+        "order": 200,
+        "pathPrefix": "/scheme-nil-and-port-8080",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8080,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-80/r3m0/p80/*",
+        "listener": "p80",
+        "order": 300,
+        "pathPrefix": "/scheme-https-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-80/r4m0/p80/*",
+        "listener": "p80",
+        "order": 400,
+        "pathPrefix": "/scheme-https-and-port-443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 443,
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-80/r5m0/p80/*",
+        "listener": "p80",
+        "order": 500,
+        "pathPrefix": "/scheme-https-and-port-8443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8443,
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-for-listener-on-port-80"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/same-namespace-with-http-listener-on-8080": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-8080/r0m0/p8080/*",
+        "listener": "p8080",
+        "order": 0,
+        "pathPrefix": "/scheme-nil-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-8080/r1m0/p8080/*",
+        "listener": "p8080",
+        "order": 100,
+        "pathPrefix": "/scheme-nil-and-port-80",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 80,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-8080/r2m0/p8080/*",
+        "listener": "p8080",
+        "order": 200,
+        "pathPrefix": "/scheme-https-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "https",
+          "statusCode": 302
+        },
+        "upstream": ""
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:8080",
+        "name": "p8080",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace-with-http-listener-on-8080"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-for-listener-on-port-8080"
+      }
+    ],
+    "servicePorts": [
+      8080
+    ],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/same-namespace-with-https-listener": {
+    "assetCount": 2,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r0m0/p443/*",
+        "listener": "p443",
+        "order": 0,
+        "pathPrefix": "/scheme-nil-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r0m0/p443/*.wildcard.org",
+        "listener": "p443",
+        "order": 0,
+        "pathPrefix": "/scheme-nil-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "fourth-example.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r0m0/p443/fourth-example.wildcard.org",
+        "listener": "p443",
+        "order": 0,
+        "pathPrefix": "/scheme-nil-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "second-example.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r0m0/p443/second-example.org",
+        "listener": "p443",
+        "order": 0,
+        "pathPrefix": "/scheme-nil-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r1m0/p443/*",
+        "listener": "p443",
+        "order": 100,
+        "pathPrefix": "/scheme-nil-and-port-443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r1m0/p443/*.wildcard.org",
+        "listener": "p443",
+        "order": 100,
+        "pathPrefix": "/scheme-nil-and-port-443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "fourth-example.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r1m0/p443/fourth-example.wildcard.org",
+        "listener": "p443",
+        "order": 100,
+        "pathPrefix": "/scheme-nil-and-port-443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "second-example.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r1m0/p443/second-example.org",
+        "listener": "p443",
+        "order": 100,
+        "pathPrefix": "/scheme-nil-and-port-443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r2m0/p443/*",
+        "listener": "p443",
+        "order": 200,
+        "pathPrefix": "/scheme-nil-and-port-8443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r2m0/p443/*.wildcard.org",
+        "listener": "p443",
+        "order": 200,
+        "pathPrefix": "/scheme-nil-and-port-8443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "fourth-example.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r2m0/p443/fourth-example.wildcard.org",
+        "listener": "p443",
+        "order": 200,
+        "pathPrefix": "/scheme-nil-and-port-8443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "second-example.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r2m0/p443/second-example.org",
+        "listener": "p443",
+        "order": 200,
+        "pathPrefix": "/scheme-nil-and-port-8443",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8443,
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r3m0/p443/*",
+        "listener": "p443",
+        "order": 300,
+        "pathPrefix": "/scheme-http-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r3m0/p443/*.wildcard.org",
+        "listener": "p443",
+        "order": 300,
+        "pathPrefix": "/scheme-http-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "fourth-example.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r3m0/p443/fourth-example.wildcard.org",
+        "listener": "p443",
+        "order": 300,
+        "pathPrefix": "/scheme-http-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "second-example.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r3m0/p443/second-example.org",
+        "listener": "p443",
+        "order": 300,
+        "pathPrefix": "/scheme-http-and-port-nil",
+        "redirect": {
+          "hostname": "example.org",
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r4m0/p443/*",
+        "listener": "p443",
+        "order": 400,
+        "pathPrefix": "/scheme-http-and-port-80",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 80,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r4m0/p443/*.wildcard.org",
+        "listener": "p443",
+        "order": 400,
+        "pathPrefix": "/scheme-http-and-port-80",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 80,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "fourth-example.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r4m0/p443/fourth-example.wildcard.org",
+        "listener": "p443",
+        "order": 400,
+        "pathPrefix": "/scheme-http-and-port-80",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 80,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "second-example.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r4m0/p443/second-example.org",
+        "listener": "p443",
+        "order": 400,
+        "pathPrefix": "/scheme-http-and-port-80",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 80,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r5m0/p443/*",
+        "listener": "p443",
+        "order": 500,
+        "pathPrefix": "/scheme-http-and-port-8080",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8080,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "*.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r5m0/p443/*.wildcard.org",
+        "listener": "p443",
+        "order": 500,
+        "pathPrefix": "/scheme-http-and-port-8080",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8080,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "fourth-example.wildcard.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r5m0/p443/fourth-example.wildcard.org",
+        "listener": "p443",
+        "order": 500,
+        "pathPrefix": "/scheme-http-and-port-8080",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8080,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      },
+      {
+        "host": "second-example.org",
+        "id": "gateway-conformance-infra/http-route-for-listener-on-port-443/r5m0/p443/second-example.org",
+        "listener": "p443",
+        "order": 500,
+        "pathPrefix": "/scheme-http-and-port-8080",
+        "redirect": {
+          "hostname": "example.org",
+          "port": 8080,
+          "scheme": "http",
+          "statusCode": 302
+        },
+        "upstream": ""
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:443",
+        "name": "p443",
+        "protocol": "https",
+        "tls": {
+          "certificates": [
+            {
+              "certFile": "assets/<cert>",
+              "default": true,
+              "keyFile": "assets/<key>"
+            }
+          ]
+        }
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "https-with-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "https-with-wildcard-hostname",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "https-with-hostname-matching-wildcard",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace-with-https-listener"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-for-listener-on-port-443"
+      }
+    ],
+    "servicePorts": [
+      443
+    ],
+    "upstreams": []
+  }
+}

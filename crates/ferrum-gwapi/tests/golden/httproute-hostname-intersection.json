@@ -1,0 +1,320 @@
+{
+  "gateway-conformance-infra/httproute-hostname-intersection": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "very.specific.com",
+        "id": "gateway-conformance-infra/specific-host-matches-listener-specific-host/r0m0/p80/very.specific.com",
+        "listener": "p80",
+        "order": 10000,
+        "pathPrefix": "/s1",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "bar.wildcard.io",
+        "id": "gateway-conformance-infra/specific-host-matches-listener-wildcard-host/r0m0/p80/bar.wildcard.io",
+        "listener": "p80",
+        "order": 20000,
+        "pathPrefix": "/s2",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "foo.bar.wildcard.io",
+        "id": "gateway-conformance-infra/specific-host-matches-listener-wildcard-host/r0m0/p80/foo.bar.wildcard.io",
+        "listener": "p80",
+        "order": 20000,
+        "pathPrefix": "/s2",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "foo.wildcard.io",
+        "id": "gateway-conformance-infra/specific-host-matches-listener-wildcard-host/r0m0/p80/foo.wildcard.io",
+        "listener": "p80",
+        "order": 20000,
+        "pathPrefix": "/s2",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "very.specific.com",
+        "id": "gateway-conformance-infra/wildcard-host-matches-listener-specific-host/r0m0/p80/very.specific.com",
+        "listener": "p80",
+        "order": 30000,
+        "pathPrefix": "/s3",
+        "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
+      },
+      {
+        "host": "*.anotherwildcard.io",
+        "id": "gateway-conformance-infra/wildcard-host-matches-listener-wildcard-host/r0m0/p80/*.anotherwildcard.io",
+        "listener": "p80",
+        "order": 40000,
+        "pathPrefix": "/s4",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 2,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-1",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-2",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-3",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/NoMatchingListenerHostname",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "httproute-hostname-intersection",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/no-intersecting-hosts"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "httproute-hostname-intersection",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/specific-host-matches-listener-specific-host"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "httproute-hostname-intersection",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/specific-host-matches-listener-wildcard-host"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "httproute-hostname-intersection",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/wildcard-host-matches-listener-specific-host"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "httproute-hostname-intersection",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/wildcard-host-matches-listener-wildcard-host"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.8.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v2:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.9.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v3:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/httproute-hostname-intersection-all": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "first.com",
+        "id": "gateway-conformance-infra/httproute-hostname-intersection-all/r0m0/p80/first.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "second.com",
+        "id": "gateway-conformance-infra/httproute-hostname-intersection-all/r0m0/p80/second.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "sub.first.com",
+        "id": "gateway-conformance-infra/httproute-hostname-intersection-all/r0m0/p80/sub.first.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "sub.second.com",
+        "id": "gateway-conformance-infra/httproute-hostname-intersection-all/r0m0/p80/sub.second.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "listener-1",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "httproute-hostname-intersection-all",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/httproute-hostname-intersection-all"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.8.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v2:8080",
+        "tls": false
+      }
+    ]
+  }
+}

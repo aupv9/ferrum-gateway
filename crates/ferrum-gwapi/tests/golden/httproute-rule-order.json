@@ -1,0 +1,148 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "headerMatches": [
+          {
+            "name": "x-version",
+            "value": "one"
+          },
+          {
+            "name": "x-color",
+            "value": "blue"
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/rule-order/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "path": "/rule-order",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "x-color",
+            "value": "blue"
+          },
+          {
+            "name": "x-version",
+            "value": "one"
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/rule-order/r1m0/p80/*",
+        "listener": "p80",
+        "order": 100,
+        "path": "/rule-order",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "backends": [
+          {
+            "weight": 1
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/rule-order-invalid-backend/r0m0/p80/*",
+        "listener": "p80",
+        "order": 10000,
+        "path": "/rule-order-invalid-backend",
+        "upstream": ""
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/rule-order-invalid-backend/r1m0/p80/*",
+        "listener": "p80",
+        "order": 10100,
+        "path": "/rule-order-invalid-backend",
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 2,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/rule-order"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=False/BackendNotFound"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/rule-order-invalid-backend"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.8.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v2:8080",
+        "tls": false
+      }
+    ]
+  }
+}

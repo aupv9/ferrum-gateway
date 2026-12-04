@@ -1,0 +1,195 @@
+{
+  "gateway-conformance-infra/gateway-add-listener": {
+    "assetCount": 2,
+    "ferrumRoutes": [
+      {
+        "host": "secure.test.com",
+        "id": "gateway-conformance-infra/http-route-1/r0m0/p443/secure.test.com",
+        "listener": "p443",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:443",
+        "name": "p443",
+        "protocol": "https",
+        "tls": {
+          "certificates": [
+            {
+              "certFile": "assets/<cert>",
+              "default": true,
+              "keyFile": "assets/<key>"
+            }
+          ]
+        }
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "gateway-add-listener",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-1"
+      }
+    ],
+    "servicePorts": [
+      443
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/gateway-remove-listener": {
+    "assetCount": 2,
+    "ferrumRoutes": [
+      {
+        "host": "secure.test.com",
+        "id": "gateway-conformance-infra/http-route-2/r0m0/p443/secure.test.com",
+        "listener": "p443",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-2/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      },
+      {
+        "bind": "0.0.0.0:443",
+        "name": "p443",
+        "protocol": "https",
+        "tls": {
+          "certificates": [
+            {
+              "certFile": "assets/<cert>",
+              "default": true,
+              "keyFile": "assets/<key>"
+            }
+          ]
+        }
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "https",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "gateway-remove-listener",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-2"
+      }
+    ],
+    "servicePorts": [
+      80,
+      443
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  }
+}

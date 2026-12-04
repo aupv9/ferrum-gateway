@@ -231,7 +231,7 @@ fn validate_headers(headers: &HeaderTransforms, base: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_rules(rules: &HeaderRules, base: &str) -> Result<()> {
+pub(crate) fn validate_rules(rules: &HeaderRules, base: &str) -> Result<()> {
     for (kind, len) in [
         ("set", rules.set.len()),
         ("add", rules.add.len()),
@@ -304,7 +304,7 @@ fn validate_header_name(name: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_header_value(value: &str, field: &str) -> Result<()> {
+pub(crate) fn validate_header_value(value: &str, field: &str) -> Result<()> {
     if value.len() > MAX_HEADER_VALUE_BYTES {
         return err(
             field,

@@ -1,0 +1,169 @@
+//! Pure Gateway API -> Ferrum translation (v0.3 design section 7). The public API below is frozen
+//! by the design document.
+#![forbid(unsafe_code)]
+
+mod hostname;
+mod translate;
+
+pub use hostname::{effective_hosts, intersect as intersect_hostnames};
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::sync::Arc;
+
+pub use gateway_api::apis::standard::gatewayclasses::GatewayClass;
+pub use gateway_api::apis::standard::gateways::Gateway;
+pub use gateway_api::apis::standard::httproutes::HttpRoute as HTTPRoute;
+pub use gateway_api::apis::standard::referencegrants::ReferenceGrant;
+pub use k8s_openapi::api::core::v1::Service;
+pub use k8s_openapi::api::discovery::v1::EndpointSlice;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ObjectKey {
+    pub namespace: String,
+    pub name: String,
+}
+
+pub enum SecretLookup {
+    Found(TlsSecret),
+    NotFound,
+    WrongType,
+    Malformed(String),
+}
+
+/// Key bytes must never be logged: no `Debug` impl.
+pub struct TlsSecret {
+    pub cert_pem: Vec<u8>,
+    pub key_pem: Vec<u8>,
+}
+
+/// Read-only world. The controller's informer-backed view and the test fixture view implement it.
+pub trait ClusterView {
+    fn gateway_class(&self, name: &str) -> Option<Arc<GatewayClass>>;
+    fn gateway(&self, key: &ObjectKey) -> Option<Arc<Gateway>>;
+    /// Any route with a parentRef naming `gw`.
+    fn routes_for_gateway(&self, gw: &ObjectKey) -> Vec<Arc<HTTPRoute>>;
+    /// Grants living in `namespace`.
+    fn reference_grants(&self, namespace: &str) -> Vec<Arc<ReferenceGrant>>;
+    fn service(&self, key: &ObjectKey) -> Option<Arc<Service>>;
+    fn endpoint_slices(&self, service: &ObjectKey) -> Vec<Arc<EndpointSlice>>;
+    fn namespace_labels(&self, namespace: &str) -> Option<BTreeMap<String, String>>;
+    fn tls_secret(&self, key: &ObjectKey) -> SecretLookup;
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub controller_name: String,
+    /// Advertised; sorted by the crate.
+    pub supported_features: Vec<String>,
+    /// 0.0.0.0
+    pub listen_ip: IpAddr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServicePort {
+    pub name: String,
+    pub port: u16,
+    /// Always "TCP" in v0.3.
+    pub protocol: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dependencies {
+    pub services: BTreeSet<ObjectKey>,
+    pub secrets: BTreeSet<ObjectKey>,
+    pub grant_namespaces: BTreeSet<String>,
+    pub uses_namespace_selector: bool,
+}
+
+/// Neutral status condition; the controller converts it and adds `lastTransitionTime`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Condition {
+    pub type_: String,
+    pub status: bool,
+    pub reason: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenerStatusOut {
+    pub name: String,
+    /// (group, kind)
+    pub supported_kinds: Vec<(String, String)>,
+    pub attached_routes: i32,
+    pub conditions: Vec<Condition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayStatusOut {
+    /// Object generation observed.
+    pub generation: i64,
+    pub conditions: Vec<Condition>,
+    pub listeners: Vec<ListenerStatusOut>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParentStatusOut {
+    /// Verbatim spec parentRef.
+    pub parent_ref: serde_json::Value,
+    pub conditions: Vec<Condition>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteStatusOut {
+    pub route: ObjectKey,
+    pub generation: i64,
+    pub parents: Vec<ParentStatusOut>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassOutcome {
+    /// False: the class is not ours; the controller must not touch it.
+    pub owned: bool,
+    pub accepted: Condition,
+    pub generation: i64,
+    /// Sorted advertised features.
+    pub supported_features: Vec<String>,
+}
+
+pub struct GatewayOutcome {
+    /// False: class missing or not ours; the controller must not touch anything.
+    pub owned: bool,
+    /// Complete config; admin None, telemetry None, default limits.
+    pub config: ferrum_model::Config,
+    /// TLS material; ids referenced by `config` as `assets/<id>`.
+    pub assets: Vec<ferrum_k8s_contract::Asset>,
+    pub listener_hash: String,
+    pub service_ports: Vec<ServicePort>,
+    pub gateway: GatewayStatusOut,
+    /// One per attached route; all parents belonging to this gateway.
+    pub routes: Vec<RouteStatusOut>,
+    pub deps: Dependencies,
+}
+
+pub fn translate_class(class: &GatewayClass, opts: &Options) -> ClassOutcome {
+    let owned = class.spec.controller_name == opts.controller_name;
+    let mut features = opts.supported_features.clone();
+    features.sort();
+    features.dedup();
+    let accepted = if class.spec.parameters_ref.is_some() {
+        translate::cond(
+            "Accepted",
+            false,
+            "InvalidParameters",
+            "parametersRef is not supported",
+        )
+    } else {
+        translate::cond("Accepted", true, "Accepted", "the GatewayClass is accepted")
+    };
+    ClassOutcome {
+        owned,
+        accepted,
+        generation: class.metadata.generation.unwrap_or(0),
+        supported_features: features,
+    }
+}
+
+pub fn translate_gateway(view: &dyn ClusterView, gw: &ObjectKey, opts: &Options) -> GatewayOutcome {
+    translate::translate(view, gw, opts)
+}

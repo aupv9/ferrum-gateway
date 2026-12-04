@@ -2,6 +2,7 @@
 
 mod revision;
 mod v02;
+mod v03;
 
 pub use revision::{
     RecoveredState, Revision, RevisionError, RevisionManager, StateStore, StoreError,
@@ -130,9 +131,18 @@ impl TlsAssets {
 
 /// Like [`load`], but also returns the TLS material that validation read.
 pub fn load_with_assets(path: impl AsRef<Path>) -> Result<(Config, TlsAssets), ConfigError> {
+    load_with_assets_limited(path, MAX_CONFIG_BYTES)
+}
+
+/// [`load_with_assets`] with a caller-chosen size cap (the Kubernetes source accepts larger
+/// compiled configs than a hand-written standalone file).
+pub fn load_with_assets_limited(
+    path: impl AsRef<Path>,
+    max_bytes: usize,
+) -> Result<(Config, TlsAssets), ConfigError> {
     let path = path.as_ref();
-    let bytes = read_limited(path, MAX_CONFIG_BYTES, "$")?;
-    let mut config = decode(&bytes)?;
+    let bytes = read_limited(path, max_bytes, "$")?;
+    let mut config = decode_limited(&bytes, max_bytes)?;
     if let Some(base) = path.parent() {
         for listener in &mut config.listeners {
             if let Some(tls) = &mut listener.tls {
@@ -207,10 +217,14 @@ fn resolve_path(base: &Path, path: &mut PathBuf) {
 }
 
 fn decode(bytes: &[u8]) -> Result<Config, ConfigError> {
-    if bytes.len() > MAX_CONFIG_BYTES {
+    decode_limited(bytes, MAX_CONFIG_BYTES)
+}
+
+fn decode_limited(bytes: &[u8], max_bytes: usize) -> Result<Config, ConfigError> {
+    if bytes.len() > max_bytes {
         return Err(ConfigError::new(
             "$",
-            format!("config exceeds {MAX_CONFIG_BYTES} bytes"),
+            format!("config exceeds {max_bytes} bytes"),
         ));
     }
     let input = std::str::from_utf8(bytes)
@@ -278,6 +292,23 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     validate_with_assets(config, &mut TlsAssets::default())
 }
 
+/// Validates one route in isolation with exactly the checks `validate` applies to it (match
+/// syntax, header rules, redirect/rewrite, backends), given a predicate for upstream existence.
+/// Used by the Kubernetes translator so that one tenant's route cannot make a whole config invalid.
+pub fn validate_route_fragment(
+    route: &ferrum_model::Route,
+    upstream_exists: &dyn Fn(&str) -> bool,
+) -> Result<(), ConfigError> {
+    v03::validate_route(route, "route", upstream_exists)?;
+    if route.timeout_ms == Some(0) {
+        return Err(ConfigError::new(
+            "route.timeoutMs",
+            "expected a positive timeout",
+        ));
+    }
+    v02::validate_route(route, "route")
+}
+
 fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), ConfigError> {
     if config.api_version != API_VERSION {
         return Err(ConfigError::new(
@@ -306,12 +337,7 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
                 "listener does not exist",
             ));
         }
-        if !upstreams.contains(route.upstream.as_str()) {
-            return Err(ConfigError::new(
-                format!("{base}.upstream"),
-                "upstream does not exist",
-            ));
-        }
+        v03::validate_route(route, &base, &|id| upstreams.contains(id))?;
         if route.timeout_ms == Some(0) {
             return Err(ConfigError::new(
                 format!("{base}.timeoutMs"),
@@ -417,10 +443,10 @@ fn validate_upstreams<'a>(
     for (index, upstream) in upstreams.iter().enumerate() {
         let base = format!("upstreams[{index}]");
         unique_id(&mut ids, &upstream.id, format!("{base}.id"))?;
-        if upstream.endpoints.is_empty() {
+        if upstream.endpoints.is_empty() && !upstream.dynamic {
             return Err(ConfigError::new(
                 format!("{base}.endpoints"),
-                "expected at least one endpoint",
+                "expected at least one endpoint unless the upstream is dynamic",
             ));
         }
         let mut addresses = HashSet::new();

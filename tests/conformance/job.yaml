@@ -1,0 +1,47 @@
+# Applied by run.sh; __ARGS__ is replaced with a JSON array: [script, "sh", flags...], __NAME__ with the Job name.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ferrum-conformance
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: conformance
+  namespace: ferrum-conformance
+---
+# The suite creates namespaces, Gateways, Services, Deployments and ReferenceGrants everywhere: test-only cluster-admin.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ferrum-conformance-admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: conformance
+    namespace: ferrum-conformance
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __NAME__
+  namespace: ferrum-conformance
+  labels: {app: ferrum-conformance}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {app: ferrum-conformance}
+    spec:
+      serviceAccountName: conformance
+      restartPolicy: Never
+      containers:
+        - name: runner
+          image: ferrum-conformance-runner:v1.7.0
+          imagePullPolicy: Never
+          command: ["/bin/sh", "-c"]
+          args: __ARGS__

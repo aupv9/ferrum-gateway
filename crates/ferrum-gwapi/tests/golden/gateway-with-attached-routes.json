@@ -1,0 +1,236 @@
+{
+  "gateway-conformance-infra/gateway-with-one-attached-route": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/http-route-1/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "gateway-with-one-attached-route",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-1"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/gateway-with-two-attached-routes": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "foo.example.com",
+        "id": "gateway-conformance-infra/http-route-2/r0m0/p80/foo.example.com",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "foo.example.com",
+        "id": "gateway-conformance-infra/http-route-3/r0m0/p80/foo.example.com",
+        "listener": "p80",
+        "order": 10000,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 2,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "gateway-with-two-attached-routes",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-2"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "gateway-with-two-attached-routes",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-3"
+      },
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=False/NoMatchingListenerHostname",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "gateway-with-two-attached-routes",
+              "namespace": "gateway-conformance-infra"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-not-accepted"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      }
+    ]
+  },
+  "gateway-conformance-infra/unresolved-gateway-with-one-attached-unresolved-route": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=False/InvalidCertificateRef",
+          "Programmed=False/Invalid"
+        ],
+        "name": "tls",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=False/BackendNotFound"
+            ],
+            "parentRef": {
+              "kind": "Gateway",
+              "name": "unresolved-gateway-with-one-attached-unresolved-route",
+              "namespace": "gateway-conformance-infra",
+              "sectionName": "tls"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/http-route-4"
+      }
+    ],
+    "servicePorts": [],
+    "upstreams": []
+  }
+}

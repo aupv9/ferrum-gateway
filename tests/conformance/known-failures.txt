@@ -1,0 +1,2 @@
+# test-name | owner package | reason | issue/link
+# Must be empty for Core tests before FR-16 is declared met (design 14.1).

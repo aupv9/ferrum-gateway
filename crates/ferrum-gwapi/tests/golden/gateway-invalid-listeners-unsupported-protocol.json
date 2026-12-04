@@ -1,0 +1,75 @@
+{
+  "gateway-conformance-infra/gateway-only-unsupported-protocols": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=False/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=False/UnsupportedProtocol",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=False/Invalid"
+        ],
+        "name": "invalid",
+        "supportedKinds": []
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [],
+    "upstreams": []
+  },
+  "gateway-conformance-infra/gateway-supported-and-unsupported-protocols": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/ListenersNotValid",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      },
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=False/UnsupportedProtocol",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=False/Invalid"
+        ],
+        "name": "invalid",
+        "supportedKinds": []
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

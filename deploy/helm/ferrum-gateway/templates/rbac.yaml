@@ -1,0 +1,81 @@
+# Least privilege per design section 8. The controller can grant the data-plane Role only because it holds the
+# same permissions itself; it never needs `escalate` or `bind`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "ferrum.fullname" . }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses, gateways, httproutes, referencegrants]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses/status, gateways/status, httproutes/status]
+    verbs: [get, update, patch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways/finalizers]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [namespaces, pods]
+    verbs: [get, list, watch]
+  # Secrets: the config Secret is created, replaced and (when a Gateway stops being ours) deleted;
+  # TLS Secrets are only read (metadata watch plus on-demand get).
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, delete]
+  # Everything below is applied with server-side apply (create + patch) and deleted on release.
+  - apiGroups: [""]
+    resources: [configmaps, services, serviceaccounts]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "ferrum.fullname" . }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "ferrum.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ferrum.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "ferrum.fullname" . }}-leader
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "ferrum.fullname" . }}-leader
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "ferrum.fullname" . }}-leader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ferrum.fullname" . }}
+    namespace: {{ .Release.Namespace }}

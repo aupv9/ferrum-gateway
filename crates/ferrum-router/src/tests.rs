@@ -211,3 +211,506 @@ fn precedence_is_invariant_under_every_order_of_a_route_set() {
 
     verify_permutations(&mut routes, 0);
 }
+
+mod v03 {
+    use super::*;
+    use ferrum_model::{HeaderMatch, QueryMatch};
+    use http::{HeaderMap, HeaderValue, Method};
+    use proptest::prelude::*;
+
+    fn r(id: &str, host: &str, path: &str, exact: bool) -> Route {
+        route(id, "l", host, path, exact)
+    }
+
+    fn with(
+        mut route: Route,
+        method: Option<&str>,
+        headers: &[(&str, &str)],
+        query: &[(&str, &str)],
+    ) -> Route {
+        route.method = method.map(str::to_owned);
+        route.header_matches = headers
+            .iter()
+            .map(|(name, value)| HeaderMatch {
+                name: (*name).into(),
+                value: (*value).into(),
+            })
+            .collect();
+        route.query_matches = query
+            .iter()
+            .map(|(name, value)| QueryMatch {
+                name: (*name).into(),
+                value: (*value).into(),
+            })
+            .collect();
+        route
+    }
+
+    fn lookup<'a>(
+        index: &'a RouteIndex,
+        host: &str,
+        path: &str,
+        query: Option<&str>,
+        method: &str,
+        headers: &[(&str, &str)],
+    ) -> Option<&'a str> {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.append(
+                http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        let view = RequestView {
+            authority: host,
+            path,
+            query,
+            method: &method,
+            headers: &map,
+        };
+        index
+            .find_request("l", &view)
+            .unwrap()
+            .map(|route| route.id.as_str())
+    }
+
+    #[test]
+    fn fr16_exact_path_beats_prefix_and_longest_prefix_wins() {
+        let index = RouteIndex::compile(&[
+            r("short", "*", "/a", false),
+            r("long", "*", "/a/b", false),
+            r("exact", "*", "/a/b/c", true),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(&index, "h", "/a/b/c", None, "GET", &[]),
+            Some("exact")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/a/b/d", None, "GET", &[]),
+            Some("long")
+        );
+        assert_eq!(lookup(&index, "h", "/a/x", None, "GET", &[]), Some("short"));
+        assert_eq!(lookup(&index, "h", "/z", None, "GET", &[]), None);
+    }
+
+    #[test]
+    fn fr16_method_then_headers_then_query_then_order() {
+        let index = RouteIndex::compile(&[
+            with(r("plain", "*", "/", false), None, &[], &[]),
+            with(r("query", "*", "/", false), None, &[], &[("q", "1")]),
+            with(r("hdr", "*", "/", false), None, &[("X-A", "1")], &[]),
+            with(
+                r("hdr2", "*", "/", false),
+                None,
+                &[("X-A", "1"), ("X-B", "2")],
+                &[],
+            ),
+            with(r("method", "*", "/", false), Some("GET"), &[], &[]),
+        ])
+        .unwrap();
+        let h = [("x-a", "1"), ("x-b", "2")];
+        assert_eq!(
+            lookup(&index, "h", "/", Some("q=1"), "GET", &h),
+            Some("method")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/", Some("q=1"), "POST", &h),
+            Some("hdr2")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/", Some("q=1"), "POST", &[("x-a", "1")]),
+            Some("hdr")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/", Some("q=1"), "POST", &[]),
+            Some("query")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/", Some("q=2"), "POST", &[]),
+            Some("plain")
+        );
+    }
+
+    #[test]
+    fn fr16_order_breaks_ties_and_identical_routes_conflict() {
+        let mut a = with(r("a", "*", "/", false), None, &[("x", "1")], &[]);
+        let mut b = with(r("b", "*", "/", false), None, &[("x", "1")], &[]);
+        a.order = Some(2);
+        b.order = Some(1);
+        let index = RouteIndex::compile(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(
+            lookup(&index, "h", "/", None, "GET", &[("x", "1")]),
+            Some("b")
+        );
+        b.order = Some(2);
+        assert!(RouteIndex::compile(&[a, b]).is_err());
+        // Header name case and matcher order do not distinguish routes.
+        let c = with(
+            r("c", "*", "/", false),
+            None,
+            &[("X", "1"), ("Y", "2")],
+            &[],
+        );
+        let d = with(
+            r("d", "*", "/", false),
+            None,
+            &[("y", "2"), ("x", "1")],
+            &[],
+        );
+        assert!(RouteIndex::compile(&[c, d]).is_err());
+    }
+
+    #[test]
+    fn fr16_longest_prefix_failing_predicates_falls_back_to_shorter() {
+        let index = RouteIndex::compile(&[
+            with(r("long", "*", "/a/b", false), Some("POST"), &[], &[]),
+            r("short", "*", "/a", false),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(&index, "h", "/a/b/c", None, "POST", &[]),
+            Some("long")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/a/b/c", None, "GET", &[]),
+            Some("short")
+        );
+    }
+
+    #[test]
+    fn fr16_host_falls_through_when_predicates_fail() {
+        let index = RouteIndex::compile(&[
+            with(r("exact", "a.test", "/", false), Some("POST"), &[], &[]),
+            r("any", "*", "/", false),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(&index, "a.test", "/", None, "POST", &[]),
+            Some("exact")
+        );
+        assert_eq!(lookup(&index, "a.test", "/", None, "GET", &[]), Some("any"));
+    }
+
+    #[test]
+    fn fr16_header_join_and_query_decoding() {
+        let index = RouteIndex::compile(&[
+            with(r("h", "*", "/", false), None, &[("X-Multi", "a, b")], &[]),
+            with(r("q", "*", "/q", false), None, &[], &[("k", "a b")]),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(
+                &index,
+                "h",
+                "/",
+                None,
+                "GET",
+                &[("x-multi", "a"), ("x-multi", "b")]
+            ),
+            Some("h")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/", None, "GET", &[("x-multi", "a, b")]),
+            Some("h")
+        );
+        assert_eq!(
+            lookup(&index, "h", "/", None, "GET", &[("x-multi", "a")]),
+            None
+        );
+        assert_eq!(
+            lookup(&index, "h", "/q", Some("k=a%20b"), "GET", &[]),
+            Some("q")
+        );
+        // The first occurrence wins.
+        assert_eq!(
+            lookup(&index, "h", "/q", Some("k=x&k=a%20b"), "GET", &[]),
+            None
+        );
+        assert_eq!(
+            lookup(&index, "h", "/q", Some("&k=a%20b&k=x"), "GET", &[]),
+            Some("q")
+        );
+    }
+
+    #[test]
+    fn fr16_trailing_slash_prefix_candidates() {
+        let index = RouteIndex::compile(&[
+            r("slash", "*", "/a/", false),
+            with(r("plain", "*", "/a", false), Some("GET"), &[], &[]),
+        ])
+        .unwrap();
+        assert_eq!(lookup(&index, "h", "/a", None, "GET", &[]), Some("plain"));
+        assert_eq!(lookup(&index, "h", "/a", None, "POST", &[]), None);
+        assert_eq!(lookup(&index, "h", "/a/", None, "GET", &[]), Some("slash"));
+        assert_eq!(lookup(&index, "h", "/a/x", None, "GET", &[]), Some("slash"));
+    }
+
+    // ---- property test against a brute-force reference ----
+
+    #[derive(Clone, Debug)]
+    struct Spec {
+        host: &'static str,
+        path: String,
+        exact: bool,
+        method: Option<&'static str>,
+        headers: Vec<(&'static str, &'static str)>,
+        query: Vec<(&'static str, &'static str)>,
+        order: Option<u64>,
+    }
+
+    const HOSTS: [&str; 5] = ["a.test", "*", "*.a.test", "*.test", "b.a.test"];
+    const REQ_HOSTS: [&str; 5] = ["a.test", "b.a.test", "x.b.a.test", "c.test", "z.org"];
+
+    fn path_strategy(max: usize) -> impl Strategy<Value = String> {
+        (
+            prop::collection::vec(prop::sample::select(vec!["a", "b", "c"]), 0..=max),
+            any::<bool>(),
+        )
+            .prop_map(|(segments, slash)| {
+                let mut path = format!("/{}", segments.join("/"));
+                if slash && !segments.is_empty() {
+                    path.push('/');
+                }
+                path
+            })
+    }
+
+    fn spec_strategy() -> impl Strategy<Value = Spec> {
+        (
+            prop::sample::select(HOSTS.to_vec()),
+            path_strategy(3),
+            any::<bool>(),
+            prop::option::of(prop::sample::select(vec!["GET", "POST"])),
+            prop::collection::vec(
+                (
+                    prop::sample::select(vec!["x-a", "x-b"]),
+                    prop::sample::select(vec!["1", "2"]),
+                ),
+                0..=2,
+            ),
+            prop::collection::vec(
+                (
+                    prop::sample::select(vec!["p", "q"]),
+                    prop::sample::select(vec!["1", "2"]),
+                ),
+                0..=2,
+            ),
+            prop::option::of(0u64..3),
+        )
+            .prop_map(
+                |(host, path, exact, method, mut headers, mut query, order)| {
+                    headers.sort_by_key(|(name, _)| *name);
+                    headers.dedup_by_key(|(name, _)| *name);
+                    query.sort_by_key(|(name, _)| *name);
+                    query.dedup_by_key(|(name, _)| *name);
+                    // Exact paths never carry a trailing slash restriction in config.
+                    Spec {
+                        host,
+                        path,
+                        exact,
+                        method,
+                        headers,
+                        query,
+                        order,
+                    }
+                },
+            )
+    }
+
+    fn to_route(spec: &Spec, index: usize) -> Route {
+        let mut route = with(
+            r(&format!("r{index}"), spec.host, &spec.path, spec.exact),
+            spec.method,
+            &spec.headers,
+            &spec.query,
+        );
+        route.order = spec.order;
+        route
+    }
+
+    fn pct(raw: &str) -> String {
+        let bytes = raw.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit()
+            {
+                out.push(u8::from_str_radix(&raw[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[derive(Debug)]
+    struct Req {
+        host: &'static str,
+        path: String,
+        query: Option<String>,
+        method: &'static str,
+        headers: Vec<(&'static str, &'static str)>,
+    }
+
+    fn predicates(spec: &Spec, req: &Req) -> bool {
+        if let Some(method) = spec.method
+            && method != req.method
+        {
+            return false;
+        }
+        for (name, value) in &spec.headers {
+            let joined: Vec<&str> = req
+                .headers
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, v)| *v)
+                .collect();
+            if joined.is_empty() || joined.join(", ") != *value {
+                return false;
+            }
+        }
+        for (name, value) in &spec.query {
+            let found = req.query.as_deref().and_then(|query| {
+                query
+                    .split('&')
+                    .filter(|pair| !pair.is_empty())
+                    .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+                    .find(|(key, _)| pct(key) == *name)
+                    .map(|(_, value)| pct(value))
+            });
+            if found.as_deref() != Some(*value) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn path_rank(spec: &Spec, path: &str) -> Option<(bool, usize)> {
+        if spec.exact {
+            return (spec.path == path).then_some((true, 0));
+        }
+        let matched = if spec.path == "/" {
+            true
+        } else if spec.path.ends_with('/') {
+            path.starts_with(&spec.path)
+        } else {
+            path == spec.path || path.starts_with(&format!("{}/", spec.path))
+        };
+        matched.then_some((false, spec.path.len()))
+    }
+
+    fn host_matches(pattern: &str, host: &str) -> Option<usize> {
+        if pattern == "*" {
+            Some(0)
+        } else if let Some(suffix) = pattern.strip_prefix("*.") {
+            host.ends_with(&format!(".{suffix}"))
+                .then_some(suffix.len())
+        } else {
+            (pattern == host).then_some(usize::MAX)
+        }
+    }
+
+    fn reference(specs: &[Spec], req: &Req) -> Option<usize> {
+        let mut classes: Vec<usize> = specs
+            .iter()
+            .filter_map(|s| host_matches(s.host, req.host))
+            .collect();
+        classes.sort_unstable_by(|a, b| b.cmp(a));
+        classes.dedup();
+        for class in classes {
+            let best = specs
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| host_matches(s.host, req.host) == Some(class))
+                .filter(|(_, s)| predicates(s, req))
+                .filter_map(|(i, s)| path_rank(s, &req.path).map(|rank| (i, s, rank)))
+                .min_by_key(|(i, s, (exact, len))| {
+                    (
+                        std::cmp::Reverse(*exact),
+                        std::cmp::Reverse(*len),
+                        s.method.is_none(),
+                        std::cmp::Reverse(s.headers.len()),
+                        std::cmp::Reverse(s.query.len()),
+                        s.order.unwrap_or(u64::MAX),
+                        *i,
+                    )
+                });
+            if let Some((i, _, _)) = best {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn req_strategy() -> impl Strategy<Value = Req> {
+        (
+            prop::sample::select(REQ_HOSTS.to_vec()),
+            path_strategy(4),
+            prop::option::of(prop::collection::vec(
+                (
+                    prop::sample::select(vec!["p", "q", "r"]),
+                    prop::sample::select(vec!["1", "2", "%31"]),
+                ),
+                0..=3,
+            )),
+            prop::sample::select(vec!["GET", "POST", "PUT"]),
+            prop::collection::vec(
+                (
+                    prop::sample::select(vec!["x-a", "x-b"]),
+                    prop::sample::select(vec!["1", "2"]),
+                ),
+                0..=3,
+            ),
+        )
+            .prop_map(|(host, path, query, method, headers)| Req {
+                host,
+                path,
+                query: query.map(|pairs| {
+                    pairs
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join("&")
+                }),
+                method,
+                headers,
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+        #[test]
+        fn fr16_find_request_matches_brute_force(
+            specs in prop::collection::vec(spec_strategy(), 1..8),
+            reqs in prop::collection::vec(req_strategy(), 1..12),
+        ) {
+            let routes: Vec<Route> = specs.iter().enumerate().map(|(i, s)| to_route(s, i)).collect();
+            // Skip generated sets with indistinguishable routes: compile rejects them.
+            let Ok(index) = RouteIndex::compile(&routes) else { return Ok(()); };
+            for req in &reqs {
+                let mut map = HeaderMap::new();
+                for (name, value) in &req.headers {
+                    map.append(http::HeaderName::from_static(name), HeaderValue::from_static(value));
+                }
+                let method = Method::from_bytes(req.method.as_bytes()).unwrap();
+                let view = RequestView {
+                    authority: req.host,
+                    path: &req.path,
+                    query: req.query.as_deref(),
+                    method: &method,
+                    headers: &map,
+                };
+                let got = index.find_request("l", &view).unwrap().map(|route| route.id.clone());
+                let want = reference(&specs, req).map(|i| format!("r{i}"));
+                prop_assert_eq!(got, want);
+            }
+        }
+    }
+}

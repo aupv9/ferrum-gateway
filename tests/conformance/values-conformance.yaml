@@ -1,0 +1,7 @@
+# Helm values for the k3d conformance and smoke clusters (images are imported into k3d, never pulled).
+image: {repository: ferrum-gateway, tag: dev, pullPolicy: Never}
+replicaCount: 2
+dataPlane:
+  replicas: 1
+controller:
+  debounceMs: 100

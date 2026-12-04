@@ -20,9 +20,9 @@ pub use trace::{
 fn safe_id(value: Option<&str>) -> Option<&str> {
     value.filter(|value| {
         !value.is_empty()
-            && value.len() <= 80
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            && value.len() <= 128
+            && value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/')
+            })
     })
 }

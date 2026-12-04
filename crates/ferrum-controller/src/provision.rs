@@ -1,0 +1,498 @@
+//! Builders for the per-Gateway data plane (design section 9). Pure: JSON in, JSON out.
+
+use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use ferrum_gwapi::{ObjectKey, ServicePort};
+use ferrum_k8s_contract::{
+    ANN_DIGEST, ANN_GATEWAY_REF, ANN_LISTENER_HASH, ANN_REVISION, LABEL_GATEWAY_HASH,
+    LABEL_GATEWAY_NAME, LABEL_MANAGED_BY, ResourceNames, SecretMeta, gateway_hash,
+};
+use k8s_openapi::ByteString;
+use serde_json::{Value, json};
+
+pub const MANAGED_BY_VALUE: &str = "ferrum-controller";
+pub const OPS_ADDR: &str = "127.0.0.1:9090";
+pub const MOUNT_PATH: &str = "/run/ferrum";
+
+pub struct Spec<'a> {
+    pub gw: &'a ObjectKey,
+    pub gw_uid: &'a str,
+    pub image: &'a str,
+    pub replicas: i32,
+    pub service_type: &'a str,
+    pub listener_hash: &'a str,
+    pub ports: &'a [ServicePort],
+}
+
+pub struct Objects {
+    pub names: ResourceNames,
+    pub service_account: Value,
+    pub role: Value,
+    pub role_binding: Value,
+    pub status_configmap: Value,
+    pub service: Value,
+    pub deployment: Value,
+    /// Only when `replicas >= 2`.
+    pub pdb: Option<Value>,
+}
+
+/// Labels carried by every provisioned object and used as the pod selector.
+pub fn selector_labels(gw: &ObjectKey) -> BTreeMap<String, String> {
+    let mut l = BTreeMap::new();
+    l.insert(LABEL_MANAGED_BY.to_string(), MANAGED_BY_VALUE.to_string());
+    l.insert(
+        LABEL_GATEWAY_HASH.to_string(),
+        gateway_hash(&gw.namespace, &gw.name),
+    );
+    l
+}
+
+fn all_labels(gw: &ObjectKey) -> BTreeMap<String, String> {
+    let mut l = selector_labels(gw);
+    if gw.name.len() <= 63 {
+        l.insert(LABEL_GATEWAY_NAME.to_string(), gw.name.clone());
+    }
+    l
+}
+
+pub fn gateway_ref(gw: &ObjectKey) -> String {
+    format!("{}/{}", gw.namespace, gw.name)
+}
+
+fn meta(spec: &Spec<'_>, name: &str) -> Value {
+    json!({
+        "name": name,
+        "namespace": spec.gw.namespace,
+        "labels": all_labels(spec.gw),
+        "annotations": { ANN_GATEWAY_REF: gateway_ref(spec.gw) },
+        "ownerReferences": [owner_ref(spec.gw, spec.gw_uid)],
+    })
+}
+
+pub fn owner_ref(gw: &ObjectKey, uid: &str) -> Value {
+    json!({
+        "apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "Gateway",
+        "name": gw.name,
+        "uid": uid,
+        "controller": true,
+        "blockOwnerDeletion": true,
+    })
+}
+
+fn probe(path: &str, period: u32, failure: u32) -> Value {
+    json!({
+        "exec": {"command": ["curl", "--fail", "--max-time", "2", format!("http://{OPS_ADDR}{path}")]},
+        "periodSeconds": period,
+        "timeoutSeconds": 3,
+        "failureThreshold": failure,
+        "successThreshold": 1,
+    })
+}
+
+pub fn build(spec: &Spec<'_>) -> Objects {
+    let names = ResourceNames::for_gateway(&spec.gw.namespace, &spec.gw.name);
+    let sel = selector_labels(spec.gw);
+    let labels = all_labels(spec.gw);
+    let ns = &spec.gw.namespace;
+
+    let service_account = json!({
+        "apiVersion": "v1", "kind": "ServiceAccount",
+        "metadata": meta(spec, &names.service_account),
+    });
+
+    let role = json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
+        "metadata": meta(spec, &names.role),
+        "rules": [
+            {"apiGroups": [""], "resources": ["secrets"],
+             "resourceNames": [names.config_secret], "verbs": ["get", "list", "watch"]},
+            {"apiGroups": [""], "resources": ["configmaps"],
+             "resourceNames": [names.status_configmap], "verbs": ["get", "patch"]},
+        ],
+    });
+
+    let role_binding = json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+        "metadata": meta(spec, &names.role_binding),
+        "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": names.role},
+        "subjects": [{"kind": "ServiceAccount", "name": names.service_account, "namespace": ns}],
+    });
+
+    let status_configmap = json!({
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": meta(spec, &names.status_configmap),
+    });
+
+    let svc_ports: Vec<Value> = spec
+        .ports
+        .iter()
+        .map(|p| {
+            json!({"name": p.name, "port": p.port, "targetPort": p.port, "protocol": p.protocol})
+        })
+        .collect();
+    let service = json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": meta(spec, &names.service),
+        "spec": {"type": spec.service_type, "selector": sel, "ports": svc_ports},
+    });
+
+    let container_ports: Vec<Value> = spec
+        .ports
+        .iter()
+        .map(|p| json!({"containerPort": p.port, "protocol": p.protocol}))
+        .collect();
+    let mut pod_labels = labels.clone();
+    pod_labels.extend(sel.clone());
+    let deployment = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": meta(spec, &names.deployment),
+        "spec": {
+            "replicas": spec.replicas,
+            "selector": {"matchLabels": sel},
+            "strategy": {"type": "RollingUpdate",
+                         "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
+            "template": {
+                "metadata": {
+                    "labels": pod_labels,
+                    "annotations": {
+                        ANN_LISTENER_HASH: spec.listener_hash,
+                        ANN_GATEWAY_REF: gateway_ref(spec.gw),
+                    },
+                },
+                "spec": {
+                    "serviceAccountName": names.service_account,
+                    "automountServiceAccountToken": true,
+                    "terminationGracePeriodSeconds": 45,
+                    "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 65532,
+                        "runAsGroup": 65532,
+                        "seccompProfile": {"type": "RuntimeDefault"},
+                        "sysctls": [{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}],
+                    },
+                    "containers": [{
+                        "name": "ferrum",
+                        "image": spec.image,
+                        "args": ["run",
+                                 "--kubernetes-secret", format!("{ns}/{}", names.config_secret),
+                                 "--kubernetes-status", format!("{ns}/{}", names.status_configmap)],
+                        "env": [
+                            {"name": "FERRUM_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+                            {"name": "FERRUM_POD_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
+                            {"name": "FERRUM_POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
+                            {"name": "FERRUM_METRICS_ADDR", "value": OPS_ADDR},
+                            {"name": "FERRUM_SHUTDOWN_GRACE_MS", "value": "30000"},
+                        ],
+                        "ports": container_ports,
+                        "securityContext": {
+                            "allowPrivilegeEscalation": false,
+                            "readOnlyRootFilesystem": true,
+                            "capabilities": {"drop": ["ALL"]},
+                        },
+                        "resources": {"requests": {"cpu": "25m", "memory": "48Mi"}},
+                        "volumeMounts": [{"name": "run", "mountPath": MOUNT_PATH}],
+                        "readinessProbe": probe("/readyz", 2, 3),
+                        "startupProbe": probe("/readyz", 1, 60),
+                        "livenessProbe": probe("/healthz", 10, 3),
+                        "lifecycle": {"preStop": {"exec": {"command": ["sleep", "2"]}}},
+                    }],
+                    "volumes": [{"name": "run",
+                                 "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}}],
+                },
+            },
+        },
+    });
+
+    let pdb = (spec.replicas >= 2).then(|| {
+        json!({
+            "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+            "metadata": meta(spec, &names.pdb),
+            "spec": {"minAvailable": 1, "selector": {"matchLabels": selector_labels(spec.gw)}},
+        })
+    });
+
+    Objects {
+        names,
+        service_account,
+        role,
+        role_binding,
+        status_configmap,
+        service,
+        deployment,
+        pdb,
+    }
+}
+
+/// Body of the per-Gateway config Secret. `data` comes from `encode_secret`. The key material in it
+/// never leaves this object: annotations only mirror revision and digest.
+pub fn config_secret(
+    gw: &ObjectKey,
+    gw_uid: &str,
+    names: &ResourceNames,
+    meta_rec: &SecretMeta,
+    data: BTreeMap<String, Vec<u8>>,
+    resource_version: Option<&str>,
+) -> Value {
+    let spec = Spec {
+        gw,
+        gw_uid,
+        image: "",
+        replicas: 0,
+        service_type: "",
+        listener_hash: "",
+        ports: &[],
+    };
+    let mut md = meta(&spec, &names.config_secret);
+    md["annotations"][ANN_REVISION] = json!(meta_rec.revision.to_string());
+    md["annotations"][ANN_DIGEST] = json!(meta_rec.digest);
+    if let Some(rv) = resource_version {
+        md["resourceVersion"] = json!(rv);
+    }
+    let data: BTreeMap<String, ByteString> =
+        data.into_iter().map(|(k, v)| (k, ByteString(v))).collect();
+    json!({
+        "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+        "metadata": md,
+        "data": data,
+    })
+}
+
+/// Stable-within-a-process fingerprint of a desired object, used to skip no-op applies.
+pub fn body_hash(v: &Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.to_string().hash(&mut h);
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gw() -> ObjectKey {
+        ObjectKey {
+            namespace: "apps".into(),
+            name: "web".into(),
+        }
+    }
+
+    fn ports() -> Vec<ServicePort> {
+        vec![
+            ServicePort {
+                name: "p80".into(),
+                port: 80,
+                protocol: "TCP".into(),
+            },
+            ServicePort {
+                name: "p443".into(),
+                port: 443,
+                protocol: "TCP".into(),
+            },
+        ]
+    }
+
+    fn objects(replicas: i32, lh: &str) -> Objects {
+        let g = gw();
+        let p = ports();
+        build(&Spec {
+            gw: &g,
+            gw_uid: "uid-1",
+            image: "ferrum:test",
+            replicas,
+            service_type: "ClusterIP",
+            listener_hash: lh,
+            ports: &p,
+        })
+    }
+
+    #[test]
+    fn fr16_every_object_is_labelled_annotated_and_owned() {
+        let o = objects(2, "h1");
+        let mut all = vec![
+            &o.service_account,
+            &o.role,
+            &o.role_binding,
+            &o.status_configmap,
+            &o.service,
+            &o.deployment,
+        ];
+        if let Some(p) = &o.pdb {
+            all.push(p);
+        }
+        for v in all {
+            let m = &v["metadata"];
+            assert_eq!(m["namespace"], "apps");
+            assert_eq!(m["labels"][LABEL_MANAGED_BY], "ferrum-controller");
+            assert_eq!(m["labels"][LABEL_GATEWAY_HASH], gateway_hash("apps", "web"));
+            assert_eq!(m["labels"][LABEL_GATEWAY_NAME], "web");
+            assert_eq!(m["annotations"][ANN_GATEWAY_REF], "apps/web");
+            assert_eq!(m["ownerReferences"][0]["kind"], "Gateway");
+            assert_eq!(m["ownerReferences"][0]["uid"], "uid-1");
+            assert_eq!(m["ownerReferences"][0]["blockOwnerDeletion"], true);
+            assert!(m["name"].as_str().is_some_and(|n| n.len() <= 63));
+        }
+    }
+
+    #[test]
+    fn fr16_deployment_follows_design_section_9() {
+        let o = objects(2, "h1");
+        let d = &o.deployment;
+        assert_eq!(d["spec"]["replicas"], 2);
+        assert_eq!(d["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"], 0);
+        assert_eq!(d["spec"]["strategy"]["rollingUpdate"]["maxSurge"], 1);
+        let t = &d["spec"]["template"];
+        assert_eq!(t["metadata"]["annotations"][ANN_LISTENER_HASH], "h1");
+        let ps = &t["spec"];
+        assert_eq!(ps["terminationGracePeriodSeconds"], 45);
+        assert_eq!(ps["securityContext"]["runAsNonRoot"], true);
+        assert_eq!(ps["securityContext"]["runAsUser"], 65532);
+        assert_eq!(
+            ps["securityContext"]["seccompProfile"]["type"],
+            "RuntimeDefault"
+        );
+        assert_eq!(
+            ps["securityContext"]["sysctls"][0]["name"],
+            "net.ipv4.ip_unprivileged_port_start"
+        );
+        assert_eq!(ps["automountServiceAccountToken"], true);
+        let c = &ps["containers"][0];
+        assert_eq!(c["image"], "ferrum:test");
+        assert_eq!(c["securityContext"]["readOnlyRootFilesystem"], true);
+        assert_eq!(c["securityContext"]["capabilities"]["drop"][0], "ALL");
+        assert_eq!(c["securityContext"]["allowPrivilegeEscalation"], false);
+        let args: Vec<&str> = c["args"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(args[0], "run");
+        assert_eq!(args[1], "--kubernetes-secret");
+        assert_eq!(args[2], format!("apps/{}", o.names.config_secret));
+        assert_eq!(args[3], "--kubernetes-status");
+        assert_eq!(args[4], format!("apps/{}", o.names.status_configmap));
+        let env = c["env"].as_array().cloned().unwrap_or_default();
+        let has = |n: &str| env.iter().any(|e| e["name"] == n);
+        assert!(has("FERRUM_POD_NAME") && has("FERRUM_POD_NAMESPACE") && has("FERRUM_POD_UID"));
+        assert!(
+            env.iter()
+                .any(|e| e["name"] == "FERRUM_METRICS_ADDR" && e["value"] == "127.0.0.1:9090")
+        );
+        assert!(
+            env.iter()
+                .any(|e| e["name"] == "FERRUM_SHUTDOWN_GRACE_MS" && e["value"] == "30000")
+        );
+        assert_eq!(c["readinessProbe"]["periodSeconds"], 2);
+        assert_eq!(c["startupProbe"]["failureThreshold"], 60);
+        assert_eq!(c["livenessProbe"]["periodSeconds"], 10);
+        assert_eq!(c["readinessProbe"]["exec"]["command"][0], "curl");
+        assert_eq!(c["lifecycle"]["preStop"]["exec"]["command"][0], "sleep");
+        assert_eq!(c["resources"]["requests"]["cpu"], "25m");
+        assert_eq!(c["resources"]["requests"]["memory"], "48Mi");
+        let vol = &ps["volumes"][0];
+        assert_eq!(vol["emptyDir"]["medium"], "Memory");
+        assert_eq!(vol["emptyDir"]["sizeLimit"], "64Mi");
+        assert_eq!(c["volumeMounts"][0]["mountPath"], "/run/ferrum");
+        // selector is a subset of pod labels and does not carry the (changeable) listener hash
+        let sel = d["spec"]["selector"]["matchLabels"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        for (k, v) in sel {
+            assert_eq!(t["metadata"]["labels"][&k], v);
+        }
+    }
+
+    #[test]
+    fn fr16_listener_hash_only_changes_the_pod_template_annotation() {
+        let a = objects(2, "h1");
+        let b = objects(2, "h2");
+        assert_ne!(body_hash(&a.deployment), body_hash(&b.deployment));
+        assert_eq!(body_hash(&a.service), body_hash(&b.service));
+        assert_eq!(body_hash(&a.role), body_hash(&b.role));
+    }
+
+    #[test]
+    fn fr16_data_plane_role_is_scoped_by_resource_names() {
+        let o = objects(1, "h");
+        let rules = o.role["rules"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["resources"][0], "secrets");
+        assert_eq!(rules[0]["resourceNames"][0], o.names.config_secret);
+        assert_eq!(rules[0]["verbs"], json!(["get", "list", "watch"]));
+        assert_eq!(rules[1]["resources"][0], "configmaps");
+        assert_eq!(rules[1]["resourceNames"][0], o.names.status_configmap);
+        assert_eq!(rules[1]["verbs"], json!(["get", "patch"]));
+        assert_eq!(
+            o.role_binding["subjects"][0]["name"],
+            o.names.service_account
+        );
+        assert_eq!(o.role_binding["roleRef"]["name"], o.names.role);
+    }
+
+    #[test]
+    fn fr16_pdb_only_with_two_or_more_replicas() {
+        assert!(objects(1, "h").pdb.is_none());
+        let p = objects(2, "h").pdb.unwrap_or_default();
+        assert_eq!(p["spec"]["minAvailable"], 1);
+    }
+
+    #[test]
+    fn fr16_service_exposes_each_listener_port() {
+        let o = objects(1, "h");
+        let ports = o.service["spec"]["ports"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[1]["port"], 443);
+        assert_eq!(ports[1]["targetPort"], 443);
+        assert_eq!(o.service["spec"]["type"], "ClusterIP");
+        assert!(o.service["spec"].get("clusterIP").is_none());
+    }
+
+    #[test]
+    fn fr16_config_secret_round_trips_through_the_contract() {
+        use ferrum_k8s_contract::{Asset, FORMAT, decode_secret, digest, encode_secret};
+        let config = ferrum_model::Config {
+            api_version: "ferrum.io/v1alpha1".into(),
+            listeners: vec![],
+            routes: vec![],
+            upstreams: vec![],
+            limits: Default::default(),
+            admin: None,
+            telemetry: None,
+        };
+        let assets = vec![Asset::new(b"-----BEGIN PRIVATE KEY-----sentinel".to_vec())];
+        let json = serde_json::to_vec(&config).unwrap_or_default();
+        let meta_rec = SecretMeta {
+            format: FORMAT,
+            revision: 7,
+            digest: digest(&json, &assets),
+            listener_hash: "lh".into(),
+            generation: 3,
+        };
+        let data = encode_secret(&meta_rec, &config, &assets).expect("encode");
+        let g = gw();
+        let names = ResourceNames::for_gateway("apps", "web");
+        let body = config_secret(&g, "uid-1", &names, &meta_rec, data, Some("42"));
+        assert_eq!(body["metadata"]["resourceVersion"], "42");
+        assert_eq!(body["metadata"]["annotations"][ANN_REVISION], "7");
+        // key bytes appear nowhere but in `data` (base64)
+        let mut no_data = body.clone();
+        no_data["data"] = Value::Null;
+        assert!(!no_data.to_string().contains("sentinel"));
+        // parse back as the typed Secret and decode
+        let typed: k8s_openapi::api::core::v1::Secret =
+            serde_json::from_value(body).expect("typed");
+        let raw: BTreeMap<String, Vec<u8>> = typed
+            .data
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| (k, v.0))
+            .collect();
+        let dec = decode_secret(&raw).expect("decode");
+        assert_eq!(dec.meta.revision, 7);
+        assert_eq!(dec.assets.len(), 1);
+    }
+}

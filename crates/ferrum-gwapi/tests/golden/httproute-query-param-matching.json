@@ -1,0 +1,272 @@
+{
+  "gateway-conformance-infra/same-namespace": {
+    "assetCount": 0,
+    "ferrumRoutes": [
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r0m0/p80/*",
+        "listener": "p80",
+        "order": 0,
+        "pathPrefix": "/",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "whale"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r1m0/p80/*",
+        "listener": "p80",
+        "order": 100,
+        "pathPrefix": "/",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "dolphin"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r2m0/p80/*",
+        "listener": "p80",
+        "order": 200,
+        "pathPrefix": "/",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "dolphin"
+          },
+          {
+            "name": "color",
+            "value": "blue"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r2m1/p80/*",
+        "listener": "p80",
+        "order": 201,
+        "pathPrefix": "/",
+        "queryMatches": [
+          {
+            "name": "ANIMAL",
+            "value": "Whale"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r3m0/p80/*",
+        "listener": "p80",
+        "order": 300,
+        "pathPrefix": "/path1",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "whale"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "one"
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r4m0/p80/*",
+        "listener": "p80",
+        "order": 400,
+        "pathPrefix": "/",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "whale"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "two"
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r5m0/p80/*",
+        "listener": "p80",
+        "order": 500,
+        "pathPrefix": "/path2",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "whale"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r6m0/p80/*",
+        "listener": "p80",
+        "order": 600,
+        "pathPrefix": "/path3",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "shark"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "three"
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r6m1/p80/*",
+        "listener": "p80",
+        "order": 601,
+        "pathPrefix": "/path4",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "kraken"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r7m0/p80/*",
+        "listener": "p80",
+        "order": 700,
+        "pathPrefix": "/path5",
+        "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
+      },
+      {
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r8m0/p80/*",
+        "listener": "p80",
+        "order": 800,
+        "pathPrefix": "/",
+        "queryMatches": [
+          {
+            "name": "animal",
+            "value": "hydra"
+          }
+        ],
+        "upstream": "gateway-conformance-infra/infra-backend-v2:8080"
+      },
+      {
+        "headerMatches": [
+          {
+            "name": "version",
+            "value": "four"
+          }
+        ],
+        "host": "*",
+        "id": "gateway-conformance-infra/query-param-matching/r9m0/p80/*",
+        "listener": "p80",
+        "order": 900,
+        "pathPrefix": "/",
+        "upstream": "gateway-conformance-infra/infra-backend-v3:8080"
+      }
+    ],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 1,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [
+      {
+        "parents": [
+          {
+            "conditions": [
+              "Accepted=True/Accepted",
+              "ResolvedRefs=True/ResolvedRefs"
+            ],
+            "parentRef": {
+              "name": "same-namespace"
+            }
+          }
+        ],
+        "route": "gateway-conformance-infra/query-param-matching"
+      }
+    ],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": [
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.7.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v1:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.8.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v2:8080",
+        "tls": false
+      },
+      {
+        "dynamic": true,
+        "endpoints": [
+          {
+            "address": "10.1.9.1:3000",
+            "weight": 1
+          }
+        ],
+        "id": "gateway-conformance-infra/infra-backend-v3:8080",
+        "tls": false
+      }
+    ]
+  }
+}
