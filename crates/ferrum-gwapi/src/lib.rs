@@ -126,7 +126,39 @@ pub struct ClassOutcome {
     pub supported_features: Vec<String>,
 }
 
+/// `GatewayInfrastructure`: labels and annotations of `Gateway.spec.infrastructure` that the
+/// controller copies to every provisioned object (except the config Secret) and to the pod
+/// template. Reserved keys (see [`is_reserved_infrastructure_key`]) are already removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Infrastructure {
+    pub labels: BTreeMap<String, String>,
+    pub annotations: BTreeMap<String, String>,
+}
+
+/// Keys the controller owns: user input for them is ignored so it can neither break the pod
+/// selector, the ownership bookkeeping nor spoof the Gateway API / Ferrum namespaces.
+pub fn is_reserved_infrastructure_key(key: &str) -> bool {
+    use ferrum_k8s_contract::{
+        ANN_DIGEST, ANN_GATEWAY_REF, ANN_LISTENER_HASH, ANN_REVISION, LABEL_GATEWAY_HASH,
+        LABEL_GATEWAY_NAME, LABEL_MANAGED_BY,
+    };
+    const EXACT: [&str; 7] = [
+        LABEL_MANAGED_BY,
+        LABEL_GATEWAY_HASH,
+        LABEL_GATEWAY_NAME,
+        ANN_GATEWAY_REF,
+        ANN_LISTENER_HASH,
+        ANN_REVISION,
+        ANN_DIGEST,
+    ];
+    EXACT.contains(&key)
+        || key.starts_with("ferrum.io/")
+        || key.starts_with("gateway.networking.k8s.io/")
+}
+
 pub struct GatewayOutcome {
+    /// Sanitized `spec.infrastructure` labels/annotations.
+    pub infrastructure: Infrastructure,
     /// False: class missing or not ours; the controller must not touch anything.
     pub owned: bool,
     /// Complete config; admin None, telemetry None, default limits.

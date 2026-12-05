@@ -40,6 +40,7 @@ class Backend(socketserver.ThreadingTCPServer):
     def __init__(self, tls=None):
         super().__init__((HOST, 0), BackendHandler)
         self.requests = []
+        self.sunk = []  # payload bytes received per /echo/sink request, recorded when the stream ends
         self.lock = Lock()
         if tls:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -79,6 +80,22 @@ class BackendHandler(socketserver.BaseRequestHandler):
             self.server.requests.append(head)
         path = head.split(" ", 2)[1]
         send = self.request.sendall
+        if path.startswith("/echo/sink"):
+            # Answers 200 before the body is read (early response), then counts every payload byte that arrives.
+            send(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            count = body.count(b"z")
+            self.request.settimeout(1.5)
+            try:
+                while True:
+                    chunk = self.request.recv(65536)
+                    if not chunk:
+                        break
+                    count += chunk.count(b"z")
+            except (OSError, ssl.SSLError):
+                pass
+            with self.server.lock:
+                self.server.sunk.append(count)
+            return
         if path.startswith("/dribble"):
             send(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
             for _ in range(20):
@@ -423,12 +440,22 @@ def limits(up, port):
     status, _, _ = raw(port, b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 70000\r\n"
                              b"Connection: close\r\n\r\n")
     assert status == 413, status
-    before = len(seen(up, "POST /echo"))
+    # FR-07 / TDD 5: the gateway never forwards more than maxBodyBytes (65536) and aborts the upstream request on
+    # overflow, even when the upstream has already answered 200 (early response). The upstream must therefore
+    # have received at most the limit; the downstream must not see a completed, accepted exchange of the full body.
+    sunk_before = len(up.sunk)
     chunks = b"".join(b"4000\r\n" + b"z" * 0x4000 + b"\r\n" for _ in range(8)) + b"0\r\n\r\n"
+    status, _, _ = raw(port, b"POST /echo/sink HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
+                             b"Connection: close\r\n\r\n" + chunks)
+    deadline = monotonic() + 4
+    while len(up.sunk) == sunk_before and monotonic() < deadline:
+        sleep(0.05)
+    assert len(up.sunk) > sunk_before, "the upstream never saw the chunked request"
+    assert up.sunk[-1] <= 65536, f"gateway forwarded {up.sunk[-1]} body bytes, above maxBodyBytes"
+    assert status in (None, 413, 200), status  # 200 only if the upstream response was already committed
     status, _, _ = raw(port, b"POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
                              b"Connection: close\r\n\r\n" + chunks)
-    assert status != 200, "chunked body above maxBodyBytes was accepted"
-    del before
+    assert status in (None, 413), status
     # Unterminated header block larger than Pingora's 1 MiB parser ceiling is cut off.
     status, received, elapsed = raw(port, b"GET /echo HTTP/1.1\r\nHost: localhost\r\n" + b"X-A: " + b"a" * (2 << 20),
                                     timeout=5)
@@ -527,13 +554,23 @@ def stalled_reader_frees_slot(port, metrics):
 
 
 def connection_budget(port, metrics):
-    held = [socket.create_connection((HOST, port), timeout=2) for _ in range(3)]
-    sleep(0.2)
+    # Invariant (FR-07): never more than maxConnections (3) are served at once; the rest are closed unserved.
+    # Which connections win a permit depends on accept order, so the test does not assume it.
     before = counter(metrics, "connections_rejected_total")
-    status, received, _ = raw(port, get(), timeout=2)
-    assert status is None and received == b"", "a connection above maxConnections was served"
-    assert counter(metrics, "connections_rejected_total") > before
-    for connection in held:
+    conns = [socket.create_connection((HOST, port), timeout=2) for _ in range(6)]
+    for connection in conns:
+        connection.sendall(get().replace(b"Connection: close\r\n", b""))
+    served = 0
+    for connection in conns:
+        connection.settimeout(1.5)
+        try:
+            if connection.recv(65536).startswith(b"HTTP/1.1 200"):
+                served += 1
+        except OSError:
+            pass
+    assert served == 3, f"{served} connections served concurrently, expected exactly the limit (3)"
+    assert counter(metrics, "connections_rejected_total") - before >= 3, "extra connections were not rejected"
+    for connection in conns:
         connection.close()
     sleep(0.3)
     status, _, _ = raw(port, get())

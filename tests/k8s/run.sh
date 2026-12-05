@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Ferrum v0.3 Kubernetes smoke suite (design section 14, scenarios a-i). Runs against k3d cluster "ferrum" with the
-# chart installed (tests/conformance/k3d-up.sh). Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l
+# Ferrum v0.3 Kubernetes smoke suite (design section 14, scenarios a-m). Runs against k3d cluster "ferrum" with the
+# chart installed (tests/conformance/k3d-up.sh). Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/lib.sh"
 KEEP=0; ONLY=()
-for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-l]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
+for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-m]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
 want() { [ ${#ONLY[@]} -eq 0 ] && return 0; local s; for s in "${ONLY[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 
 gateway_yaml() { # gateway_yaml <name> <listeners-yaml>
@@ -276,6 +276,53 @@ if want l; then
   rev() { KN get secret "$sec" -o jsonpath='{.metadata.annotations.ferrum\.io/revision}'; }
   check "l: revision not inflated by the forged ACK (< 1000)" test "$(rev)" -lt 1000
   check "l: Gateway still Programmed" wait_programmed smoke-a 30s
+fi
+
+# m) live enforcement of the opt-in ACK ValidatingAdmissionPolicy (dataPlane.ackPolicy.enabled). Helm is upgraded with the
+# policy and two data-plane replicas, and restored afterwards. Requests use a pod-bound token of the data-plane ServiceAccount.
+if want m; then
+  log "== m) ACK admission policy, live enforcement"
+  restore_m() { "$HERE/../conformance/install.sh" >/dev/null 2>&1 || log "WARN m: could not restore the default Helm values"; }
+  if ! "$HERE/../conformance/install.sh" --set dataPlane.ackPolicy.enabled=true --set dataPlane.replicas=2 >/dev/null 2>&1; then
+    fail "m: helm upgrade with dataPlane.ackPolicy.enabled=true"
+  else
+    pass "m: helm upgrade with the ACK policy enabled"
+    { gateway_yaml smoke-m "    - {name: http, port: 80, protocol: HTTP}"; echo ---; route_yaml smoke-m smoke-m; } | KN apply -f - >/dev/null
+    check "m: Gateway Programmed with the policy active (controller writes are exempt)" wait_programmed smoke-m
+    dep="$(gw_obj smoke-m deploy)"
+    check "m: Deployment has 2 ready replicas" retry 120 2 ready_is "$dep" 2
+    cm="$(status_cm smoke-m)"
+    pods=($(gw_pods smoke-m)); p1="${pods[0]:-}"; p2="${pods[1]:-}"
+    sa="$(KN get pod "$p1" -o jsonpath='{.spec.serviceAccountName}' 2>/dev/null)"
+    log "   pods: $p1 $p2 serviceAccount: $sa configmap: $cm"
+    check "m: policy binding exists" sh -c "kubectl --context $CTX get validatingadmissionpolicybinding -o name | grep -q ack-keys"
+    if [ -z "$p2" ] || [ -z "$sa" ]; then fail "m: need two data-plane pods and their ServiceAccount (got '$p1' '$p2' '$sa')"; else
+      TOK="$(K -n "$NS" create token "$sa" --bound-object-kind Pod --bound-object-name "$p1" --bound-object-uid "$(KN get pod "$p1" -o jsonpath='{.metadata.uid}')" --duration 600s 2>/dev/null)"
+      PKC="$TMPD/pod-kubeconfig"
+      K config view --raw --minify --flatten > "$PKC"
+      KUBECONFIG="$PKC" kubectl config set-credentials podtok --token="$TOK" >/dev/null
+      KUBECONFIG="$PKC" kubectl config set-context --current --user=podtok >/dev/null
+      PK() { KUBECONFIG="$PKC" kubectl -n "$NS" "$@"; }
+      check "m: token authenticates as the data-plane ServiceAccount" test "$(PK auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null)" = "system:serviceaccount:$NS:$sa"
+      check "m: token carries the pod name" sh -c "KUBECONFIG='$PKC' kubectl auth whoami -o jsonpath='{.status.userInfo.extra}' | grep -q '$p1'"
+      patch_key() { PK patch configmap "$cm" --type=merge -p "{\"data\":{\"$1\":\"$2\"}}"; }
+      neighbour_denied() { ! patch_key "$p2" "forged-by-$p1"; }
+      check "m: writing another pod's ACK key is DENIED" retry 60 2 neighbour_denied
+      out="$(patch_key "$p2" "forged-by-$p1" 2>&1)"; log "   deny message: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+      check "m: the denial comes from the admission policy" sh -c "printf '%s' '$out' | grep -qi 'ack key\|admission policy'"
+      check "m: neighbour key was not changed" sh -c "! kubectl --context $CTX -n $NS get configmap $cm -o jsonpath='{.data.$p2}' | grep -q forged-by"
+      check "m: writing a new key that is not the pod's own is DENIED" sh -c "! KUBECONFIG='$PKC' kubectl -n $NS patch configmap $cm --type=merge -p '{\"data\":{\"invented-pod\":\"x\"}}'"
+      check "m: writing its OWN ACK key is allowed" patch_key "$p1" "own-key-write"
+      check "m: deleting its own key is allowed" PK patch configmap "$cm" --type=merge -p "{\"data\":{\"$p1\":null}}"
+      check "m: deleting a neighbour's key is DENIED" sh -c "! KUBECONFIG='$PKC' kubectl -n $NS patch configmap $cm --type=merge -p '{\"data\":{\"$p2\":null}}'"
+      check "m: removing the managed-by label is DENIED" sh -c "! KUBECONFIG='$PKC' kubectl -n $NS patch configmap $cm --type=merge -p '{\"metadata\":{\"labels\":{\"app.kubernetes.io/managed-by\":null}}}'"
+      check "m: changing the managed-by label is DENIED" sh -c "! KUBECONFIG='$PKC' kubectl -n $NS patch configmap $cm --type=merge -p '{\"metadata\":{\"labels\":{\"app.kubernetes.io/managed-by\":\"someone\"}}}'"
+      check "m: managed-by label still ferrum-controller" test "$(KN get configmap "$cm" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')" = ferrum-controller
+      check "m: Gateway still Programmed" wait_programmed smoke-m 60s
+    fi
+    restore_m
+    check "m: policy removed after restoring the default Helm values" retry 30 1 sh -c "! kubectl --context $CTX get validatingadmissionpolicy -o name | grep -q ack-keys"
+  fi
 fi
 
 if [ "$KEEP" = 0 ]; then K delete namespace "$NS" --wait=false >/dev/null 2>&1; fi

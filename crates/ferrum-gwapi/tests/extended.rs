@@ -37,6 +37,17 @@ fn pick<'a>(
     target: &str,
     headers: &[(&str, &str)],
 ) -> Option<&'a Route> {
+    pick_on(index, "p80", host, method, target, headers)
+}
+
+fn pick_on<'a>(
+    index: &'a RouteIndex,
+    listener: &str,
+    host: &str,
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+) -> Option<&'a Route> {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
@@ -51,7 +62,7 @@ fn pick<'a>(
     let method = Method::from_bytes(method.as_bytes()).unwrap();
     index
         .find_request(
-            "p80",
+            listener,
             &RequestView {
                 authority: host,
                 path,
@@ -390,6 +401,7 @@ fn fr16_ext_http_route_named_route_rule() {
 fn fr16_ext_http_route_parent_ref_port() {
     let view = FixtureView::load("httproute-listener-port-matching.yaml");
     let o = view.translate(INFRA, "httproute-listener-port-matching");
+    let o_ports = view.translate(INFRA, "httproute-listener-port-matching");
     let ports: std::collections::BTreeSet<_> =
         o.config.listeners.iter().map(|l| l.bind.port()).collect();
     assert!(ports.contains(&8080) && ports.contains(&8090), "{ports:?}");
@@ -417,6 +429,21 @@ fn fr16_ext_http_route_parent_ref_port() {
             .routes
             .iter()
             .all(|r| !(r.id.contains("/backend-v3/") && r.listener == "p8080"))
+    );
+    // Request level (the `Host: foo.com:8080` cases of the Go test): the data plane picks the
+    // listener by the connection's port and matches the hostname without the port.
+    let index = RouteIndex::compile(&o_ports.config.routes).unwrap();
+    let go = |listener: &str, host: &str| {
+        backend(pick_on(&index, listener, host, "GET", "/", &[])).map(str::to_owned)
+    };
+    assert_eq!(go("p80", "foo.com").as_deref(), Some(V1));
+    assert_eq!(go("p8080", "foo.com").as_deref(), Some(V2));
+    assert_eq!(go("p8080", "bar.com").as_deref(), Some(V2));
+    assert_eq!(go("p8090", "foo.com").as_deref(), Some(V3));
+    assert_eq!(
+        go("p8090", "bar.com"),
+        None,
+        "listener-5 has no route attached"
     );
     // A parentRef port that no listener serves is not accepted (httproute-invalid-parentref-*-port).
     let view = FixtureView::load("httproute-invalid-parentref-section-name-not-matching-port.yaml");

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use ferrum_gwapi::{ObjectKey, ServicePort};
+use ferrum_gwapi::{Infrastructure, ObjectKey, ServicePort};
 use ferrum_k8s_contract::{
     ANN_DIGEST, ANN_GATEWAY_REF, ANN_LISTENER_HASH, ANN_REVISION, LABEL_GATEWAY_HASH,
     LABEL_GATEWAY_NAME, LABEL_MANAGED_BY, ResourceNames, SecretMeta, gateway_hash,
@@ -24,6 +24,8 @@ pub struct Spec<'a> {
     pub service_type: &'a str,
     pub listener_hash: &'a str,
     pub ports: &'a [ServicePort],
+    /// `Gateway.spec.infrastructure` (GatewayInfrastructure); already stripped of reserved keys.
+    pub infra: &'a Infrastructure,
 }
 
 pub struct Objects {
@@ -49,8 +51,15 @@ pub fn selector_labels(gw: &ObjectKey) -> BTreeMap<String, String> {
     l
 }
 
-fn all_labels(gw: &ObjectKey) -> BTreeMap<String, String> {
-    let mut l = selector_labels(gw);
+/// User infrastructure labels first, the controller's own on top: ours always win.
+fn all_labels(gw: &ObjectKey, infra: &Infrastructure) -> BTreeMap<String, String> {
+    let mut l: BTreeMap<String, String> = infra
+        .labels
+        .iter()
+        .filter(|(k, _)| !ferrum_gwapi::is_reserved_infrastructure_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    l.extend(selector_labels(gw));
     if gw.name.len() <= 63 {
         l.insert(LABEL_GATEWAY_NAME.to_string(), gw.name.clone());
     }
@@ -61,12 +70,26 @@ pub fn gateway_ref(gw: &ObjectKey) -> String {
     format!("{}/{}", gw.namespace, gw.name)
 }
 
+/// User infrastructure annotations plus the controller's `extra` ones (which win).
+fn all_annotations(infra: &Infrastructure, extra: &[(&str, String)]) -> BTreeMap<String, String> {
+    let mut a: BTreeMap<String, String> = infra
+        .annotations
+        .iter()
+        .filter(|(k, _)| !ferrum_gwapi::is_reserved_infrastructure_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in extra {
+        a.insert((*k).to_string(), v.clone());
+    }
+    a
+}
+
 fn meta(spec: &Spec<'_>, name: &str) -> Value {
     json!({
         "name": name,
         "namespace": spec.gw.namespace,
-        "labels": all_labels(spec.gw),
-        "annotations": { ANN_GATEWAY_REF: gateway_ref(spec.gw) },
+        "labels": all_labels(spec.gw, spec.infra),
+        "annotations": all_annotations(spec.infra, &[(ANN_GATEWAY_REF, gateway_ref(spec.gw))]),
         "ownerReferences": [owner_ref(spec.gw, spec.gw_uid)],
     })
 }
@@ -95,7 +118,7 @@ fn probe(path: &str, period: u32, failure: u32) -> Value {
 pub fn build(spec: &Spec<'_>) -> Objects {
     let names = ResourceNames::for_gateway(&spec.gw.namespace, &spec.gw.name);
     let sel = selector_labels(spec.gw);
-    let labels = all_labels(spec.gw);
+    let labels = all_labels(spec.gw, spec.infra);
     let ns = &spec.gw.namespace;
 
     let service_account = json!({
@@ -157,10 +180,10 @@ pub fn build(spec: &Spec<'_>) -> Objects {
             "template": {
                 "metadata": {
                     "labels": pod_labels,
-                    "annotations": {
-                        ANN_LISTENER_HASH: spec.listener_hash,
-                        ANN_GATEWAY_REF: gateway_ref(spec.gw),
-                    },
+                    "annotations": all_annotations(spec.infra, &[
+                        (ANN_LISTENER_HASH, spec.listener_hash.to_string()),
+                        (ANN_GATEWAY_REF, gateway_ref(spec.gw)),
+                    ]),
                 },
                 "spec": {
                     "serviceAccountName": names.service_account,
@@ -244,6 +267,8 @@ pub fn config_secret(
         service_type: "",
         listener_hash: "",
         ports: &[],
+        // The Secret holds TLS keys: user labels/annotations (replicators, backup tools) stay off it.
+        infra: &Infrastructure::default(),
     };
     let mut md = meta(&spec, &names.config_secret);
     md["annotations"][ANN_REVISION] = json!(meta_rec.revision.to_string());
@@ -304,6 +329,7 @@ mod tests {
             service_type: "ClusterIP",
             listener_hash: lh,
             ports: &p,
+            infra: &Infrastructure::default(),
         })
     }
 
@@ -428,6 +454,118 @@ mod tests {
             o.names.service_account
         );
         assert_eq!(o.role_binding["roleRef"]["name"], o.names.role);
+    }
+
+    fn objects_with_infra(infra: &Infrastructure) -> Objects {
+        let g = gw();
+        let p = ports();
+        build(&Spec {
+            gw: &g,
+            gw_uid: "uid-1",
+            image: "ferrum:test",
+            replicas: 2,
+            service_type: "ClusterIP",
+            listener_hash: "h1",
+            ports: &p,
+            infra,
+        })
+    }
+
+    fn infra() -> Infrastructure {
+        Infrastructure {
+            labels: [("team", "web"), ("app.kubernetes.io/managed-by", "evil")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            annotations: [
+                ("example.com/owner", "me"),
+                ("ferrum.io/gateway", "other/gw"),
+                ("ferrum.io/listener-hash", "evil"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn fr16_infra_labels_and_annotations_reach_every_object_and_the_pod_template() {
+        // GatewayInfrastructure
+        let o = objects_with_infra(&infra());
+        let mut all = vec![
+            &o.service_account,
+            &o.role,
+            &o.role_binding,
+            &o.status_configmap,
+            &o.service,
+            &o.deployment,
+        ];
+        if let Some(p) = &o.pdb {
+            all.push(p);
+        }
+        for v in all {
+            let m = &v["metadata"];
+            assert_eq!(m["labels"]["team"], "web", "{}", v["kind"]);
+            assert_eq!(m["annotations"]["example.com/owner"], "me", "{}", v["kind"]);
+        }
+        let t = &o.deployment["spec"]["template"]["metadata"];
+        assert_eq!(t["labels"]["team"], "web");
+        assert_eq!(t["annotations"]["example.com/owner"], "me");
+    }
+
+    #[test]
+    fn fr16_infra_reserved_keys_cannot_override_controller_metadata() {
+        let o = objects_with_infra(&infra());
+        let want_hash = gateway_hash("apps", "web");
+        for m in [
+            &o.service["metadata"],
+            &o.deployment["metadata"],
+            &o.deployment["spec"]["template"]["metadata"],
+        ] {
+            assert_eq!(m["labels"][LABEL_MANAGED_BY], "ferrum-controller");
+            assert_eq!(m["labels"][LABEL_GATEWAY_HASH], want_hash);
+            assert_eq!(m["annotations"][ANN_GATEWAY_REF], "apps/web");
+        }
+        assert_eq!(
+            o.deployment["spec"]["template"]["metadata"]["annotations"][ANN_LISTENER_HASH],
+            "h1"
+        );
+        // the selectors never carry user labels
+        assert!(o.service["spec"]["selector"].get("team").is_none());
+        assert!(
+            o.deployment["spec"]["selector"]["matchLabels"]
+                .get("team")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn fr16_infra_never_lands_on_the_config_secret() {
+        let g = gw();
+        let names = ResourceNames::for_gateway("apps", "web");
+        let meta_rec = SecretMeta {
+            format: ferrum_k8s_contract::FORMAT,
+            revision: 1,
+            digest: "d".into(),
+            listener_hash: "l".into(),
+            generation: 1,
+        };
+        let body = config_secret(&g, "uid-1", &names, &meta_rec, BTreeMap::new(), None);
+        assert!(body["metadata"]["labels"].get("team").is_none());
+        assert!(
+            body["metadata"]["annotations"]
+                .get("example.com/owner")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn fr16_infra_change_rolls_the_deployment_and_only_the_metadata_of_the_rest() {
+        let plain = objects(2, "h1");
+        let with = objects_with_infra(&infra());
+        assert_ne!(body_hash(&plain.deployment), body_hash(&with.deployment));
+        // the Service selector and ports are untouched
+        assert_eq!(plain.service["spec"], with.service["spec"]);
     }
 
     #[test]

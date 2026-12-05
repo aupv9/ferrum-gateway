@@ -1,0 +1,38 @@
+{
+  "gateway-conformance-infra/gateway-invalid-parameters-ref": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=False/InvalidParameters",
+      "Programmed=False/Pending"
+    ],
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:80",
+        "name": "p80",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [
+      80
+    ],
+    "upstreams": []
+  }
+}

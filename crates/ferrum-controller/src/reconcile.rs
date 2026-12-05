@@ -410,6 +410,7 @@ impl Reconciler {
             service_type: &self.settings.service_type,
             listener_hash: &outcome.listener_hash,
             ports: &outcome.service_ports,
+            infra: &outcome.infrastructure,
         });
         let Objects { names, .. } = &objs;
 
@@ -940,6 +941,7 @@ mod tests {
         cfg_routes: Vec<ferrum_model::Route>,
         /// Duplicate the first listener (an error no route is to blame for).
         dup_listener: bool,
+        infra: ferrum_gwapi::Infrastructure,
     }
 
     struct H {
@@ -1007,6 +1009,7 @@ mod tests {
             assets.push(Asset::new(t.cert_pem));
         }
         GatewayOutcome {
+            infrastructure: plan.infra.clone(),
             owned: plan.owned,
             listener_hash: listener_hash(&config),
             service_ports: plan
@@ -1132,6 +1135,7 @@ mod tests {
                 tls_secret: None,
                 cfg_routes: vec![],
                 dup_listener: false,
+                infra: Default::default(),
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -1319,6 +1323,59 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(accepted["observedGeneration"], 1);
         assert_eq!(accepted["lastTransitionTime"], "2026-12-04T10:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn fr16_infra_metadata_propagates_through_reconcile_and_follows_changes() {
+        // GatewayInfrastructure: labels/annotations on SA, Service, Deployment + pod template
+        let mut h = start();
+        set_plan(&h, |p| {
+            p.infra.labels.insert("team".into(), "web".into());
+            p.infra
+                .annotations
+                .insert("example.com/owner".into(), "me".into());
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        let n = &h.names;
+        for (kind, name) in [
+            (Kind::ServiceAccount, &n.service_account),
+            (Kind::Service, &n.service),
+            (Kind::Deployment, &n.deployment),
+        ] {
+            let v = h.api.peek(kind, Some(NS), name).unwrap_or_default();
+            assert_eq!(v["metadata"]["labels"]["team"], "web", "{kind:?}");
+            assert_eq!(
+                v["metadata"]["annotations"]["example.com/owner"], "me",
+                "{kind:?}"
+            );
+            assert_eq!(
+                v["metadata"]["labels"]["gateway.networking.k8s.io/gateway-name"],
+                GW
+            );
+        }
+        let dep = h
+            .api
+            .peek(Kind::Deployment, Some(NS), &n.deployment)
+            .unwrap_or_default();
+        assert_eq!(dep["spec"]["template"]["metadata"]["labels"]["team"], "web");
+        // the Secret (TLS keys) stays clean
+        let sec = h
+            .api
+            .peek(Kind::Secret, Some(NS), &n.config_secret)
+            .unwrap_or_default();
+        assert!(sec["metadata"]["labels"].get("team").is_none());
+
+        // a change is applied to the existing objects
+        echo(&mut h);
+        set_plan(&h, |p| {
+            p.infra.labels.insert("team".into(), "edge".into());
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("second");
+        let svc = h
+            .api
+            .peek(Kind::Service, Some(NS), &h.names.service)
+            .unwrap_or_default();
+        assert_eq!(svc["metadata"]["labels"]["team"], "edge");
     }
 
     #[tokio::test]
@@ -1830,6 +1887,7 @@ mod tests {
                 tls_secret: None,
                 cfg_routes: vec![],
                 dup_listener: false,
+                infra: Default::default(),
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),

@@ -574,7 +574,13 @@ impl ProxyHttp for Gateway {
             let Some(location) = location else {
                 return reject(session, 400).await;
             };
-            return respond_redirect(session, redirect.status_code, &location).await;
+            return respond_redirect(
+                session,
+                redirect.status_code,
+                &location,
+                ctx.policy.as_deref(),
+            )
+            .await;
         }
 
         let Some(index) = runtime.pick() else {
@@ -958,12 +964,22 @@ async fn reject_policy(session: &mut Session, outcome: &PolicyOutcome) -> Result
     Ok(true)
 }
 
-async fn respond_redirect(session: &mut Session, status: u16, location: &str) -> Result<bool> {
+/// Answer a `RequestRedirect`. The route's `ResponseHeaderModifier` also applies to the redirect response
+/// (Gateway API allows it alongside `RequestRedirect`; FR-16 finding R2-1).
+async fn respond_redirect(
+    session: &mut Session,
+    status: u16,
+    location: &str,
+    policy: Option<&RoutePolicy>,
+) -> Result<bool> {
     let mut response = ResponseHeader::build(status, Some(3))?;
     if response.insert_header("location", location).is_err() {
         return reject(session, 500).await;
     }
     response.insert_header("content-length", "0")?;
+    if let Some(policy) = policy {
+        policy.response.apply_response(&mut response);
+    }
     if !session.is_body_empty() {
         session.set_keepalive(None);
     }

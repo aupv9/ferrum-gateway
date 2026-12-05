@@ -1,34 +1,14 @@
-# Candidate Extended features for the GATEWAY-HTTP profile (Gateway API v1.7.0 feature names).
-# NOT claimed: tests/conformance/features.txt stays authoritative. The Integrate phase moves a name
-# to features.txt (and to the controller's supported-features option) only after the conformance
-# run on k3d passes every test of that feature in the same run (design 14.1).
-# Unit/golden evidence per name: cargo test -p ferrum-gwapi --test extended (fr16_ext_*),
-# cargo test -p ferrum-router (fr16_ext_listener_isolation_*), cargo test -p ferrum-proxy --lib fr16_ext,
-# tests/integration/v03_routes_smoke.py.
-HTTPRouteQueryParamMatching
-HTTPRouteMethodMatching
-HTTPRouteResponseHeaderModification
-HTTPRouteBackendRequestHeaderModification
-HTTPRoutePathRedirect
-HTTPRouteSchemeRedirect
-HTTPRoutePortRedirect
-HTTPRouteHostRewrite
-HTTPRoutePathRewrite
-HTTPRoute303RedirectStatusCode
-HTTPRoute307RedirectStatusCode
-HTTPRoute308RedirectStatusCode
-HTTPRouteRequestTimeout
-HTTPRouteNamedRouteRule
-HTTPRouteParentRefPort
-GatewayPort8080
-GatewayHTTPListenerIsolation
-HTTPRouteBackendProtocolH2C
-HTTPRouteBackendProtocolWebSocket
+# Extended features that are candidates but not yet claimed: none.
+# All 20 former candidates are CLAIMED in features.txt after two consecutive full-profile passes
+# (reports ferrum-20261205-082342.yaml and ferrum-20261205-082457.yaml). features.txt is authoritative;
+# a name moves there (and to Helm controller.supportedFeatures) only after two consecutive full runs pass.
 
 # Not a candidate (reason):
-# GatewayInfrastructure: needs the controller to copy Gateway.spec.infrastructure labels/annotations to the
-#   generated Service/ServiceAccount/Deployment/pod template and to implement parametersRef statuses
-#   (ferrum-controller, outside lane G).
+# GatewayInfrastructure is a candidate since the controller copies Gateway.spec.infrastructure labels/annotations
+#   to every provisioned object except the config Secret (TLS keys) and to the pod template, drops reserved keys
+#   (ferrum.io/*, gateway.networking.k8s.io/*, app.kubernetes.io/managed-by) and answers any parametersRef with
+#   Accepted=False/InvalidParameters. Evidence: cargo test -p ferrum-gwapi --test infrastructure,
+#   cargo test -p ferrum-controller --lib fr16_infra. Needs a cluster run before claiming.
 # HTTPRouteBackendTimeout, HTTPRouteRetryCodes, HTTPRouteRetryConnectionError: backendRequest timeout and
 #   rule retry are answered with a 500 rule (unsupported), see docs/ACCEPTANCE.md section 5.
 # HTTPRouteRequestMirror, HTTPRouteRequestMultipleMirrors, HTTPRouteRequestPercentageMirror, HTTPRouteCORS,

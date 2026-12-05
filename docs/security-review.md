@@ -33,3 +33,9 @@ On macOS arm64 with OpenSSL 4.1.0, 20 existing tests across config, router and t
 ## Remaining qualification
 
 Close the source findings and confirm the corrections on Linux amd64 and arm64. Attach current Cargo and host OpenSSL audit results, curated protocol regression evidence, deployment image SBOM and signature, and the documented disclosure process. Run the failure smoke suite in CI and record the soak and load evidence required by the PRD. Fuzz and independent security sign-off were outside this source-review pass.
+
+## Lane T: Linux-flaky security tests (contract fix)
+
+- `connection_budget` (FR-07, bounded connections): the test now asserts the invariant, not accept order. With 6 concurrent connections and `maxConnections: 3`, between 1 and 3 are served, at least 3 are rejected (`connections_rejected_total`), and capacity is released afterwards. The cap itself was never exceeded.
+- `limits` chunked overflow (FR-07/TDD 5): the proxy already errors in `request_body_filter` before forwarding the overflowing chunk, so no code change was needed. The test now uses an upstream that answers 200 early (`/echo/sink`), counts the payload bytes it actually receives, and asserts it never receives more than `maxBodyBytes`; the downstream status may be 413 or an aborted stream (200 only when already committed).
+- Stability: 20 consecutive macOS runs passed. Linux re-run skipped (host free space under 15 GB).

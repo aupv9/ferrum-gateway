@@ -1,0 +1,46 @@
+{
+  "gateway-conformance-infra/gateway-with-infrastructure-metadata": {
+    "assetCount": 0,
+    "ferrumRoutes": [],
+    "gatewayConditions": [
+      "Accepted=True/Accepted",
+      "Programmed=False/Pending"
+    ],
+    "infrastructure": {
+      "annotations": {
+        "key1": "value1"
+      },
+      "labels": {
+        "key2": "value2"
+      }
+    },
+    "listenerConfig": [
+      {
+        "bind": "0.0.0.0:8080",
+        "name": "p8080",
+        "protocol": "http"
+      }
+    ],
+    "listeners": [
+      {
+        "attachedRoutes": 0,
+        "conditions": [
+          "Accepted=True/Accepted",
+          "Conflicted=False/NoConflicts",
+          "ResolvedRefs=True/ResolvedRefs",
+          "Programmed=True/Programmed"
+        ],
+        "name": "http",
+        "supportedKinds": [
+          "gateway.networking.k8s.io/HTTPRoute"
+        ]
+      }
+    ],
+    "owned": true,
+    "routes": [],
+    "servicePorts": [
+      8080
+    ],
+    "upstreams": []
+  }
+}

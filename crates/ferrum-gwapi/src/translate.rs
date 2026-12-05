@@ -105,6 +105,12 @@ pub(crate) fn translate(
         return out;
     }
     out.owned = true;
+    if let Some(infra) = &gw.spec.infrastructure {
+        out.infrastructure = crate::Infrastructure {
+            labels: sanitize_infra(infra.labels.as_ref()),
+            annotations: sanitize_infra(infra.annotations.as_ref()),
+        };
+    }
 
     let mut ctx = Ctx {
         view,
@@ -320,6 +326,22 @@ pub(crate) fn translate(
             "UnsupportedAddress",
             "spec.addresses is not supported",
         )
+    } else if let Some(r) = gw
+        .spec
+        .infrastructure
+        .as_ref()
+        .and_then(|i| i.parameters_ref.as_ref())
+    {
+        // No parametersRef kind is implemented: every reference is unsupported or unresolvable.
+        cond(
+            "Accepted",
+            false,
+            "InvalidParameters",
+            format!(
+                "spec.infrastructure.parametersRef {}/{} {} is not supported",
+                r.group, r.kind, r.name
+            ),
+        )
     } else if !any_accepted {
         cond(
             "Accepted",
@@ -374,6 +396,14 @@ pub(crate) fn translate(
     out
 }
 
+fn sanitize_infra(map: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
+    map.into_iter()
+        .flatten()
+        .filter(|(k, _)| !k.is_empty() && !crate::is_reserved_infrastructure_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 fn empty_outcome(generation: i64) -> GatewayOutcome {
     GatewayOutcome {
         owned: false,
@@ -386,6 +416,7 @@ fn empty_outcome(generation: i64) -> GatewayOutcome {
             admin: None,
             telemetry: None,
         },
+        infrastructure: crate::Infrastructure::default(),
         assets: Vec::new(),
         listener_hash: String::new(),
         service_ports: Vec::new(),

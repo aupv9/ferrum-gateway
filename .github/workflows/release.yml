@@ -11,9 +11,6 @@ name: Release
 permissions:
   contents: read
 
-env:
-  IMAGE: ghcr.io/${{ github.repository }}
-
 jobs:
   image:
     name: Build, sign and attest
@@ -22,8 +19,10 @@ jobs:
       contents: read
       packages: write     # push to ghcr.io
       id-token: write     # keyless signing (Sigstore OIDC)
-      attestations: write
     steps:
+      # ghcr.io requires a lowercase repository path; github.repository keeps the owner's case.
+      - name: Compute image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false

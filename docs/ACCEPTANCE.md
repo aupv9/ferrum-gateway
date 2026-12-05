@@ -40,7 +40,7 @@ cd ../security && python3 -B security_suite.py ../../target/debug/ferrum   # ALL
 | FR-13 | Local rate limit | Met | `ferrum-policy` ratelimit tests; `policy_smoke.py` (429 + Retry-After + refill) |
 | FR-14 | Admin API, rollback, circuit breaker | Met | `cargo test -p ferrum-admin` (19); `admin_smoke.py`; breaker: `policy_smoke.py`, `balance.rs` tests |
 | FR-15 | WebSocket and gRPC | Met | `cargo test -p ferrum-bin --test fr15` (11). Not claimed: gRPC to TLS upstream, gRPC-Web, RFC 8441 |
-| FR-16 | Kubernetes Gateway API (GatewayClass, Gateway, HTTPRoute, ReferenceGrant), controller, Helm | **Met for the Core GATEWAY-HTTP profile; not production-hardened** (details and open items in sections 3b and 6) | Conformance v1.7.0 GATEWAY-HTTP Core: Passed 40, Failed 0, Skipped 0, "Core tests succeeded", `known-failures.txt` empty. Report: `tests/conformance/reports/v1.7.0/ferrum-20261204-225641.yaml` (lead re-verification from a rebuilt image; earlier: `ferrum-20261204-224824.yaml`, `ferrum-20261204-221641.yaml`, `ferrum-20261204-221746.yaml`). Claimed features: GatewayClass `status.supportedFeatures` = Gateway, HTTPRoute, ReferenceGrant; **no Extended feature is claimed** (`features.txt` lists only these three Core names). Smoke `tests/k8s/run.sh` 48/48 (scenarios a-j). `cargo audit` (from the review run): no vulnerabilities |
+| FR-16 | Kubernetes Gateway API (GatewayClass, Gateway, HTTPRoute, ReferenceGrant), controller, Helm | **Met: GATEWAY-HTTP Core + 20 Extended features** (arm64 k3d evidence; open items in section 5) | Conformance v1.7.0 GATEWAY-HTTP, two consecutive full runs on the final tree: Core 40/0/0 and Extended 24/0/0, "Core tests succeeded. Extended tests succeeded." Reports `tests/conformance/reports/v1.7.0/ferrum-20261205-082342.yaml` and `ferrum-20261205-082457.yaml`; `known-failures.txt` empty. GatewayClass `status.supportedFeatures` = `features.txt` = Helm `controller.supportedFeatures`: Gateway, HTTPRoute, ReferenceGrant + HTTPRouteQueryParamMatching, HTTPRouteMethodMatching, HTTPRouteResponseHeaderModification, HTTPRouteBackendRequestHeaderModification, HTTPRoutePathRedirect, HTTPRouteSchemeRedirect, HTTPRoutePortRedirect, HTTPRouteHostRewrite, HTTPRoutePathRewrite, HTTPRoute303/307/308RedirectStatusCode, HTTPRouteRequestTimeout, HTTPRouteNamedRouteRule, HTTPRouteParentRefPort, GatewayPort8080, GatewayHTTPListenerIsolation, HTTPRouteBackendProtocolH2C, HTTPRouteBackendProtocolWebSocket, GatewayInfrastructure. Smoke `tests/k8s/run.sh` a-m 82/82. `cargo audit`: 0 vulnerabilities |
 
 ## 3. Fixes in this round (from independent review)
 
@@ -96,7 +96,7 @@ Host gate: fmt, clippy -D warnings and `cargo test --workspace --all-features --
 | FR-04: publish/TLS swap not atomic | Documented, not closed (microsecond window under the writer mutex). | n/a |
 | Policy: pre-auth limiter, `jwtClaim` rate-limit key, JWKS max key age, https JWKS test | Fixed and wired through `RoutePolicy::enforce`. Header-keyed buckets are client-chosen unless a trusted proxy sets the header: use `clientIp`, `route` or `jwtClaim`. No policy_smoke case yet for pre-auth/jwtClaim. | `fr13_review_*`, `fr12_review_*` |
 | Supply chain | `cargo audit`: 0 vulnerabilities, 3 unmaintained warnings via Pingora; `cargo deny` clean (`deny.toml`); SBOM script and CI workflows written, CI not executed; image signing not evidenced. See `docs/release.md`. | n/a |
-| Extended features (19 candidates) | Implemented with unit/golden tests, NOT claimed: none has passed two consecutive full-profile cluster runs. `GatewayInfrastructure` not implemented (controller work). `features.txt` unchanged. | `fr16_ext_*` |
+| Extended features (19 candidates) | Implemented; all 19 plus `GatewayInfrastructure` claimed after two consecutive full-profile runs (section 8) | `fr16_ext_*`, conformance reports |
 
 Known failures found by Linux evidence (not fixed): `security_suite.py` `connection_budget` (test assumes first 3 connections win the permit) and `limits` (upstream answers 200 before chunked overflow is detected) fail intermittently; 9 `fr15` tests fail under QEMU amd64 only.
 
@@ -132,7 +132,7 @@ The 3d note above describes the state during the incident. After freeing host di
 | Conformance v1.7.0 GATEWAY-HTTP Core | Passed 40, Failed 0, Skipped 0 (`tests/conformance/reports/v1.7.0/ferrum-20261205-003924.yaml`) |
 | ACK admission policy (`dataPlane.ackPolicy.enabled=true`) | `kubectl apply --dry-run=server` accepted both objects |
 
-Still not done from this round: extended features stay unclaimed (19 candidates in `features-candidates.txt` implemented with unit/golden tests, none run through the conformance suite yet); GatewayInfrastructure; live enforcement test of the ACK policy; multi-arch image + cosign sign/verify; image SBOM; 72 h soak; dedicated-host benchmarks.
+Still not done from this round (later closed in sections 7-8 where noted): extended feature claims and GatewayInfrastructure (closed, section 8); live ACK policy enforcement (closed, smoke `m`); native image SBOM + cosign sign/verify (closed for the native arch, `docs/release.md`); multi-arch image, 72 h soak and dedicated-host benchmarks (still open, section 5).
 
 Previously open items (3, 3b, 3c, 5), status now:
 
@@ -141,11 +141,11 @@ Previously open items (3, 3b, 3c, 5), status now:
 | Fencing, ACK trust, heartbeats, key-cache eviction, admin mTLS/roles/throttle, unix socket, `reload_total`, FR-04 tickets, JWKS/policy items | Closed in code with host tests (3c); k8s smoke a-l green on the cluster (3e) |
 | Whole-config validation | Closed (3d #3) |
 | RBAC least privilege | Closed; live check smoke `k` 13/13 (3e) |
-| ACK admission policy | Chart fixed (3d #2); server-side dry-run accepted by the API server (3e); smoke `l` (controller trust check) passes. Live enforcement of the opt-in policy against a forging pod is **not yet exercised** |
+| ACK admission policy | Chart fixed (3d #2); server-side dry-run accepted by the API server (3e); smoke `l` (controller trust check) passes. Live enforcement verified by smoke `m` (18/18, pod-bound tokens) |
 | `policy_smoke` case for pre-auth limit and `jwtClaim` key | Closed: `policy_smoke.py` cases "pre-auth per-IP limit fires before JWT verification" and "jwtClaim-keyed limit is per verified subject" pass |
 | Intermittent `security_suite` `connection_budget`/`limits` on Linux; `fr15` under QEMU amd64 | **Remaining** (test-assumption issues, documented) |
 | Reload/TLS publish-swap window | Documented residual (microseconds, under the writer mutex) |
-| Extended features (19), `GatewayInfrastructure` | **Remaining**: need cluster runs (two consecutive full-profile passes each); `GatewayInfrastructure` needs controller work |
+| Extended features (19), `GatewayInfrastructure` | Closed: implemented and claimed (section 8) |
 | 72 h soak, dedicated-host benchmarks ([benchmarks/local-indicative.md](benchmarks/local-indicative.md) is indicative only) | **Remaining** |
 | Multi-arch image, cosign sign/verify, image SBOM, registry publishing ([release.md](release.md)) | **Remaining** (scripts and CI written, not executed) |
 
@@ -204,7 +204,7 @@ tests/conformance/k3d-up.sh --no-build --no-helm
 tests/conformance/build-images.sh              # ferrum-gateway:dev (features=kubernetes) + conformance runner, k3d image import
 tests/conformance/install.sh                   # helm upgrade --install ferrum deploy/helm/ferrum-gateway -n ferrum-system
 kubectl --context k3d-ferrum -n ferrum-system rollout restart deploy   # after re-importing the same tag
-tests/k8s/run.sh                               # smoke scenarios a-j; expect "passed=48 failed=0"
+tests/k8s/run.sh                               # smoke scenarios a-m; expect "passed=82 failed=0"
 tests/conformance/run.sh                       # GATEWAY-HTTP Core; expect Passed 40 / Failed 0, rc=0, report saved under reports/v1.7.0/
 cargo test -p ferrum-gwapi -p ferrum-controller -p ferrum-k8s-provider -p ferrum-k8s-contract   # unit and golden tests (no cluster)
 ```
@@ -222,7 +222,7 @@ Final gate results for this round (2026-12-04, macOS arm64):
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
 | `cargo test --workspace --all-features --locked` | 354 passed, 0 failed |
 | Python suites (`standalone`, `health`, `failure`, `lifecycle`, `policy`, `admin`, `otel`, `retry`, `tls_sni`, `v03_routes`, `pingora`, `security_suite`) | all passed |
-| `tests/k8s/run.sh` | passed=48 failed=0 (one WARN in `e`: the controller restored the Secret before the rejected ACK was observed) |
+| `tests/k8s/run.sh` | passed=82 failed=0, scenarios a-m (one WARN may appear in `e`: the controller restored the Secret before the rejected ACK was observed) |
 | `tests/conformance/run.sh` | rc=0, GATEWAY-HTTP Core 40 passed / 0 failed / 0 skipped, report `ferrum-20261204-224824.yaml` |
 
 The k3d cluster `ferrum` is left running with the chart installed (release `ferrum`, namespace `ferrum-system`, two controller replicas).
@@ -231,17 +231,51 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 
 - **v0.4 multi-tenancy**: tenant isolation, quotas, RBAC. Not started.
 - **72-hour soak**: only ~36 min partial runs (no RSS growth seen, inconclusive); the 72 h run is pending.
-- **Linux and benchmark evidence**: all runs are macOS. No dedicated-host benchmarks (`benchmarks/`), no 10k-connection test.
-- **Supply chain**: SBOM/signing CI written but never executed (`docs/release.md`), no fuzzing campaign (only proptests).
+- **Linux and benchmark evidence**: one Linux arm64 container run (3c); security-suite Linux flakes fixed in the test contract but not re-run on Linux; amd64 only via CI (never run). Indicative local benchmark only (`docs/benchmarks/local-indicative.md`); no dedicated-host benchmarks, no 10k-connection test.
+- **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. No fuzzing campaign (only proptests).
 - **Admin**: done (see 3c).
 - **Policy**: no distributed rate limiting (local only).
 - **Protocols**: no gRPC to TLS upstream, no gRPC-Web, no RFC 8441, no HTTP/3.
 - **v0.3 Kubernetes, not done**:
-  - Extended Gateway API features (none claimed; `GatewayHTTPListenerIsolation`, request mirror, CORS, timeouts/retry
-    rules and `RegularExpression` matches are unsupported and answered with `UnsupportedValue` or a 500 rule).
+  - Extended Gateway API features not claimed: request mirror, CORS, retry, backend request timeout, `RegularExpression`
+    matches, static addresses, client-cert validation, BackendTLSPolicy, ListenerSet, GRPCRoute (answered with
+    `UnsupportedValue` or a 500 rule). The 20 claimed features are listed in the FR-16 row.
   - Config reload counter, whole-config validation and fencing: done in code (3c, 3d); k8s smoke and Core 40/40 re-run green (3e).
   - 1k-route / 1k-Gateway soak and any multi-node or multi-arch run (only arm64 k3d was used).
-  - Multi-arch image publishing, image signing, SBOM, a registry: the image is built locally and imported into k3d.
+  - Multi-arch image publishing and a real registry: the image is built locally (native arch) and imported into k3d.
   - Real cloud load-balancer addresses: Gateway `status.addresses` is the Service ClusterIP only.
   - GRPCRoute/TLSRoute/TCPRoute, GAMMA/mesh profile, several GatewayClasses per controller.
-  - `cargo audit` was taken from the review run (0 vulnerabilities, 3 allowed unmaintained warnings through Pingora), not re-run in the final gate.
+  - `cargo audit` / `cargo deny` were run in the hardening round (0 vulnerabilities, 3 allowed unmaintained warnings through Pingora), not re-run in the final gate.
+- **Documented trust decisions** (not defects, by design):
+  - Chunked bodies above `maxBodyBytes`: the gateway never forwards more than the limit and answers 413 while the response is not committed; if the upstream already answered (committed), the client may see that status and the stream is cut. `security_suite.py` `limits` asserts the bytes the upstream received.
+  - `Gateway.spec.infrastructure` labels/annotations (minus reserved `ferrum.io/*`, `gateway.networking.k8s.io/*`, managed-by keys) are copied onto provisioned objects including the pod template; the Gateway owner is trusted for those values. Selectors never use them and the config Secret never receives them.
+  - Route header modifiers are controlled by the route owner; hop-by-hop, Host and framing headers are refused by validation, and the modifiers run after the untrusted forwarded-header strip.
+
+## 7. Cluster round 1 after the extended-conformance work (2026-12-05)
+
+| Check | Result |
+|---|---|
+| fmt, clippy `-D warnings`, `cargo test --workspace --all-features --locked` | clean; 447 passed, 0 failed |
+| Python suites incl. `security_suite.py` | all pass |
+| `tests/k8s/run.sh` a-l (rebuilt image) | passed=64 failed=0 |
+| `tests/k8s/run.sh m` (new): live enforcement of the opt-in ACK ValidatingAdmissionPolicy with a pod-bound token | passed=18 failed=0: neighbour key write/delete denied, invented key denied, own key write/delete allowed, removing or changing the managed-by label denied; Helm restored afterwards |
+| Conformance, GATEWAY-HTTP, all 20 extended features claimed, run 1 | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-010141.yaml`) |
+| Conformance, same claims, run 2 (consecutive) | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-010316.yaml`) |
+
+Claimed (features.txt, Helm `controller.supportedFeatures`, GatewayClass status): the 19 earlier candidates plus
+`GatewayInfrastructure`. Evidence is arm64 k3d only. Still not done: see section 5.
+
+## 8. Lead verification after the review fixes (2026-12-05)
+
+The review of section 7 found that a `ResponseHeaderModifier` was dropped on rules using `RequestRedirect` (fixed: the redirect response now applies the route's response header rules; regression `FR-16 R2-1` in `v03_routes_smoke.py`) and that `connection_budget` had been weakened (now requires exactly `maxConnections` served and the rest rejected). Because the redirect fix touches claimed features, everything was re-run on the final tree:
+
+| Check | Result |
+|---|---|
+| fmt, clippy `-D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | 447 passed, 0 failed |
+| Python suites (11) + `pingora_smoke` + `helm_ack_policy` | all pass |
+| `tests/security/security_suite.py` (macOS) | 15/15 consecutive runs pass |
+| `tests/k8s/run.sh` a-m (rebuilt image, controllers restarted) | passed=82 failed=0 |
+| Conformance run 1, all 23 features claimed | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-082342.yaml`) |
+| Conformance run 2 (consecutive) | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-082457.yaml`) |
+| GatewayClass `ferrum` `status.supportedFeatures` | 23 names, equal to `features.txt` and Helm values |

@@ -366,7 +366,7 @@ pub fn summarize(outcome: &GatewayOutcome) -> Value {
             c.reason
         )
     };
-    json!({
+    let mut doc = json!({
         "owned": outcome.owned,
         "gatewayConditions": outcome.gateway.conditions.iter().map(cond).collect::<Vec<_>>(),
         "listeners": outcome.gateway.listeners.iter().map(|l| json!({
@@ -401,7 +401,12 @@ pub fn summarize(outcome: &GatewayOutcome) -> Value {
         }).collect::<Vec<_>>(),
         "upstreams": outcome.config.upstreams.iter().map(|u| serde_json::to_value(u).unwrap()).collect::<Vec<_>>(),
         "assetCount": outcome.assets.len(),
-    })
+    });
+    let infra = &outcome.infrastructure;
+    if !infra.labels.is_empty() || !infra.annotations.is_empty() {
+        doc["infrastructure"] = json!({"labels": infra.labels, "annotations": infra.annotations});
+    }
+    doc
 }
 
 pub fn parent_conditions(outcome: &GatewayOutcome, ns: &str, route: &str) -> Vec<String> {

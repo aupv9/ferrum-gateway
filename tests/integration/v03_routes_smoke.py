@@ -125,6 +125,9 @@ def config(port, servers):
             "set": [{"name": "x-set", "value": "set"}, {"name": "x-over", "value": "new"}],
             "add": [{"name": "x-add", "value": "one"}, {"name": "x-add", "value": "two"}],
             "remove": ["x-drop"]}}),
+        # FR-16 R2-1: ResponseHeaderModifier also applies to a RequestRedirect response
+        route("x-redir-hdr", pathPrefix="/x/redir-hdr", redirect={"statusCode": 302}, headers={"response": {
+            "set": [{"name": "x-set", "value": "set"}], "add": [{"name": "x-add", "value": "one"}]}}),
         route("x-timeout", pathPrefix="/x/timeout", upstream="base", timeoutMs=500),
         route("x-no-timeout", pathPrefix="/x/slow-ok", upstream="base"),
     ]
@@ -208,6 +211,10 @@ def check_extended(port):
     assert response.getheader("x-add") == "one, two", response.getheader("x-add")
     assert response.getheader("x-drop") is None
     print("PASS HTTPRouteResponseHeaderModification set/add/remove")
+    got, _, response = request(port, "/x/redir-hdr/a")
+    assert got == 302 and response.getheader("location"), (got, response.getheader("location"))
+    assert response.getheader("x-set") == "set" and response.getheader("x-add") == "one"
+    print("PASS FR-16 R2-1 ResponseHeaderModifier applied to RequestRedirect responses")
     started = time.monotonic()
     got, _, _ = request(port, "/x/timeout?delay=2")
     elapsed = time.monotonic() - started

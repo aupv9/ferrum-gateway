@@ -71,6 +71,8 @@ const SCENARIOS: &[&str] = &[
     "httproute-redirect-port",
     "httproute-redirect-scheme",
     "httproute-timeout-request",
+    "gateway-infrastructure",
+    "gateway-invalid-parameters-ref",
 ];
 
 fn golden_path(name: &str) -> std::path::PathBuf {
