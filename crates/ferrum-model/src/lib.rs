@@ -514,6 +514,11 @@ pub struct RetryPolicy {
     /// Retry budget as a percentage of recent requests (1..=100).
     #[serde(default = "default_retry_budget_percent")]
     pub budget_percent: u32,
+    /// Retry floor: retries per second per upstream that are allowed even when the percentage
+    /// budget is spent (0..=`MAX_RETRY_FLOOR_PER_SECOND`, default 0 = no floor). Lets low-traffic
+    /// routes retry while a burst of failures stays bounded by `floor` plus the budget.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub min_retries_per_second: u32,
     /// Upstream response status codes (400..=599) that trigger a retry, in addition to connect
     /// errors. Never makes a non-replayable request replayable (FR-08). Setting it raises the
     /// `maxExtraAttempts` limit from 1 to `MAX_RETRY_ATTEMPTS`.
@@ -522,6 +527,12 @@ pub struct RetryPolicy {
     /// Delay before each retry in milliseconds, 1..=`MAX_RETRY_BACKOFF_MS`; absent retries at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff_ms: Option<u64>,
+}
+
+/// Largest accepted `retry.minRetriesPerSecond`.
+pub const MAX_RETRY_FLOOR_PER_SECOND: u32 = 100;
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// `maxExtraAttempts` limit when `codes` is set.
@@ -880,6 +891,11 @@ pub struct TenantBudgets {
     pub max_writes_per_minute: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<TenantRate>,
+    /// Tenant-wide client connection budget, counted across ALL of the tenant's dedicated
+    /// listeners at accept time (platform-set; requires at least one dedicated listener).
+    /// `None`: no tenant-wide cap (per-listener caps still apply).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<usize>,
 }
 
 impl Default for TenantBudgets {
@@ -897,6 +913,7 @@ impl Default for TenantBudgets {
             max_timeout_ms: 60_000,
             max_writes_per_minute: 30,
             rate: None,
+            max_connections: None,
         }
     }
 }
@@ -1173,6 +1190,12 @@ mod tests {
         assert_eq!(b.max_timeout_ms, 60_000);
         assert_eq!(b.max_writes_per_minute, 30);
         assert!(b.rate.is_none());
+        assert!(b.max_connections.is_none());
+        assert!(
+            !serde_json::to_string(&b)
+                .unwrap()
+                .contains("maxConnections")
+        );
         let partial: TenantBudgets = serde_json::from_str(r#"{"maxRoutes":5}"#).unwrap();
         assert_eq!(partial.max_routes, 5);
         assert_eq!(partial.max_in_flight, 256);

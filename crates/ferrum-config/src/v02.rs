@@ -415,6 +415,12 @@ fn validate_retry(retry: &RetryPolicy, base: &str) -> Result<()> {
         )?;
     }
     range(
+        u64::from(retry.min_retries_per_second),
+        0,
+        u64::from(ferrum_model::MAX_RETRY_FLOOR_PER_SECOND),
+        &format!("{base}.minRetriesPerSecond"),
+    )?;
+    range(
         u64::from(retry.budget_percent),
         1,
         100,

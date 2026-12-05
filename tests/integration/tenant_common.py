@@ -402,3 +402,59 @@ def parallel(count, function, *args):
     with ThreadPoolExecutor(max_workers=count) as pool:
         futures = [pool.submit(function, *args) for _ in range(count)]
         return [future.result(timeout=20) for future in futures]
+
+
+# ------------------------------------------------------------------ connection-cap helpers
+
+def open_idle(port, count, *, timeout=3):
+    """Open `count` TCP connections that stay idle (an admitted idle connection holds a permit)."""
+    sockets = []
+    try:
+        for _ in range(count):
+            sockets.append(socket.create_connection((HOST, port), timeout=timeout))
+    except OSError:
+        close_all(sockets)
+        raise
+    return sockets
+
+
+def close_all(sockets):
+    for sock in sockets:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def admitted(port, host="localhost", path="/echo", timeout=3):
+    """True when a fresh connection is admitted and answered, False when it is closed at accept.
+
+    A connection refused by a connection cap is accepted by the kernel and then closed with no
+    bytes, so "no response" (EOF or reset) means refused."""
+    request = f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+    try:
+        with socket.create_connection((HOST, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(request)
+            data = sock.recv(256)
+    except (ConnectionError, socket.timeout, OSError):
+        return False
+    return data.startswith(b"HTTP/1.1 ")
+
+
+def metric_value(text, name, **labels):
+    """Value of the series `name{labels}` in Prometheus text (None when absent)."""
+    wanted = [f'{key}="{value}"' for key, value in labels.items()]
+    for line in text.splitlines():
+        if not line.startswith(name + "{"):
+            continue
+        body, _, value = line.rpartition(" ")
+        if all(item in body for item in wanted):
+            return float(value)
+    return None
+
+
+def fetch_metrics(port):
+    status, body, _ = http(port, "GET", "/metrics", host="localhost")
+    assert status == 200, status
+    return body.decode()

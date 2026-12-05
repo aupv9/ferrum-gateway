@@ -36,7 +36,7 @@ use ferrum_policy::PolicyOutcome;
 use ferrum_router::{RequestView, RouteIndex, normalize_authority};
 use ferrum_telemetry::{
     AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
-    RequestSpanInfo, RequestTrace, TenantRejectReason, Tracer, TracingConfig,
+    RequestSpanInfo, RequestTrace, RetryBudgetResult, TenantRejectReason, Tracer, TracingConfig,
 };
 use ferrum_upstream::WeightedPool;
 use pingora::{
@@ -207,6 +207,18 @@ struct UpstreamPool {
     ca: Option<Arc<CaType>>,
     group: u64,
     retry_credits: AtomicUsize,
+    /// Time-refilled retry floors (`route.retry.minRetriesPerSecond`), one bucket per distinct
+    /// rate (1..=100, so at most 100 entries), created on first use. Keying by rate means a
+    /// route with a low floor never shrinks the bucket of a route with a high one; routes of
+    /// the same upstream that ask for the same rate share a bucket.
+    retry_floor: std::sync::Mutex<HashMap<u32, RetryFloor>>,
+}
+
+/// Token bucket holding at most one second of the floor, refilled continuously.
+#[derive(Clone, Copy)]
+struct RetryFloor {
+    tokens: f64,
+    last: Instant,
 }
 
 impl UpstreamPool {
@@ -251,6 +263,15 @@ impl UpstreamPool {
             );
         }
 
+        // A settings change must not hand out a fresh retry budget: the credits and the floor
+        // bucket carry over, so amplification stays bounded across reloads.
+        let carried_credits = previous.map_or(0, |old| old.retry_credits.load(Ordering::Relaxed));
+        let carried_floor = previous.map_or_else(HashMap::new, |old| {
+            old.retry_floor
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        });
         Ok(Arc::new(Self {
             settings: upstream.clone(),
             endpoints: Arc::new(endpoints),
@@ -261,7 +282,8 @@ impl UpstreamPool {
                 .map(|name| name.trim_end_matches('.').to_owned()),
             ca,
             group: UPSTREAM_POOL_GROUP.fetch_add(1, Ordering::Relaxed),
-            retry_credits: AtomicUsize::new(0),
+            retry_credits: AtomicUsize::new(carried_credits),
+            retry_floor: std::sync::Mutex::new(carried_floor),
         }))
     }
 
@@ -301,12 +323,43 @@ impl UpstreamPool {
             });
     }
 
-    fn spend_retry(&self) -> bool {
-        self.retry_credits
+    /// Take the budget for one retry: first a percentage credit, then (when the route has a
+    /// floor) a floor token. Never blocks; `false` means the retry is not allowed.
+    fn spend_retry(&self, floor_per_second: u32) -> bool {
+        if self
+            .retry_credits
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |credits| {
                 credits.checked_sub(RETRY_COST)
             })
             .is_ok()
+        {
+            return true;
+        }
+        if floor_per_second == 0 {
+            return false;
+        }
+        let rate = f64::from(floor_per_second);
+        let now = Instant::now();
+        let mut guard = self
+            .retry_floor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `floor_per_second` is validated to 1..=100, so the map has at most 100 entries.
+        let floor = guard
+            .entry(floor_per_second.min(100))
+            .or_insert(RetryFloor {
+                tokens: rate,
+                last: now,
+            });
+        let elapsed = now.saturating_duration_since(floor.last).as_secs_f64();
+        floor.last = now;
+        floor.tokens = (floor.tokens + elapsed * rate).min(rate);
+        if floor.tokens >= 1.0 {
+            floor.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -457,6 +510,13 @@ impl RequestContext {
             .unwrap_or(1)
     }
 
+    /// `route.retry.minRetriesPerSecond` of the matched route.
+    fn retry_floor(&self) -> u32 {
+        self.policy
+            .as_ref()
+            .map_or(0, |policy| policy.min_retries_per_second)
+    }
+
     /// FR-08: only replayable requests (idempotent, no body) are ever retried, within the route's
     /// attempt bound, the route deadline and before any response byte was written.
     fn can_retry(&self, session: &Session) -> bool {
@@ -466,9 +526,36 @@ impl RequestContext {
             && session.response_written().is_none()
             && self.remaining().is_ok()
     }
+
+    /// A retry whose backoff would outlast the route deadline can never run: `upstream_peer`
+    /// answers 504 without contacting the upstream, so it must not spend retry budget either.
+    fn backoff_fits(&self) -> bool {
+        let base = self.policy.as_ref().and_then(|policy| policy.retry_backoff);
+        self.remaining()
+            .is_ok_and(|left| retry_backoff_fits(base, self.attempts, self.id, left))
+    }
 }
 
 impl Gateway {
+    /// Ask the retry budget of the attempt's upstream for one retry and count the decision.
+    fn spend_retry(&self, ctx: &RequestContext) -> bool {
+        let Some(upstream) = ctx.upstream() else {
+            return false;
+        };
+        if !ctx.backoff_fits() {
+            // The retry ends in the deadline 504 of `upstream_peer` (no upstream work, no
+            // amplification), so it neither costs budget nor counts as an allowed retry.
+            return true;
+        }
+        let allowed = upstream.spend_retry(ctx.retry_floor());
+        self.metrics.record_retry_budget(if allowed {
+            RetryBudgetResult::Allowed
+        } else {
+            RetryBudgetResult::Exhausted
+        });
+        allowed
+    }
+
     fn arm_deadline(&self, ctx: &mut RequestContext, timeout: Duration) {
         ctx.deadline = ctx.started.checked_add(timeout);
         if let Some(deadline) = ctx.deadline {
@@ -957,8 +1044,7 @@ impl ProxyHttp for Gateway {
             .policy
             .as_ref()
             .is_some_and(|policy| policy.retry_codes.contains(&status));
-        if wanted && ctx.can_retry(session) && ctx.upstream().is_some_and(UpstreamPool::spend_retry)
-        {
+        if wanted && ctx.can_retry(session) && self.spend_retry(ctx) {
             ctx.retry_status = true;
             return Err(Error::explain(HTTPStatus(status), "retryable upstream status").into_up());
         }
@@ -1050,7 +1136,7 @@ impl ProxyHttp for Gateway {
                 error.etype(),
                 ConnectRefused | ConnectTimedout | ConnectNoRoute | ConnectError
             ) && ctx.can_retry(session)
-                && upstream.spend_retry()
+                && self.spend_retry(ctx)
         } else {
             false
         };
@@ -1084,7 +1170,7 @@ impl ProxyHttp for Gateway {
             && matches!(error.esource(), ErrorSource::Upstream)
             && matches!(error.etype(), ReadError | WriteError | ConnectionClosed)
             && ctx.can_retry(session)
-            && ctx.upstream().is_some_and(UpstreamPool::spend_retry);
+            && self.spend_retry(ctx);
         if retry {
             self.fail_pick(ctx);
         }
@@ -1342,6 +1428,11 @@ fn backoff_delay(base: Duration, attempts: u8, seed: u64) -> Duration {
     delay - delay.mul_f64(jitter_permille as f64 / 1000.0)
 }
 
+/// True when the next retry's backoff (if the route has one) is shorter than the time left.
+fn retry_backoff_fits(base: Option<Duration>, attempts: u8, seed: u64, left: Duration) -> bool {
+    base.is_none_or(|base| backoff_delay(base, attempts, seed) < left)
+}
+
 /// Apply `URLRewrite`: upstream Host and/or path; the query string is preserved.
 fn rewrite_request(
     request: &mut RequestHeader,
@@ -1449,9 +1540,7 @@ pub fn run(
     let (stop_accepting, drain) = watch::channel(false);
     let permits = Arc::new(Semaphore::new(config.limits.max_in_flight));
     let connections = Arc::new(Semaphore::new(config.limits.max_connections));
-    let dedicated = Arc::new(tenant_listener::TenantListeners::from_listeners(
-        &config.listeners,
-    ));
+    let dedicated = Arc::new(tenant_listener::TenantListeners::from_config(&config));
     let metrics = Metrics::new(extras.plane.start_revision());
     snapshot.publish_tenant_metrics(&metrics);
     let tracer = match config.telemetry.as_ref().and_then(|t| t.otel.as_ref()) {
@@ -1481,7 +1570,7 @@ pub fn run(
     ));
     tls_state.record_expiry(&metrics);
     let access_logger = AccessLogger::stderr(&metrics)?;
-    let mirrors = MirrorHub::new();
+    let mirrors = MirrorHub::new(metrics.clone());
     let mut server = Server::new_with_opt_and_conf(
         None,
         ServerConf {
@@ -1721,6 +1810,179 @@ mod tests {
         assert_eq!(hub.counts().0, 2 * mirror::MAX_TENANT_MIRRORS as u64);
     }
 
+    fn test_pool() -> Arc<UpstreamPool> {
+        let upstream = Upstream {
+            id: "u".into(),
+            endpoints: vec![ferrum_model::Endpoint {
+                address: "127.0.0.1:9001".parse().unwrap(),
+                weight: 1,
+            }],
+            ..Default::default()
+        };
+        UpstreamPool::compile(&upstream, &TlsAssets::default(), None).unwrap()
+    }
+
+    /// Replay `requests` failing requests that each want `attempts` retries; returns retries given.
+    fn burst(
+        pool: &UpstreamPool,
+        requests: usize,
+        attempts: u32,
+        percent: u32,
+        floor: u32,
+    ) -> usize {
+        let mut given = 0;
+        for _ in 0..requests {
+            pool.credit_request(percent.saturating_mul(attempts.max(1)));
+            for _ in 0..attempts {
+                if pool.spend_retry(floor) {
+                    given += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        given
+    }
+
+    // FR-08 / finding 8: under a burst of failing requests the retries stay within the budget
+    // (percent of the allowed retries) plus the banked credits, so amplification is bounded.
+    #[test]
+    fn fr08_retry_amplification_is_bounded_under_a_failure_burst() {
+        // Gateway API defaults: 20 percent, 3 attempts, floor 10/s (the burst is instantaneous,
+        // so at most one second of floor is available).
+        let pool = test_pool();
+        let requests = 1000;
+        let retries = burst(&pool, requests, 3, 20, 10);
+        let bound = requests * 3 * 20 / 100 + RETRY_CREDIT_CAP / RETRY_COST + 10;
+        assert!(retries <= bound, "{retries} retries exceeds {bound}");
+        let amplification = (requests + retries) as f64 / requests as f64;
+        assert!(amplification <= 1.7, "{amplification}");
+        // The old translation (budget 100) allowed every attempt: 4x.
+        let old = test_pool();
+        assert!(burst(&old, requests, 3, 100, 0) >= requests * 3 - 10);
+        // Without any floor the bound is exactly the credits.
+        let tight = test_pool();
+        assert!(
+            burst(&tight, requests, 3, 1, 0) <= requests * 3 / 100 + RETRY_CREDIT_CAP / RETRY_COST
+        );
+    }
+
+    // FR-08: the floor lets an idle route retry, is bounded per second and refills over time.
+    #[test]
+    fn fr08_retry_floor_covers_low_traffic_and_is_bounded() {
+        let pool = test_pool();
+        // No percentage credit at all: only the floor can pay.
+        assert!(!pool.spend_retry(0));
+        let allowed = (0..100).filter(|_| pool.spend_retry(5)).count();
+        assert_eq!(allowed, 5, "one second of floor, nothing more");
+        std::thread::sleep(Duration::from_millis(450));
+        assert!((1..=3).contains(&(0..100).filter(|_| pool.spend_retry(5)).count()));
+    }
+
+    // FR-17 / FR-16: a tenant's mirror copies honour its `rate` (separate quarter bucket) and
+    // `maxInFlight` headroom, are dropped (counted) and never touch the primaries' capacity.
+    #[tokio::test]
+    async fn fr17_mirror_copies_respect_tenant_rate_and_in_flight() {
+        use ferrum_model::{TenantBudgets, TenantRate};
+        let header = RequestHeader::build("GET", b"/m", None).unwrap();
+        let metrics = Metrics::new(0);
+        let hub = MirrorHub::with_metrics(1000, metrics.clone());
+        let tenant = TenantRuntime::for_test_with(
+            "acme",
+            &TenantBudgets {
+                max_in_flight: 8,
+                rate: Some(TenantRate {
+                    requests_per_second: 8,
+                    burst: 8,
+                }),
+                ..TenantBudgets::default()
+            },
+        );
+        let targets = |n: usize| -> Vec<MirrorTarget> {
+            (0..n)
+                .map(|_| MirrorTarget {
+                    charge: Some(tenant.clone()),
+                    ..mirror_target()
+                })
+                .collect()
+        };
+        // Mirror bucket is 8/4 = 2 tokens: of 6 copies only 2 are sent.
+        let mut p = Pending::new(targets(6), false);
+        p.set_header(&header);
+        hub.dispatch(p);
+        assert_eq!(hub.counts(), (2, 4));
+        // The primaries' own bucket and in-flight pool were not touched.
+        let rate = tenant.rate.as_ref().unwrap();
+        for _ in 0..8 {
+            assert!(rate.check_now(&rate.key_for(None, None)).allowed);
+        }
+        // Held mirror permits (2 of 8) leave at least half of maxInFlight free for primaries.
+        assert!(tenant.in_flight.available_permits() >= 4);
+        let text = metrics.render_prometheus();
+        assert!(text.contains("mirror_dispatched_total 2"), "{text}");
+        assert!(
+            text.contains("mirror_dropped_total{reason=\"budget_rate\"} 4"),
+            "{text}"
+        );
+        assert!(
+            text.contains("tenant_mirror_dispatched_total{tenant=\"acme\"} 2"),
+            "{text}"
+        );
+        assert!(
+            text.contains("tenant_mirror_dropped_total{tenant=\"acme\",reason=\"budget_rate\"} 4"),
+            "{text}"
+        );
+        // In-flight headroom: a busy tenant (more than half used) gets no mirror at all.
+        let busy = TenantRuntime::for_test_with(
+            "busy",
+            &TenantBudgets {
+                max_in_flight: 4,
+                ..TenantBudgets::default()
+            },
+        );
+        let _held: Vec<_> = (0..3)
+            .map(|_| busy.in_flight.clone().try_acquire_owned().unwrap())
+            .collect();
+        let mut p = Pending::new(
+            vec![MirrorTarget {
+                charge: Some(busy.clone()),
+                ..mirror_target()
+            }],
+            false,
+        );
+        p.set_header(&header);
+        hub.dispatch(p);
+        assert_eq!(hub.counts().0, 2);
+        assert!(metrics.render_prometheus().contains(
+            "tenant_mirror_dropped_total{tenant=\"busy\",reason=\"budget_in_flight\"} 1"
+        ));
+    }
+
+    // FR-16: dropped reasons (process pool full, body too large) are exported.
+    #[test]
+    fn fr16_ext_mirror_drops_are_counted_by_reason() {
+        let header = RequestHeader::build("GET", b"/m", None).unwrap();
+        let metrics = Metrics::new(0);
+        let hub = MirrorHub::with_metrics(0, metrics.clone());
+        let mut p = Pending::new(vec![mirror_target(), mirror_target()], false);
+        p.set_header(&header);
+        hub.dispatch(p);
+        let mut big = Pending::new(vec![mirror_target()], true);
+        big.set_header(&header);
+        big.push_body(&Bytes::from(vec![0u8; mirror::MAX_MIRROR_BODY + 1]), false);
+        hub.dispatch(big);
+        let text = metrics.render_prometheus();
+        assert!(
+            text.contains("mirror_dropped_total{reason=\"process_full\"} 2"),
+            "{text}"
+        );
+        assert!(
+            text.contains("mirror_dropped_total{reason=\"body_too_large\"} 1"),
+            "{text}"
+        );
+        assert!(text.contains("mirror_dispatched_total 0"), "{text}");
+    }
+
     // FR-08: retry backoff doubles per retry, is jittered down and capped.
     #[test]
     fn fr08_backoff_grows_and_is_bounded() {
@@ -1733,6 +1995,70 @@ mod tests {
             let huge = backoff_delay(Duration::from_secs(5), 3, seed);
             assert!(huge <= Duration::from_millis(ferrum_model::MAX_RETRY_BACKOFF_MS));
         }
+    }
+
+    // FR-08 review finding: a retry whose backoff outlasts the deadline is refused before it
+    // costs budget (and before it is counted as allowed).
+    #[test]
+    fn fr08_backoff_longer_than_deadline_does_not_spend_budget() {
+        let base = Some(Duration::from_millis(400));
+        assert!(retry_backoff_fits(None, 1, 7, Duration::from_millis(1)));
+        assert!(retry_backoff_fits(base, 1, 7, Duration::from_secs(5)));
+        // 400 ms base jittered down by at most a quarter is still at least 300 ms.
+        assert!(!retry_backoff_fits(base, 1, 7, Duration::from_millis(300)));
+        // The backoff doubles per retry, so a deadline that fits retry 1 can refuse retry 3.
+        assert!(retry_backoff_fits(base, 1, 7, Duration::from_millis(450)));
+        assert!(!retry_backoff_fits(base, 3, 7, Duration::from_millis(450)));
+    }
+
+    // FR-08 review finding: routes with different floors on one upstream keep independent
+    // buckets, so a low floor cannot shrink a high floor's guarantee (in either call order),
+    // and a high floor cannot widen a low floor's bound.
+    #[test]
+    fn fr08_retry_floor_buckets_are_independent_per_rate() {
+        for low_first in [true, false] {
+            let pool = test_pool();
+            if low_first {
+                assert!(pool.spend_retry(1));
+                assert!(
+                    !pool.spend_retry(1),
+                    "a floor of 1 gives one token per second"
+                );
+            }
+            assert_eq!(
+                (0..100).filter(|_| pool.spend_retry(50)).count(),
+                50,
+                "low_first={low_first}: the high floor keeps its full second"
+            );
+            if !low_first {
+                assert!(pool.spend_retry(1));
+                assert!(!pool.spend_retry(1));
+            }
+            // Calls of the low floor in between never clamp the high bucket.
+            std::thread::sleep(Duration::from_millis(200));
+            let refilled = (0..100).filter(|_| pool.spend_retry(50)).count();
+            assert!((5..=15).contains(&refilled), "{refilled}");
+        }
+    }
+
+    // FR-08 review finding: a recompiled pool (settings change) keeps the retry credits and the
+    // floor bucket instead of handing out a fresh burst.
+    #[test]
+    fn fr08_retry_budget_survives_a_pool_recompile() {
+        let pool = test_pool();
+        assert_eq!((0..100).filter(|_| pool.spend_retry(5)).count(), 5);
+        let mut changed = pool.settings.clone();
+        changed.endpoints[0].weight = 2;
+        let next = UpstreamPool::compile(&changed, &TlsAssets::default(), Some(&pool)).unwrap();
+        assert!(!Arc::ptr_eq(&pool, &next));
+        assert_eq!(
+            (0..100).filter(|_| next.spend_retry(5)).count(),
+            0,
+            "a settings change must not refill the floor"
+        );
+        pool.credit_request(100);
+        let again = UpstreamPool::compile(&changed, &TlsAssets::default(), Some(&pool)).unwrap();
+        assert!(again.spend_retry(0), "banked credit carries over");
     }
 
     // FR-08: route.retry.budgetPercent controls how many retries the credit budget allows.
@@ -1760,7 +2086,7 @@ mod tests {
             let mut allowed = 0;
             for _ in 0..1000 {
                 pool.credit_request(percent);
-                if pool.spend_retry() {
+                if pool.spend_retry(0) {
                     allowed += 1;
                 }
             }

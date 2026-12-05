@@ -122,6 +122,7 @@ impl ProxyPlane {
     ) -> Result<(), String> {
         let inner = self.inner()?;
         inner.immutables.check(config).map_err(|e| e.to_string())?;
+        inner.dedicated.check_reload(config)?;
         let assets = match assets {
             Some(assets) => assets.clone(),
             None => ferrum_config::collect_assets(config).map_err(|e| e.to_string())?,
@@ -174,6 +175,7 @@ impl ProxyPlane {
     ) -> Result<(), String> {
         let inner = self.inner()?;
         inner.immutables.check(config).map_err(|e| e.to_string())?;
+        inner.dedicated.check_reload(config)?;
         let assets = match assets {
             Some(assets) => assets.clone(),
             None => ferrum_config::collect_assets(config).map_err(|e| e.to_string())?,

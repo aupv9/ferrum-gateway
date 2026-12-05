@@ -59,6 +59,10 @@ def main(binary):
          "retry": {"maxExtraAttempts": 1, "budgetPercent": 100}},
         {"id": "tight", "pathPrefix": "/tight", "upstream": "mixed",
          "retry": {"maxExtraAttempts": 1, "budgetPercent": 1}},
+        {"id": "floor", "pathPrefix": "/floor", "upstream": "mixed",
+         "retry": {"maxExtraAttempts": 1, "budgetPercent": 1, "minRetriesPerSecond": 50}},
+        {"id": "floorlow", "pathPrefix": "/floorlow", "upstream": "mixed",
+         "retry": {"maxExtraAttempts": 1, "budgetPercent": 1, "minRetriesPerSecond": 1}},
     ]
     cfg = {
         "apiVersion": "ferrum.io/v1alpha1",
@@ -88,6 +92,20 @@ def main(binary):
             tight = [call(port, "GET", "/tight/x") for _ in range(20)]
             assert tight.count(502) >= 5, tight
             print("PASS route.retry.budgetPercent bounds retries")
+
+            # FR-08 floor: with the same 1% budget, `minRetriesPerSecond` lets a low-traffic route
+            # retry (every GET succeeds), but only as many as the floor allows within the burst.
+            floored = [call(port, "GET", "/floor/x") for _ in range(20)]
+            assert floored.count(200) >= 18, floored
+            print("PASS route.retry.minRetriesPerSecond floor lets a low-traffic route retry")
+            burst = [call(port, "GET", "/floorlow/x") for _ in range(30)]
+            assert burst.count(502) >= 8, burst  # floor of 1/s cannot cover ~15 failures
+            print("PASS the retry floor is bounded: a failure burst beyond it is not amplified")
+            # Review finding: a route with a low floor on the same upstream must not shrink the
+            # bucket of the route with the high floor (FR-08).
+            again = [call(port, "GET", "/floor/x") for _ in range(20)]
+            assert again.count(200) >= 18, again
+            print("PASS a low floor on the same upstream does not shrink a high floor")
     live.shutdown()
 
 

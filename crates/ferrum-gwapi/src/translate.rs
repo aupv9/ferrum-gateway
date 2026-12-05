@@ -1490,8 +1490,16 @@ fn build_cors(spec: &HttpRouteRulesFiltersCors) -> Result<RouteCors, String> {
 ///
 /// `attempts` counts retries after the first attempt and is bounded by `MAX_RETRY_ATTEMPTS`
 /// when `codes` is set; without `codes` (connection errors only) the FR-08 limit of one retry
-/// stands. `0` disables retries. The budget is 100 percent: Gateway API has no budget, the
-/// attempts are the bound.
+/// stands. `0` disables retries. Gateway API has no retry budget, so the translation applies
+/// a conservative one (finding 8): `budgetPercent` 20 (a request earns 20 percent of its
+/// allowed retries; with 3 attempts at most 1.6 upstream requests per request in a sustained
+/// outage instead of 4) plus a floor of 50 retries per second per upstream so low-traffic
+/// routes can still retry.
+/// Retry budget of a Gateway API retry rule (see `build_retry`).
+pub const GATEWAY_RETRY_BUDGET_PERCENT: u32 = 20;
+/// Retry floor per second per upstream of a Gateway API retry rule.
+pub const GATEWAY_RETRY_FLOOR_PER_SECOND: u32 = 50;
+
 fn build_retry(spec: &HttpRouteRulesRetry) -> Result<RetryPolicy, String> {
     let mut codes: Vec<u16> = Vec::new();
     for code in spec.codes.iter().flatten() {
@@ -1526,7 +1534,8 @@ fn build_retry(spec: &HttpRouteRulesRetry) -> Result<RetryPolicy, String> {
     };
     Ok(RetryPolicy {
         max_extra_attempts: attempts,
-        budget_percent: 100,
+        budget_percent: GATEWAY_RETRY_BUDGET_PERCENT,
+        min_retries_per_second: GATEWAY_RETRY_FLOOR_PER_SECOND,
         codes: if attempts == 0 { Vec::new() } else { codes },
         backoff_ms: if attempts == 0 { None } else { backoff_ms },
     })

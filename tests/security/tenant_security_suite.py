@@ -224,6 +224,72 @@ def main(binary):
         r.check(s.api("GET", "/v1/status")[0] == 200 and s.serve("acme.test", "/app")[:2] == (200, "one")
                 and s.serve("platform.test", "/plat")[:2] == (200, "plat"), "data plane and platform keep serving during the flood")
 
+        # ---- tenant-wide connection caps: hostile or mistaken platform configs ---------------------
+        def with_listener_caps(mutate):
+            cfg = json.loads(json.dumps(s.config))
+            mutate(cfg)
+            code, data = s.platform(cfg, expect=None)
+            return code, (data.get("field") if isinstance(data, dict) else None), data
+
+        def acme(cfg):
+            return next(t for t in cfg["tenancy"]["tenants"] if t["id"] == "acme")
+
+        def dedicated(name, port, tenant="acme", cap=None):
+            entry = {"name": name, "bind": f"{HOST}:{port}", "protocol": "http", "tenant": tenant}
+            if cap is not None:
+                entry["maxConnections"] = cap
+            return entry
+
+        def budget_without_listener(cfg):
+            acme(cfg).setdefault("budgets", {})["maxConnections"] = 5
+        code, field, data = with_listener_caps(budget_without_listener)
+        r.check(code == 422 and field == "tenancy.tenants[0].budgets.maxConnections",
+                "a tenant connection budget without a dedicated listener is refused (not attributable)", (code, data))
+
+        def budget_above_global(cfg):
+            cfg["listeners"].append(dedicated("ded1", free_port()))
+            acme(cfg).setdefault("budgets", {})["maxConnections"] = cfg.get("limits", {}).get("maxConnections", 10000) + 1
+            acme(cfg)["listeners"].append("ded1")
+        code, field, data = with_listener_caps(budget_above_global)
+        r.check(code == 422 and field == "tenancy.tenants[0].budgets.maxConnections",
+                "a tenant connection budget above limits.maxConnections is refused", (code, data))
+
+        def listener_above_budget(cfg):
+            cfg["listeners"].append(dedicated("ded1", free_port(), cap=9))
+            acme(cfg).setdefault("budgets", {})["maxConnections"] = 4
+            acme(cfg)["listeners"].append("ded1")
+        code, field, data = with_listener_caps(listener_above_budget)
+        r.check(code == 422 and field == f"listeners[{len(s.config['listeners'])}].maxConnections",
+                "a listener cap above the tenant budget is refused", (code, data))
+
+        def claimed_twice(cfg):
+            cfg["listeners"].append(dedicated("ded1", free_port()))
+            acme(cfg)["listeners"].append("ded1")
+            next(t for t in cfg["tenancy"]["tenants"] if t["id"] == "globex")["listeners"].append("ded1")
+        code, field, data = with_listener_caps(claimed_twice)
+        r.check(code == 422 and field == f"listeners[{len(s.config['listeners'])}].tenant",
+                "a dedicated listener claimed by two tenants is refused", (code, data))
+
+        def platform_route_on_dedicated(cfg):
+            cfg["listeners"].append(dedicated("ded1", free_port()))
+            acme(cfg)["listeners"].append("ded1")
+            cfg["routes"].append(dict(route("sneak", "platform.test", "/sneak", "plat-up"), listener="ded1"))
+        code, field, data = with_listener_caps(platform_route_on_dedicated)
+        r.check(code == 422 and field == f"routes[{len(s.config['routes'])}].listener",
+                "a platform route on a tenant-dedicated listener is refused", (code, data))
+
+        def unknown_owner(cfg):
+            cfg["listeners"].append(dedicated("ded1", free_port(), tenant="nobody", cap=2))
+        code, field, data = with_listener_caps(unknown_owner)
+        r.check(code == 422 and field == f"listeners[{len(s.config['listeners'])}].tenant",
+                "a dedicated listener of an unknown tenant is refused", (code, data))
+        code, data = put_slice(s.admin_port, "acme", {"apiVersion": "ferrum.io/v1alpha1", "routes": [], "upstreams": [],
+                                                       "budgets": {"maxConnections": 100000}}, expect=None)
+        r.check(code in (400, 422), "a tenant cannot raise its own connection budget through its slice", (code, data))
+        r.check(s.api("PUT", "/v1/config", s.config, token=TENANT_TOKENS["acme"], if_match=1)[0] == 403,
+                "a tenant token cannot change listener or budget caps (platform config is platform-only)")
+        r.check(s.serve("acme.test", "/app")[:2] == (200, "one"), "the data plane is untouched by the refused configs")
+
         # ---- secrets never leak -------------------------------------------------------------------
         text_sources = {
             "audit log": (s.state / "audit.jsonl").read_text(errors="replace") if (s.state / "audit.jsonl").exists() else "",

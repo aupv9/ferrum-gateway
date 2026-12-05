@@ -738,7 +738,8 @@ fn fr16_ext_http_route_retry_codes() {
     );
     let r = one(&o, "/retry/code-all-attempts-0").retry.clone().unwrap();
     assert_eq!((r.max_extra_attempts, r.codes.is_empty()), (0, true));
-    assert_eq!(r.budget_percent, 100);
+    // Finding 8: a real budget, not 100 percent.
+    assert_eq!((r.budget_percent, r.min_retries_per_second), (20, 50));
 }
 
 // HTTPRouteRetryConnectionError (httproute-retry-connection-error.go): `attempts: 100` and no

@@ -101,6 +101,8 @@ pub(crate) struct RoutePolicy {
     pub max_extra_attempts: Option<u32>,
     /// `None` keeps the default retry budget.
     pub budget_percent: Option<u32>,
+    /// Retry floor per second (`route.retry.minRetriesPerSecond`); 0 means none.
+    pub min_retries_per_second: u32,
     /// Upstream status codes that trigger a retry (`route.retry.codes`).
     pub retry_codes: Box<[u16]>,
     /// Base delay before a retry (`route.retry.backoffMs`); doubles per retry.
@@ -163,6 +165,7 @@ impl RoutePolicy {
             && self.response.is_empty()
             && self.max_extra_attempts.is_none()
             && self.budget_percent.is_none()
+            && self.min_retries_per_second == 0
             && self.retry_codes.is_empty()
             && self.retry_backoff.is_none()
     }
@@ -298,6 +301,10 @@ impl Policies {
                     .unwrap_or_default(),
                 max_extra_attempts: route.retry.as_ref().map(|r| r.max_extra_attempts),
                 budget_percent: route.retry.as_ref().map(|r| r.budget_percent),
+                min_retries_per_second: route
+                    .retry
+                    .as_ref()
+                    .map_or(0, |r| r.min_retries_per_second),
                 retry_codes: route
                     .retry
                     .as_ref()

@@ -5,6 +5,9 @@
 //! Resource bounds: at most `MAX_INFLIGHT` mirrored requests run at once per process, each is
 //! cut off after `MIRROR_TIMEOUT`, request bodies are copied only up to `MAX_MIRROR_BODY` bytes
 //! (a larger body is not mirrored at all) and at most `MAX_DRAIN` response bytes are read.
+//! A copy of a tenant route also needs the tenant's mirror admission (`TenantRuntime::admit_mirror`:
+//! mirror slot, a quarter of the tenant `rate`, and `maxInFlight` headroom); every admission
+//! step is a non-blocking try, so a refused copy is only counted (`mirror_dropped_total`).
 
 use std::{
     net::SocketAddr,
@@ -17,9 +20,9 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use ferrum_model::RouteMirror;
+use ferrum_telemetry::{Metrics, MirrorOutcome};
 use pingora::{
-    Error, InternalError, Result, connectors::http::Connector, http::RequestHeader,
-    upstreams::peer::HttpPeer,
+    Error, Result, connectors::http::Connector, http::RequestHeader, upstreams::peer::HttpPeer,
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -35,6 +38,9 @@ pub(crate) const MAX_INFLIGHT: usize = 64;
 /// Concurrent mirrored requests charged to one tenant (the tenant owning the primary route), so
 /// one tenant's slow mirror backend cannot exhaust the shared pool for the others.
 pub(crate) const MAX_TENANT_MIRRORS: usize = 8;
+/// A tenant's mirror copies are limited to this fraction (1/n) of its `rate`, on a bucket of
+/// their own that never touches the primaries' bucket.
+pub(crate) const MIRROR_RATE_DIVISOR: u32 = 4;
 /// Hard bound on one mirrored request, connect to last drained byte.
 const MIRROR_TIMEOUT: Duration = Duration::from_secs(10);
 /// Response bytes read (and discarded) so the connection can be reused.
@@ -164,15 +170,22 @@ pub(crate) struct MirrorHub {
     permits: Arc<Semaphore>,
     sent: AtomicU64,
     dropped: AtomicU64,
+    metrics: Metrics,
 }
 
 impl MirrorHub {
-    pub(crate) fn new() -> Arc<Self> {
-        Self::with_limit(MAX_INFLIGHT)
+    pub(crate) fn new(metrics: Metrics) -> Arc<Self> {
+        Self::with_metrics(MAX_INFLIGHT, metrics)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_limit(limit: usize) -> Arc<Self> {
+        Self::with_metrics(limit, Metrics::new(0))
+    }
+
+    pub(crate) fn with_metrics(limit: usize, metrics: Metrics) -> Arc<Self> {
         Arc::new(Self {
+            metrics,
             connector: Connector::new(None),
             permits: Arc::new(Semaphore::new(limit)),
             sent: AtomicU64::new(0),
@@ -203,38 +216,64 @@ impl MirrorHub {
             return;
         };
         if overflow {
-            self.dropped
-                .fetch_add(targets.len() as u64, Ordering::Relaxed);
+            for target in &targets {
+                self.drop_copy(target, MirrorOutcome::DropBodyTooLarge);
+            }
             return;
         }
         let body = body.freeze();
         for target in targets {
-            let tenant_permit = match &target.charge {
-                Some(tenant) => match tenant.mirrors.clone().try_acquire_owned() {
-                    Ok(permit) => Some(permit),
-                    Err(_) => {
-                        self.dropped.fetch_add(1, Ordering::Relaxed);
+            let Ok(permit) = self.permits.clone().try_acquire_owned() else {
+                self.drop_copy(&target, MirrorOutcome::DropProcessFull);
+                continue;
+            };
+            let admission = match &target.charge {
+                Some(tenant) => match tenant.admit_mirror() {
+                    Ok(admission) => Some(admission),
+                    Err(reason) => {
+                        self.drop_copy(&target, reason);
                         continue;
                     }
                 },
                 None => None,
             };
-            let Ok(permit) = self.permits.clone().try_acquire_owned() else {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                continue;
-            };
             let Ok(request) = mirror_header(&header, body.len()) else {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+                self.drop_copy(&target, MirrorOutcome::DropOther);
                 continue;
             };
             self.sent.fetch_add(1, Ordering::Relaxed);
+            self.record(&target, MirrorOutcome::Dispatched);
             let hub = self.clone();
             let body = body.clone();
             tokio::spawn(async move {
-                let _ = timeout(MIRROR_TIMEOUT, hub.send(target, request, body, permit)).await;
-                drop(tenant_permit);
+                let tenant = target.charge.clone();
+                let outcome =
+                    match timeout(MIRROR_TIMEOUT, hub.send(target, request, body, permit)).await {
+                        Err(_) => Some(MirrorOutcome::FailTimeout),
+                        Ok(Err(reason)) => Some(reason),
+                        Ok(Ok(status)) if status >= 500 => Some(MirrorOutcome::FailStatus5xx),
+                        Ok(Ok(status)) if status >= 400 => Some(MirrorOutcome::FailStatus4xx),
+                        Ok(Ok(_)) => None,
+                    };
+                if let Some(outcome) = outcome {
+                    hub.metrics
+                        .record_mirror(tenant.as_ref().map(|t| t.id.as_str()), outcome);
+                }
+                drop(admission);
             });
         }
+    }
+
+    fn record(&self, target: &MirrorTarget, outcome: MirrorOutcome) {
+        self.metrics.record_mirror(
+            target.charge.as_ref().map(|tenant| tenant.id.as_str()),
+            outcome,
+        );
+    }
+
+    fn drop_copy(&self, target: &MirrorTarget, reason: MirrorOutcome) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.record(target, reason);
     }
 
     async fn send(
@@ -243,40 +282,46 @@ impl MirrorHub {
         request: RequestHeader,
         body: Bytes,
         _permit: OwnedSemaphorePermit,
-    ) -> Result<()> {
+    ) -> std::result::Result<u16, MirrorOutcome> {
         // A single endpoint of the target, health-aware; the circuit breaker of the upstream is
         // deliberately bypassed (a mirror must not consume a half-open probe of live traffic).
         let address: SocketAddr = target
             .pool
             .endpoints
             .select()
-            .ok_or_else(|| Error::explain(InternalError, "mirror upstream has no endpoint"))?;
+            .ok_or(MirrorOutcome::FailOther)?;
         if let Some(owner) = &target.owner
             && !owner.allows(address)
         {
-            return Err(Error::explain(
-                InternalError,
-                "mirror destination not permitted",
-            ));
+            return Err(MirrorOutcome::FailOther);
         }
         let peer: HttpPeer = target.pool.peer(address, MIRROR_TIMEOUT, false);
-        let (mut session, _) = self.connector.get_http_session(&peer).await?;
-        session.write_request_header(Box::new(request)).await?;
-        if body.is_empty() {
-            session.finish_request_body().await?;
-        } else {
-            session.write_request_body(body, true).await?;
-            session.finish_request_body().await?;
+        let (mut session, _) = self
+            .connector
+            .get_http_session(&peer)
+            .await
+            .map_err(|_| MirrorOutcome::FailConnect)?;
+        let io = |_: Box<Error>| MirrorOutcome::FailIo;
+        session
+            .write_request_header(Box::new(request))
+            .await
+            .map_err(io)?;
+        if !body.is_empty() {
+            session.write_request_body(body, true).await.map_err(io)?;
         }
-        session.read_response_header().await?;
+        session.finish_request_body().await.map_err(io)?;
+        session.read_response_header().await.map_err(io)?;
+        let status = session
+            .response_header()
+            .map_or(0, |header| header.status.as_u16());
         let mut drained = 0usize;
         while !session.response_done() {
-            match session.read_response_body().await? {
+            match session.read_response_body().await.map_err(io)? {
                 Some(chunk) => {
                     drained += chunk.len();
                     if drained > MAX_DRAIN {
                         // Not worth reading further: closing the session is the cheap answer.
-                        return Ok(());
+                        return Ok(status);
                     }
                 }
                 None => break,
@@ -285,7 +330,7 @@ impl MirrorHub {
         self.connector
             .release_http_session(session, &peer, Some(Duration::from_secs(5)))
             .await;
-        Ok(())
+        Ok(status)
     }
 }
 

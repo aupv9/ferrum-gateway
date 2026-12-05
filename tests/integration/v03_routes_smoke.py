@@ -317,7 +317,7 @@ def check_mirrors(port, servers):
     print("PASS mirror failures and slowness never affect the primary response or its latency")
 
 
-def check_retries(port, servers):
+def check_retries(port, servers, metrics_port):
     flaky = servers["flaky"]
     count = lambda key: flaky.counts.get(key, 0)
     started = time.monotonic()
@@ -333,10 +333,19 @@ def check_retries(port, servers):
     status, _, _ = request(port, "/k/retry/a?status=500&until=1&id=t7", method="POST")
     assert status == 500 and count("t7") == 1, (status, count("t7"))
     print("PASS FR-08 a non-replayable request (POST) is never retried even for a listed code")
+    def decisions():
+        text = request(metrics_port, "/metrics", host="localhost")[1].decode()
+        return sum(metric_value(text, f'retry_budget_total{{result="{r}"}}')
+                   for r in ("allowed", "exhausted"))
+
+    before = decisions()
     started = time.monotonic()
     status, _, _ = request(port, "/k/rdl/a?status=500&until=9&id=t8")
     elapsed = time.monotonic() - started
     assert status == 504 and elapsed < 1.5 and count("t8") == 2, (status, elapsed, count("t8"))
+    # Review finding: the first retry fit and was budgeted; the second could not finish inside
+    # the deadline, so it ended in the 504 without spending (or counting) any budget.
+    assert decisions() - before == 1, decisions() - before
     print("PASS retry backoff never exceeds the route deadline: 504 instead of a retry that cannot finish")
     for _ in range(10):
         assert request(port, "/k/conn/a")[0] == 200
@@ -409,6 +418,30 @@ def check_label(port, metrics_port):
     print("PASS F-027 metrics route label comes from Route.label")
 
 
+def metric_value(text, series):
+    for line in text.splitlines():
+        if line.startswith(series + " "):
+            return int(line.rsplit(" ", 1)[1])
+    raise AssertionError(f"missing {series}")
+
+
+def check_accounting_metrics(metrics_port):
+    """FR-16/FR-08 accounting: mirror copies and retry budget decisions are exported with fixed labels."""
+    def scrape():
+        return request(metrics_port, "/metrics", host="localhost")[1].decode()
+
+    eventually(lambda: metric_value(scrape(), 'mirror_failed_total{reason="connect"}') >= 1,
+               "dead mirror counted as a connect failure")
+    text = scrape()
+    assert metric_value(text, "mirror_dispatched_total") >= 30, text[:3000]
+    assert metric_value(text, 'mirror_dropped_total{reason="body_too_large"}') >= 1
+    assert metric_value(text, 'retry_budget_total{result="allowed"}') >= 5
+    labels = {line.split("{")[1].split("}")[0] for line in text.splitlines()
+              if line.startswith(("mirror_", "retry_budget_"))and "{" in line}
+    assert len(labels) <= 16, labels  # fixed label set: nothing comes from traffic
+    print("PASS mirror dispatched/dropped/failed and retry budget counters exported with bounded labels")
+
+
 def isolation_routes():
     def scoped(id, scope, host, path, upstream):
         return {"id": id, "listener": "iso", "host": host, "scope": scope, "pathPrefix": path, "upstream": upstream}
@@ -444,10 +477,11 @@ def main():
                 check_extended(port)
                 check_isolation(iso_port, servers)
                 check_mirrors(port, servers)
-                check_retries(port, servers)
+                check_retries(port, servers, metrics_port)
                 check_backend_timeout(port)
                 check_cors(port, servers)
                 check_label(port, metrics_port)
+                check_accounting_metrics(metrics_port)
     print("ALL V0.3 ROUTE CHECKS PASSED")
 
 

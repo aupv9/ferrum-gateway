@@ -178,6 +178,91 @@ impl TenantResource {
     }
 }
 
+/// What happened to one mirrored copy of a request (`RequestMirror`). Fixed set, so the
+/// series count is constant: labels never come from configuration or traffic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorOutcome {
+    Dispatched = 0,
+    DropProcessFull,
+    DropTenantFull,
+    DropTenantRate,
+    DropTenantInFlight,
+    DropBodyTooLarge,
+    DropOther,
+    FailConnect,
+    FailTimeout,
+    FailIo,
+    FailStatus4xx,
+    FailStatus5xx,
+    FailOther,
+}
+
+/// `(outcome, reason label)` per [`MirrorOutcome`]; outcome is `dispatched`, `dropped` or `failed`.
+const MIRROR_OUTCOMES: [(&str, &str); 13] = [
+    ("dispatched", ""),
+    ("dropped", "process_full"),
+    ("dropped", "budget_slots"),
+    ("dropped", "budget_rate"),
+    ("dropped", "budget_in_flight"),
+    ("dropped", "body_too_large"),
+    ("dropped", "other"),
+    ("failed", "connect"),
+    ("failed", "timeout"),
+    ("failed", "io"),
+    ("failed", "status_4xx"),
+    ("failed", "status_5xx"),
+    ("failed", "other"),
+];
+
+impl MirrorOutcome {
+    pub fn as_str(self) -> &'static str {
+        MIRROR_OUTCOMES[self as usize].1
+    }
+}
+
+/// Whether a retry was allowed by the budget (`retry_budget_total{result}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryBudgetResult {
+    Allowed = 0,
+    Exhausted = 1,
+}
+
+const RETRY_RESULTS: [&str; 2] = ["allowed", "exhausted"];
+
+/// Write the mirror families for one scope (`prefix` is `mirror` or `tenant_mirror`, `labels`
+/// is empty or `tenant="<id>",`).
+fn write_mirror_series(output: &mut String, prefix: &str, labels: &str, counts: &[u64; 13]) {
+    let bare = labels.trim_end_matches(',');
+    let braces = if bare.is_empty() {
+        String::new()
+    } else {
+        format!("{{{bare}}}")
+    };
+    metadata(
+        output,
+        &format!("{prefix}_dispatched_total"),
+        "counter",
+        "Mirror copies sent.",
+    );
+    writeln!(output, "{prefix}_dispatched_total{braces} {}", counts[0]).unwrap();
+    for (family, help) in [
+        ("dropped", "Mirror copies not sent, by reason."),
+        ("failed", "Mirror copies that failed, by reason."),
+    ] {
+        metadata(output, &format!("{prefix}_{family}_total"), "counter", help);
+        for (index, (name, reason)) in MIRROR_OUTCOMES.iter().enumerate() {
+            if *name == family {
+                writeln!(
+                    output,
+                    "{prefix}_{family}_total{{{labels}reason=\"{reason}\"}} {}",
+                    counts[index]
+                )
+                .unwrap();
+            }
+        }
+    }
+}
+
 /// Object kinds reported by `tenant_excluded_objects` (anything else is `other`).
 const EXCLUDED_KINDS: [&str; 5] = ["slice", "route", "upstream", "certificate", "other"];
 
@@ -198,6 +283,7 @@ struct TenantObs {
     requests: [u64; STATUS_CLASSES.len()],
     rejected: [u64; TENANT_REASONS.len()],
     in_flight: u64,
+    mirror: [u64; MIRROR_OUTCOMES.len()],
     budgets: [Option<(u64, u64)>; TENANT_RESOURCES.len()],
     excluded: [u64; EXCLUDED_KINDS.len()],
     routes: BTreeMap<String, [u64; STATUS_CLASSES.len()]>,
@@ -290,6 +376,8 @@ struct State {
     policy_rejects: [AtomicU64; POLICY_REASONS.len()],
     spans_exported: AtomicU64,
     spans_dropped: [AtomicU64; SPAN_DROP_REASONS.len()],
+    mirror: [AtomicU64; MIRROR_OUTCOMES.len()],
+    retry_budget: [AtomicU64; RETRY_RESULTS.len()],
     observations: Mutex<Observations>,
 }
 
@@ -464,6 +552,19 @@ impl Metrics {
             }
             _ => obs.route_overflow[class] += 1,
         }
+    }
+
+    /// Count one mirror copy outcome globally, and for `tenant` when the primary route has one.
+    pub fn record_mirror(&self, tenant: Option<&str>, outcome: MirrorOutcome) {
+        self.0.mirror[outcome as usize].fetch_add(1, Relaxed);
+        if let Some(tenant) = tenant {
+            self.observations().tenant_obs(tenant).0.mirror[outcome as usize] += 1;
+        }
+    }
+
+    /// Count a retry decision of the retry budget.
+    pub fn record_retry_budget(&self, result: RetryBudgetResult) {
+        self.0.retry_budget[result as usize].fetch_add(1, Relaxed);
     }
 
     pub fn record_tenant_rejected(&self, tenant: &str, reason: TenantRejectReason) {
@@ -702,6 +803,22 @@ impl Metrics {
         for (tenant, obs) in &tenants {
             write_tenant_series(&mut output, tenant, obs, false);
         }
+        let mirror: [u64; 13] = std::array::from_fn(|i| self.0.mirror[i].load(Relaxed));
+        write_mirror_series(&mut output, "mirror", "", &mirror);
+        metadata(
+            &mut output,
+            "retry_budget_total",
+            "counter",
+            "Retries decided by the retry budget.",
+        );
+        for (label, count) in RETRY_RESULTS.iter().zip(&self.0.retry_budget) {
+            writeln!(
+                output,
+                "retry_budget_total{{result=\"{label}\"}} {}",
+                count.load(Relaxed)
+            )
+            .unwrap();
+        }
         scalar(
             &mut output,
             "otel_spans_exported_total",
@@ -736,7 +853,11 @@ impl Metrics {
 
 impl TenantObs {
     fn has_data(&self) -> bool {
-        self.requests.iter().chain(&self.rejected).any(|v| *v != 0)
+        self.requests
+            .iter()
+            .chain(&self.rejected)
+            .chain(&self.mirror)
+            .any(|v| *v != 0)
             || self.counts.0.iter().flatten().any(|v| *v != 0)
     }
 }
@@ -783,6 +904,12 @@ fn write_tenant_series(output: &mut String, tenant: &str, obs: &TenantObs, detai
         )
         .unwrap();
     }
+    write_mirror_series(
+        output,
+        "tenant_mirror",
+        &format!("tenant=\"{tenant}\","),
+        &obs.mirror,
+    );
     metadata(
         output,
         "tenant_budget_limit",

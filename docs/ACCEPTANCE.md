@@ -34,7 +34,7 @@ cd ../pilot && python3 -B tenant_pilot.py ../../target/debug/ferrum         # AL
 | FR-05 | Weighted RR and least-active balancing | Met | `ferrum-upstream` tests (`distributes_ten_thousand_requests_one_to_three`, `select_excluding_finds_low_weight_endpoint`); `standalone_smoke.py`; `policy_smoke.py` |
 | FR-06 | Active/passive health checks | Met | `health_smoke.py` |
 | FR-07 | Timeouts, slowloris, connection/handshake budgets | Met locally | `security_suite.py`, `failure_smoke.py` (connection cap), `ferrum-proxy` budget tests. Linux / 10k-connection evidence missing |
-| FR-08 | Safe retry with budget | Met (this round) | `retry_smoke.py`: GET retried past a refused endpoint, POST never replayed, `budgetPercent` bounds retries; unit `retry_budget_follows_budget_percent`. PUT/DELETE with an empty body are also replayed (RFC 9110 idempotent) |
+| FR-08 | Safe retry with budget | Met (this round) | `retry_smoke.py`: GET retried past a refused endpoint, POST never replayed, `budgetPercent` bounds retries; unit `retry_budget_follows_budget_percent`. PUT/DELETE with an empty body are also replayed (RFC 9110 idempotent). Round 3 (section 12): retry floor buckets per distinct rate, budget carried across reloads, no budget spent on a retry that cannot fit the deadline; units `fr08_retry_floor_buckets_are_independent_per_rate`, `fr08_retry_budget_survives_a_pool_recompile`, `fr08_backoff_longer_than_deadline_does_not_spend_budget`; `retry_smoke.py` (6 PASS), `v03_routes_smoke.py` (accounting) |
 | FR-09 | Atomic reload, last-known-good | Met | `ferrum-config` revision tests; `failure_smoke.py`; `admin_smoke.py` |
 | FR-10 | Graceful drain | Met | `lifecycle_smoke.py` check_shutdown; `failure_smoke.py` SIGTERM case |
 | FR-11 | Metrics, access logs, tracing | Met | `cargo test -p ferrum-telemetry` (20); `otel_smoke.py`; `policy_smoke.py` (no credentials in logs) |
@@ -43,7 +43,7 @@ cd ../pilot && python3 -B tenant_pilot.py ../../target/debug/ferrum         # AL
 | FR-14 | Admin API, rollback, circuit breaker | Met | `cargo test -p ferrum-admin` (19); `admin_smoke.py`; breaker: `policy_smoke.py`, `balance.rs` tests |
 | FR-15 | WebSocket and gRPC | Met | `cargo test -p ferrum-bin --test fr15` (11). Not claimed: gRPC to TLS upstream, gRPC-Web, RFC 8441 |
 | FR-16 | Kubernetes Gateway API (GatewayClass, Gateway, HTTPRoute, ReferenceGrant), controller, Helm | **Met: GATEWAY-HTTP Core + 28 Extended features, GATEWAY-GRPC Core + Extended (round 1: section 10)** (arm64 k3d evidence; open items in section 5) | Conformance v1.7.0, two consecutive full default runs on the final tree (after the round-2 review fixes): GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0 and GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0, "Core tests succeeded. Extended tests succeeded." for both profiles. Reports `tests/conformance/reports/v1.7.0/ferrum-20261205-132745.yaml` and `ferrum-20261205-132935.yaml` (identical to the earlier pair 125041/125216; the older 24-feature runs 082342/082457 are superseded); `known-failures.txt` empty. GatewayClass `status.supportedFeatures` = `features.txt` = Helm `controller.supportedFeatures`: Gateway, HTTPRoute, ReferenceGrant + HTTPRouteQueryParamMatching, HTTPRouteMethodMatching, HTTPRouteResponseHeaderModification, HTTPRouteBackendRequestHeaderModification, HTTPRoutePathRedirect, HTTPRouteSchemeRedirect, HTTPRoutePortRedirect, HTTPRouteHostRewrite, HTTPRoutePathRewrite, HTTPRoute303/307/308RedirectStatusCode, HTTPRouteRequestTimeout, HTTPRouteNamedRouteRule, HTTPRouteParentRefPort, GatewayPort8080, GatewayHTTPListenerIsolation, HTTPRouteBackendProtocolH2C, HTTPRouteBackendProtocolWebSocket, GatewayInfrastructure, plus (section 10) HTTPRouteRequestMirror, RequestMultipleMirrors, RequestPercentageMirror, HTTPRouteCORS, RetryCodes, RetryConnectionError, BackendTimeout and GRPCRoute (31 names). Smoke `tests/k8s/run.sh` a-q `passed=136 failed=0` (section 11). `cargo audit`: 0 vulnerabilities |
-| FR-17 | Multi-tenancy: unauthorized routes, secrets, quota and upstream references denied (v0.4-alpha) | **Met (standalone/admin and Kubernetes delegated mode; details and gaps in section 9)** | `cargo test --workspace`: `fr17_*`, `f029_*`, `f030_*` tests (counts in section 9); `tenant_isolation_smoke.py` (89 PASS), `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tenant_pilot.py` (33) against `target/debug/ferrum`; k3d `tests/k8s/run.sh` a-q `passed=136 failed=0` (n 11, o 17, p 14, q 8 checks); dedicated listeners with per-listener connection caps (`tenant_listener`, wired in section 10, hardened in section 11); `tenant_pilot.py` 37; conformance after the round-2 fixes: HTTP Core 40/0/0, Extended 33/0/0, GRPC Core 17/0/0, Extended 2/0/0 (`ferrum-20261205-132745.yaml`, `ferrum-20261205-132935.yaml`); all pre-existing suites unchanged and green |
+| FR-17 | Multi-tenancy: unauthorized routes, secrets, quota and upstream references denied (v0.4-alpha) | **Met (standalone/admin and Kubernetes delegated mode; details and gaps in section 9)** | `cargo test --workspace`: `fr17_*`, `f029_*`, `f030_*` tests (counts in section 9); `tenant_isolation_smoke.py` (89 PASS), `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tenant_pilot.py` (33) against `target/debug/ferrum`; k3d `tests/k8s/run.sh` a-q `passed=136 failed=0` (n 11, o 17, p 14, q 8 checks); dedicated listeners with per-listener connection caps (`tenant_listener`, wired in section 10, hardened in section 11); `tenant_pilot.py` 37; conformance after the round-2 fixes: HTTP Core 40/0/0, Extended 33/0/0, GRPC Core 17/0/0, Extended 2/0/0 (`ferrum-20261205-132745.yaml`, `ferrum-20261205-132935.yaml`); all pre-existing suites unchanged and green. Round 3 (section 12): mirror copies are now charged to the tenant (`fr17_mirror_low_rate_tenant_is_sampled_at_a_quarter`, `fr17_mirror_rate_token_is_not_spent_by_refused_copies`), tenant-wide connection budget across dedicated listeners (CLOSED for standalone dedicated listeners, not for Kubernetes delegated tenants on shared listeners) |
 
 ## 3. Fixes in this round (from independent review)
 
@@ -232,9 +232,9 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 
 ## 5. Not done / out of scope
 
-- **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Per-tenant connection caps exist for dedicated listeners only (one capped listener per tenant; section 11). Not done: caps across a tenant's other listeners, tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
+- **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Per-tenant connection caps exist for tenant-dedicated listeners (per listener and, since section 12, a tenant-wide `budgets.maxConnections` across all of a tenant's dedicated listeners; CLOSED for standalone dedicated listeners). Still not done: a connection bound for Kubernetes delegated tenants on shared listeners (a connection cannot be attributed to a tenant before routing), tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
 - **72-hour soak**: only ~36 min partial runs (no RSS growth seen, inconclusive); the 72 h run is pending.
-- **Linux and benchmark evidence**: one Linux arm64 container run (3c); security-suite Linux flakes fixed in the test contract but not re-run on Linux; amd64 only via CI (never run). Indicative local benchmark only (`docs/benchmarks/local-indicative.md`); no dedicated-host benchmarks, no 10k-connection test.
+- **Linux and benchmark evidence**: Linux arm64 (native container) full gate `GATE-OK` on the round-3 tree, with the tenant, security and `failure_smoke` suites passing 3x there (section 12.6); amd64 only via CI (never run). Indicative local benchmark only (`docs/benchmarks/local-indicative.md`); no dedicated-host benchmarks, no 10k-connection test.
 - **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. No fuzzing campaign (only proptests).
 - **Admin**: done (see 3c).
 - **Policy**: no distributed rate limiting (local only).
@@ -250,7 +250,7 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
   - Multi-arch image publishing and a real registry: the image is built locally (native arch) and imported into k3d.
   - Real cloud load-balancer addresses: Gateway `status.addresses` is the Service ClusterIP only.
   - TLSRoute/TCPRoute, GAMMA/mesh profile, several GatewayClasses per controller.
-  - `cargo audit` / `cargo deny` were run in the hardening round (0 vulnerabilities, 3 allowed unmaintained warnings through Pingora), not re-run in the final gate.
+  - `cargo audit` / `cargo deny`: re-run in round 3 (section 12.3): 0 vulnerabilities, the same 3 allowed unmaintained warnings through Pingora.
 - **Documented trust decisions** (not defects, by design):
   - Chunked bodies above `maxBodyBytes`: the gateway never forwards more than the limit and answers 413 while the response is not committed; if the upstream already answered (committed), the client may see that status and the stream is cut. `security_suite.py` `limits` asserts the bytes the upstream received.
   - `Gateway.spec.infrastructure` labels/annotations (minus reserved `ferrum.io/*`, `gateway.networking.k8s.io/*`, managed-by keys) are copied onto provisioned objects including the pod template; the Gateway owner is trusted for those values. Selectors never use them and the config Secret never receives them.
@@ -440,11 +440,11 @@ below with reasoning. The one PLAUSIBLE finding (low) was also fixed because it 
 | 4 | medium | `allowOrigins: ["*"]` + `allowCredentials: true` reflects any Origin with credentials | **Fixed for tenants**: refused for tenant routes (`FeatureNotPermitted`, `cors.allowCredentials`) in `route_policy_violation`. **Accepted for platform routes** and documented: the Gateway API conformance test `HTTPRouteCORS` (a claimed feature) exercises exactly that combination, so rejecting it everywhere would un-claim the feature. configuration.md carries the warning | `fr17_tenant_cors_wildcard_origin_with_credentials_is_refused` (`ferrum-config` `--test tenancy`) |
 | 5 | low | Every unknown bearer token ran a full table sync (one stat per file-backed tenant) under a mutex | **Fixed**: unknown-token syncs go through a token bucket (burst 16, one per 50 ms); platform-config changes and rotations seen through a known token are never limited; a rotated token is delayed at most one refill period during a flood | `fr17_unknown_token_syncs_are_rate_bounded` (unit), `fr17_a_flood_of_unknown_tokens_does_not_lock_out_a_rotated_token` |
 | 6 | low, PLAUSIBLE | On a failed read the fingerprint was taken after the read, so a file caught mid-rewrite stayed disabled | **Fixed**: the fingerprint is taken before the read, so a later rewrite changes it and the file is re-read. The remaining same-size, same-mtime-tick in-place rewrite window is inherent to stat-based change detection (atomic rename, as Kubernetes does, is unaffected) and is documented residual risk | existing `fr17_an_unusable_token_file_fails_closed_and_recovers_when_fixed`; the race itself has no deterministic trigger |
-| 7 | low | One process-wide pool of 64 mirror copies shared across tenants; mirrors not counted against tenant budgets | **Fixed**: each tenant has its own mirror semaphore (8 in flight, charged to the tenant owning the primary route); a copy over the tenant or the process bound is dropped, never queued. Mirrors still bypass the tenant `rate` and `maxInFlight` (documented) | `fr17_mirror_copies_are_budgeted_per_tenant` (`ferrum-proxy` lib) |
-| 8 | low | Gateway API retry uses `budgetPercent: 100` (budget effectively off), docs said retries stay bounded by it | **Documentation fixed** (configuration.md states the 4x amplification and that the backoff sleep holds the in-flight permit). Behaviour unchanged: it is the translation the conformance retry tests rely on | doc only |
+| 7 | low | One process-wide pool of 64 mirror copies shared across tenants; mirrors not counted against tenant budgets | **Fixed**: each tenant has its own mirror semaphore (8 in flight, charged to the tenant owning the primary route); a copy over the tenant or the process bound is dropped, never queued. Mirrors still bypass the tenant `rate` and `maxInFlight` (documented). **CLOSED in section 12**: copies now take a tenant mirror rate bucket (a quarter of `rate`) and a `maxInFlight` permit with half-free headroom, and the counters are exported | `fr17_mirror_copies_are_budgeted_per_tenant` (`ferrum-proxy` lib) |
+| 8 | low | Gateway API retry uses `budgetPercent: 100` (budget effectively off), docs said retries stay bounded by it | **Documentation fixed** (configuration.md states the 4x amplification and that the backoff sleep holds the in-flight permit). Behaviour unchanged: it is the translation the conformance retry tests rely on. **CLOSED in section 12 (via section 10/12)**: the translation now uses `budgetPercent: 20` and `minRetriesPerSecond: 50` (the floor is what the conformance retry tests need), amplification at most 1.7x in the unit test | doc only (now `fr08_retry_amplification_is_bounded_under_a_failure_burst`) |
 | 9 | low | `backendTimeoutMs` after response headers is enforced per read and at the next chunk; the 504 cannot change an already sent status | **Not changed, documented**: Pingora offers no hook to bound the total upstream body time after headers; the per-read timeout already equals the bound, so the overshoot is at most one read interval, and the cut is a reset. Conformance (`HTTPRouteBackendTimeout`) is unaffected | doc only |
 | 10 | low | CORS preflight answered before route authentication and route-level rate limit | **By design, documented**: browsers send no credentials on a preflight; tenant admission and the tenant rate limit still run first, and the backend never sees the request | doc only |
-| 11 | low | A tenant's `maxConnections` covers only its one capped dedicated listener | **Documented** (configuration.md): the cap is per listener; routing isolation on dedicated listeners is unaffected | doc only |
+| 11 | low | A tenant's `maxConnections` covers only its one capped dedicated listener | **Documented** (configuration.md): the cap is per listener; routing isolation on dedicated listeners is unaffected. **Partly CLOSED in section 12**: a tenant-wide `maxConnections` across dedicated listeners exists; Kubernetes delegated tenants on shared listeners still have none | doc only |
 | 12 | low | Stale FR-16 evidence in this file; ineffective temporary cargo settings; extra reports | **Fixed**: FR-15/16/17 rows rewritten with the final numbers; the temporary `.cargo/config.toml` lines are the lead's to restore (they were never edited by this round; cargo ignores `feature-unification` on this stable toolchain, the disk saving came from `--all-features` discipline); the two review conformance reports (130219, 130354) were moved out of the repo | n/a |
 
 ### 11.2 Claims and re-verification
@@ -469,12 +469,13 @@ Reports `123920` (the pre-claim 24-feature baseline) and `125041`/`125216` (roun
 
 ### 11.4 Not done (carried forward)
 
-- No end-to-end test drives connections against a capped dedicated listener (unit tests of `tenant_listener` and the reload guard only).
-- Mirror drop/failure counters are not exported as Prometheus metrics; mirrors bypass tenant rate and `maxInFlight`.
-- A tenant's connection cap does not cover its other listeners.
+- CLOSED (section 10/12): `tenant_listener_smoke.py` (34 cases) drives real connections against capped dedicated listeners.
+- (history) No end-to-end test drove connections against a capped dedicated listener when this was written.
+- CLOSED (section 10/12): mirror counters are exported (`mirror_*_total`, `tenant_mirror_*_total`) and mirror copies are charged to the tenant rate and `maxInFlight` (history: they were not).
+- PARTLY CLOSED (section 12): a tenant-wide `budgets.maxConnections` covers all of a tenant's dedicated listeners; delegated Kubernetes tenants on shared listeners remain unbounded by connections.
 - Platform-authored CORS `*` with credentials is allowed (conformance requires it); tenants may not.
 - `backendTimeoutMs` after headers is not a hard total bound (finding 9).
-- Gateway API retry has no effective retry budget (finding 8).
+- CLOSED (section 12): Gateway API retry uses a 20% budget with a 50/s floor (finding 8).
 - The whole list in section 5 still applies (soak, Linux/amd64, benchmarks, supply chain, TLSRoute/TCPRoute, BackendTLSPolicy, ListenerSet, regex matches).
 
 ### 11.5 Lead verification (independent re-run on the final tree)
@@ -487,3 +488,65 @@ Reports `123920` (the pre-claim 24-feature baseline) and `125041`/`125216` (roun
 | k8s smoke on the deployed image (built after the last source change, controllers restarted after the import) | `tests/k8s/run.sh` a-q `passed=136 failed=0` |
 | Conformance, two more consecutive full runs | GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0; GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0 (`ferrum-20261205-134029.yaml`, `ferrum-20261205-134204.yaml`) |
 | Claimed feature lists | `features.txt` = GatewayClass `status.supportedFeatures` = Helm `controller.supportedFeatures` (31 names) |
+
+## 12. Round 3: gap-closing integration and independent-review fixes (2026-12-05)
+
+### 12.1 What changed in this round
+
+- Gateway API retry translation: `budgetPercent: 20` plus `minRetriesPerSecond: 50` (was `budgetPercent: 100`). Run 1 with floor 10 failed
+  `HTTPRouteRetry` subtest 0 (each poll needs 2 retries at about 10 polls/s, more than floor 10 plus the 20% credit supplies); floor 50 fixed it.
+  Nothing was un-claimed or weakened. Amplification stays at most 1.7x in `fr08_retry_amplification_is_bounded_under_a_failure_burst`.
+- Tenant mirror admission: mirror copies are charged to the tenant (mirror slot, a quarter-of-`rate` bucket, a `maxInFlight` permit with half free afterwards); counters are exported.
+- Tenant-wide `budgets.maxConnections` across a tenant's dedicated listeners; `TenantListeners::from_config` is wired in `run`; a reload that changes a tenant budget is refused as restart-required.
+- `failure_smoke.py check_connection_limit` polls up to 3 s for the connection slot release (lane E found the flake, see 12.3).
+
+### 12.2 Review-fix table (independent review of the integrated tree)
+
+| # | Sev | Finding | Disposition | Regression test |
+|---|---|---|---|---|
+| 1 | medium | Floor bucket shared per upstream but rate read per route: a low-floor route clamped a high-floor route's tokens | **Fixed**: one bucket per distinct floor value (floor is validated 1..=100, so at most 100 buckets per upstream, bounded). A low floor can no longer shrink a high floor, a high floor cannot widen a low one. Bound is now the sum of the distinct floors | `fr08_retry_floor_buckets_are_independent_per_rate`; `retry_smoke.py` "a low floor on the same upstream does not shrink a high floor" (fails on the old code) |
+| 2 | low | Budget spent and counted `allowed` before the backoff check, though the deadline could not fit the backoff | **Fixed**: `RequestContext::backoff_fits`; a retry that cannot fit its backoff is not charged and not counted. It still ends in the existing deadline 504 (no upstream contact, no amplification), so behaviour seen by clients is unchanged | `fr08_backoff_longer_than_deadline_does_not_spend_budget`; `v03_routes_smoke.py` (decision counter rises by exactly 1 for the t8 request, was 2) |
+| 3 | low | New pool starts with a full floor bucket and zero credits; a settings change handed out a fresh burst | **Fixed for reloads**: `UpstreamPool::compile` carries the credits and the floor buckets over from the previous pool. A process restart still starts fresh (one second of each floor, at most 100 per distinct value); documented | `fr08_retry_budget_survives_a_pool_recompile` |
+| 4 | low | Mirror rate token taken before the `maxInFlight` permit; `rate/4` floored to 1 so tenants with `rate` below 4 mirrored 100% to 200% of primaries | **Fixed**: the token is taken last (a refused copy never spends one); a tenant with `rate` below 4 samples one mirror candidate in four (at most 25%). Docs corrected. The `maxInFlight` 2 case leaves exactly half (one slot) for primaries, which is the stated rule | `fr17_mirror_low_rate_tenant_is_sampled_at_a_quarter`, `fr17_mirror_rate_token_is_not_spent_by_refused_copies` |
+| 5 | low, PLAUSIBLE | Mirror copies hold tenant `in_flight` permits, inflating the in-flight gauge | **Not changed, documented**: below medium, and intended (a copy is real work on the tenant's capacity). The half-free rule keeps primary headroom, so it is a metrics semantic, not starvation. configuration.md now says so | doc only |
+| 6 | low | ACCEPTANCE.md contradicted the new code | **Fixed**: FR-08/FR-17 rows, section 5, 11.1 rows 7/8/11 and 11.4 marked CLOSED or PARTLY CLOSED with pointers here; history kept | n/a |
+| 7 | low | Stale integration-agent TODO text and line number in `tenant_listener.rs` module doc | **Fixed**: replaced by a description of the behaviour | n/a |
+| 8 | low, PLAUSIBLE | `check_connection_limit` loosened | **Rejected**: not a weakening. It still asserts a 200 "limited" answer; lane E showed the slot release after the client closes is asynchronous (2 of 5 Linux arm64 runs reset the next connection), so the old immediate assert raced. Promptness of release is not a documented contract. Product code unchanged | the test itself (3 consecutive host passes, 6 PASS each) |
+| 9 | low, PLAUSIBLE | New controller with an old data plane would be rejected (`deny_unknown_fields` on `minRetriesPerSecond`) | **Documented** (configuration.md upgrade note); not code-changed because the Helm chart rolls both from one image tag and the model is deliberately strict | doc only |
+| 10 | low | Tenant `budgets.maxConnections` rejected for tenants without a dedicated listener, so k8s delegated tenants have no tenant-wide connection bound | **Documented, not fixable at this layer**: a connection on a shared listener cannot be attributed to a tenant before routing. Finding 11 of 11.1 is closed for standalone dedicated listeners only | existing config tests |
+
+### 12.3 Lane E evidence (Linux arm64 and supply chain, tree 4ac177f)
+
+- Linux arm64 (colima, native, kernel 6.8.0-117, rustc 1.98.1, Python 3.13.5, OpenSSL 3.5.10): fmt, clippy `-D warnings` and `cargo test --workspace --all-features --locked` (689 passed, 0 failed, 53 suites) passed; standalone and health smoke passed; the gate stopped at `failure_smoke.py check_connection_limit` (the test race above, 2 of 5 runs). The remaining suites were then run through `tests/linux/run.sh exec` and all passed (lifecycle, policy, retry, admin, otel, tls_sni, admin_hardening, tenant_isolation 89, tenant_ssrf 39, v03_routes, pingora, security_suite 17/17 x4, tenant_security 87 x2, pilot 37). `helm_ack_policy.py` printed no PASS lines on Linux (no helm); it passes on the host.
+- The Linux gate was **not re-run after the test fix**; only the host run verifies it (3 consecutive passes).
+- Supply chain: `cargo audit` 0 vulnerabilities, 3 allowed unmaintained warnings (chrono RUSTSEC-2026-0543, derivative RUSTSEC-2024-0388, unsafe-libyaml RUSTSEC-2024-0449, all only via pingora-core 0.9.1); `cargo deny --all-features check` advisories/bans/licenses/sources ok. Nothing new since section 3d.
+
+### 12.4 Results on the final tree
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `cargo test --workspace --all-features` | **702 passed, 0 failed** (697 + 5 new) |
+| Python suites with `target/debug/ferrum` | standalone 3, health 9, failure 6, lifecycle 4, policy 10, retry 6, admin 14, admin_hardening 8, otel 7, tls_sni 13, v03_routes 24, tenant_isolation 90, tenant_ssrf 40 PASS; `tenant_listener_smoke.py` 34 cases, 3 consecutive passes; pingora_smoke (pingora_spike), helm_ack_policy ok; security_suite 18 PASS x2; tenant_security_suite 97 PASS; tenant_pilot 37 cases |
+| k8s smoke (image rebuilt from this tree, controllers rolled) | `tests/k8s/run.sh` a-q `passed=136 failed=0` |
+| Conformance run 1 / run 2 (consecutive) | both: GATEWAY-HTTP Core 40/0/0, Extended 33/0/0; GATEWAY-GRPC Core 17/0/0, Extended 2/0/0; supportedFeatures identical (31 claimed). Reports `ferrum-20261205-145909.yaml`, `ferrum-20261205-150044.yaml` (the only reports kept from this round) |
+
+### 12.5 Not done (carried forward)
+
+- CLOSED by the lead re-run (12.6): Linux arm64 gate on the final tree. amd64 still only via CI (never run).
+- Kubernetes delegated tenants on shared listeners have no tenant-wide connection bound (cannot be attributed before routing).
+- The retry floor bucket state is per pool generation across restarts (a restart gives one second of each floor).
+- Mirror copies count in tenant in-flight metrics (finding 5, by design).
+- The whole list in section 5 still applies (72 h soak, benchmarks, signing in CI, TLSRoute/TCPRoute, BackendTLSPolicy, ListenerSet, regex matches).
+
+### 12.6 Lead verification (independent re-run on the final tree)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `cargo test --workspace --all-features --locked` (macOS arm64) | 702 passed, 0 failed (53 suites) |
+| Python suites (macOS) | standalone 3, health 9, failure 6 (3 runs), lifecycle 4, policy 10, retry 6, admin 14, admin_hardening 8, otel 7, tls_sni 13, v03_routes 24, tenant_isolation 90, tenant_ssrf 40, tenant_listener_smoke 35 x3, security_suite 18 x2, tenant_security 97, tenant_pilot, pingora_smoke (pingora_spike), helm_ack_policy: all rc=0 |
+| k8s smoke (image built after the last source change, controllers rolled after the import) | `tests/k8s/run.sh` a-q `passed=136 failed=0` |
+| Conformance, two more consecutive full runs | GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0; GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0 (`ferrum-20261205-151104.yaml`, `ferrum-20261205-151240.yaml`) |
+| Linux arm64 gate on this working tree (`tests/linux/run.sh gate arm64`, kernel 6.8.0-117, rustc 1.98.1) | `GATE-OK`: fmt, clippy, `cargo test` 702 passed / 0 failed, build, the gate's python suites, security_suite, pingora, v03_routes |
+| Linux arm64, extra suites via `tests/linux/run.sh exec` | failure_smoke 6 PASS x3, tenant_listener_smoke 35 PASS x3, security_suite 18 PASS x3, tenant_isolation 90, tenant_ssrf 40, tenant_security 97, tenant_pilot, admin_hardening 8, retry 6: all rc=0; volumes/images removed afterwards (`run.sh clean`) |

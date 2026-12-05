@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import time
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -188,7 +189,17 @@ def check_connection_limit(binary, config_path):
             finally:
                 backend.release.set()
             assert in_flight.result(timeout=3) == (200, b"limited")
-            assert get(port) == (200, b"limited")
+            # the slot is released asynchronously after the client closes its socket
+            deadline = time.time() + 3
+            while True:
+                try:
+                    result = get(port)
+                except ConnectionError:
+                    result = None
+                if result == (200, b"limited") or time.time() > deadline:
+                    break
+                time.sleep(0.05)
+            assert result == (200, b"limited"), result
         print("PASS configured connection cap and slot release")
 
 

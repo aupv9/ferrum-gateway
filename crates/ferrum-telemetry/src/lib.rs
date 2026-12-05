@@ -8,8 +8,9 @@ mod trace;
 pub use access::{AccessLog, AccessLogger, ErrorClass};
 pub use metrics::{
     ActiveRequest, BreakerState, DEFAULT_TENANT_LABELS, MAX_ROUTE_LABELS, MAX_TENANT_LABELS,
-    MAX_TENANT_ROUTE_LABELS, MAX_UPSTREAM_LABELS, Metrics, PROMETHEUS_CONTENT_TYPE,
-    PolicyRejectReason, SpanDropReason, TENANT_OVERFLOW, TenantRejectReason, TenantResource,
+    MAX_TENANT_ROUTE_LABELS, MAX_UPSTREAM_LABELS, Metrics, MirrorOutcome, PROMETHEUS_CONTENT_TYPE,
+    PolicyRejectReason, RetryBudgetResult, SpanDropReason, TENANT_OVERFLOW, TenantRejectReason,
+    TenantResource,
 };
 pub use otlp::{MAX_QUEUE_SIZE, Tracer, TracingConfig, TracingError};
 pub use trace::{

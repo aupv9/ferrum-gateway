@@ -157,11 +157,26 @@ plus optional policies applied in this order: JWT, rate limit, request header tr
   request is retried. A request that is not replayable (POST/PATCH or any request with a body already sent
   upstream, a response already started, or an upgraded connection) is never retried, even if the status code
   is listed. Retries stay bounded by the route deadline (`timeoutMs`) and the per-request attempt cap.
-  `budgetPercent` is a credit budget scaled by the attempts the route allows: with the default 10% and one extra
-  attempt it caps retries at 10% of requests, but a route lowered from a Gateway API `HTTPRoute` retry rule uses
-  `budgetPercent: 100`, so every replayable request may spend all of its attempts (up to 3 extra, i.e. 4 upstream
-  requests per failing idempotent request). Size such routes accordingly. The retry backoff sleep holds the
-  request's in-flight permit.
+  **Retry budget.** `budgetPercent` is a credit budget kept per upstream: every first attempt earns
+  `budgetPercent` percent of the retries the route allows (`maxExtraAttempts`), a retry costs one whole retry, and
+  at most 10 retries are banked. With one extra attempt it is simply "retries are at most `budgetPercent`% of
+  requests"; with 3 attempts and 20% a sustained total outage costs at most 1.6 upstream requests per request
+  (1 + 0.2 x 3), never 4. `minRetriesPerSecond` (0..=100, default 0 = none) is an optional floor so a low-traffic
+  route can still retry: when the percentage credit is spent a retry may take a token of a per-upstream bucket that
+  holds one second of the floor and refills continuously. There is one bucket per distinct floor value on the
+  upstream (at most 100), so a route with a low floor can never shrink the guarantee of a route with a high floor,
+  and a high floor never widens a low one; routes of the same upstream that ask for the same value share their
+  bucket. Total retries are therefore bounded by
+  `requests x budgetPercent% x maxExtraAttempts + banked 10 + the sum of the distinct minRetriesPerSecond values per second`
+  per upstream. The credits and the buckets survive a reload that recompiles the upstream (a settings change); a
+  process restart starts them fresh, which allows a one-off burst of at most one second of each floor (at most 100
+  per distinct value). A retry whose backoff would not fit in the time the route deadline has left is refused
+  before it spends any budget (it is neither retried nor counted as `allowed`). A
+  route lowered from a Gateway API `HTTPRoute` retry rule (which has no budget of its own, finding 8) uses
+  `budgetPercent: 20` and `minRetriesPerSecond: 50`; the floor is what lets the conformance tests
+  (HTTPRouteRetryCodes, HTTPRouteRetryConnectionError, HTTPRouteBackendTimeout) retry two or three times per
+  request in quick succession. Every decision is counted in `retry_budget_total{result="allowed|exhausted"}`.
+  The retry backoff sleep holds the request's in-flight permit.
 - `backendTimeoutMs` (positive; must not exceed `timeoutMs` when both are set; not with `redirect`): timeout of one
   attempt to a backend (Gateway API `timeouts.backendRequest`). `timeoutMs` keeps bounding the whole request.
   Limit: before response headers the attempt is cut exactly at the bound (504). After headers the bound is
@@ -172,8 +187,22 @@ plus optional policies applied in this order: JWT, rate limit, request header tr
   granted references) plus optional `percent` (0..=100) **or** `fraction` (`numerator` 0..=`denominator`, `denominator`
   1..=1000000, default 100); neither means every request. Mirror responses are discarded. Mirrors run on a shared
   pool of 64 in-flight copies per process and at most 8 in flight per tenant (charged to the tenant owning the
-  primary route); a copy over either bound is dropped, never queued. Mirrored copies are not counted by the
-  tenant's `rate` or `maxInFlight`, which see only the primary request.
+  primary route). A copy over any bound is dropped, never queued, and never delays, refuses or slows the primary.
+  A copy of a **tenant** route also respects the tenant's budgets without consuming what primaries need: it is
+  metered by a mirror bucket of its own sized at a quarter of the tenant `rate` (requests per second and burst, rounded down; the primaries' bucket
+  is untouched, so the tenant's total is at most 125% of `rate`). A tenant with `rate` below 4 cannot be split
+  into whole requests, so it admits one mirror candidate in four instead (again at most 25%). A copy takes
+  one `maxInFlight` permit (held until the copy ends) only while at least half of `maxInFlight` stays free
+  afterwards, so with `maxInFlight` 1 a tenant's routes are never mirrored; the rate token is taken after the
+  permit, so a refused copy never spends one. Mirror copies do hold tenant `maxInFlight` permits while they run
+  (at most 8 for 10 s each), so a hanging mirror backend raises that tenant's in-flight gauge and
+  `tenant_budget` usage by up to 8 even with no primary load; the half-free rule keeps the primaries' headroom.
+  The aggregate tenant pool is not charged.
+  Metrics (fixed labels, no route or traffic-derived labels): `mirror_dispatched_total`,
+  `mirror_dropped_total{reason=process_full|budget_slots|budget_rate|budget_in_flight|body_too_large|other}` and
+  `mirror_failed_total{reason=connect|timeout|io|status_4xx|status_5xx|other}`; with tenancy on the same families
+  exist as `tenant_mirror_*_total{tenant=...}` (bounded by the tenant label cap) and appear in the tenant's own
+  `/metrics` view.
 - `cors` (Gateway API `HTTPCORSFilter`): `allowOrigins` (1..=64; `*`, or `http(s)://host[:port]` where host is `*` or
   may start with a `*.` label, e.g. `https://*.example.com`), `allowMethods` (uppercase methods or a lone `*`),
   `allowHeaders` / `exposeHeaders` (header names or a lone `*`, at most 64), `maxAge` (seconds, 1..=86400, default 5),
@@ -247,11 +276,33 @@ Tenant: `id` (1..=32 chars `[a-z0-9-]`, not `platform`, `system`, `ferrum`, `def
 `*.suffix` or `*`; claims of different tenants must not overlap, and a platform route may not sit inside a claim),
 `listeners[]` (platform listeners the tenant may attach routes and certificates to; a listener with `tenant: <id>` is
 **dedicated** to that tenant: only that tenant's routes may attach, platform routes and other tenants may not, the
-tenant must list it and no other tenant may; optional `maxConnections` (1..=`limits.maxConnections`, one capped
-listener per tenant, requires `tenant`) caps the connections of **that listener only** (a tenant's connections on
-any other listener, including shared ones, are not covered; changing it needs a restart); both listener fields need `tenancy`), `gateways[]` (Kubernetes
+tenant must list it and no other tenant may; a tenant may own **several** dedicated listeners; optional per-listener
+`maxConnections` (1..=`limits.maxConnections`, requires `tenant`, and at most the tenant's `budgets.maxConnections` when
+that is set) caps the connections of **that listener**; both listener fields need `tenancy`), `gateways[]` (Kubernetes
 `namespace/name`), `assetDir` (confinement root, default `<persistenceDir>/tenants/<id>`), `tokenFile` (per-tenant admin
 bearer token, same rules as `admin.authTokenFile`; tokens must all differ), `budgets`, `destinations`.
+
+#### Tenant-wide connection budget
+
+`tenants[].budgets.maxConnections` (optional, 1..=`limits.maxConnections`, absent by default so nothing changes unless
+set) is one budget counted across **all** of the tenant's dedicated listeners, at accept time, before TLS and routing.
+It requires the tenant to own at least one dedicated listener (`listeners[].tenant`). Admission order per connection:
+the listener's own `maxConnections`, then the tenant budget, then global `limits.maxConnections`; a refusal at one
+level releases the permits of the earlier ones. Refused connections are closed at accept. Metrics (bounded by the
+number of listeners and tenants): `tenant_listener_connections{listener,tenant}`, `tenant_listener_connection_limit`,
+`tenant_listener_connections_accepted_total`, `..._rejected_cap_total`, `..._rejected_global_total` and, for tenants
+with a budget, `tenant_connections{tenant}`, `tenant_connection_limit{tenant}`, `tenant_connections_rejected_total{tenant}`.
+Listener caps and tenant budgets are built once at startup: a reload (SIGHUP or `PUT /v1/config`) that changes,
+adds or removes one is refused as restart-required and the old caps stay in force.
+
+**Shared listeners.** A connection on a shared (non-dedicated) listener cannot be attributed to a tenant before the
+request is routed, so tenants are bounded there only by `maxInFlight`, `rate` and the global `limits.maxConnections`.
+Consequently a tenant-wide `budgets.maxConnections` is only accepted for a tenant that owns at least one dedicated
+listener; Kubernetes delegated tenants (`gateways[]` only, on shared listeners) have no tenant-wide connection bound.
+Upgrade note: the Gateway API controller always emits `minRetriesPerSecond` on retry rules and `RetryPolicy` rejects
+unknown fields, so a new controller must not push configuration to data-plane pods running an older image; roll
+both from the same image tag (the Helm chart does).
+A tenant that needs a connection bound uses a dedicated listener (or a dedicated process or Gateway).
 
 ### Delegated mode and composition
 

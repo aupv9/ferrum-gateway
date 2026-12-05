@@ -1914,7 +1914,7 @@ fn fr17_dedicated_listener_validation() {
         "listeners[2].tenant"
     );
 
-    // maxConnections: needs a tenant, bounded by limits.maxConnections, one per tenant.
+    // maxConnections: needs a tenant, bounded by limits.maxConnections.
     for cap in [0usize, 10_001] {
         let mut bad = Fx::new();
         dedicated(&mut bad, Some(cap));
@@ -1929,17 +1929,65 @@ fn fr17_dedicated_listener_validation() {
         validate_tenancy(&bad.base).unwrap_err().field(),
         "listeners[0].maxConnections"
     );
-    let mut bad = Fx::new();
-    dedicated(&mut bad, Some(5));
-    let mut second = bad.base.listeners[2].clone();
+    // Several capped dedicated listeners per tenant are allowed.
+    let mut multi = Fx::new();
+    dedicated(&mut multi, Some(5));
+    add_second_dedicated(&mut multi, Some(7));
+    assert!(validate_tenancy(&multi.base).is_ok());
+}
+
+fn add_second_dedicated(fx: &mut Fx, cap: Option<usize>) {
+    let mut second = fx.base.listeners[2].clone();
     second.name = "ded2".into();
     second.bind = "127.0.0.1:18082".parse().unwrap();
-    bad.base.listeners.push(second);
-    bad.tenant_mut("acme").listeners.push("ded2".into());
+    second.max_connections = cap;
+    fx.base.listeners.push(second);
+    fx.tenant_mut("acme").listeners.push("ded2".into());
+}
+
+#[test]
+fn fr17_tenant_wide_connection_budget_validation() {
+    let tenant_cap = |fx: &mut Fx, cap: usize| {
+        fx.tenant_mut("acme").budgets.max_connections = Some(cap);
+    };
+    // Valid: two dedicated listeners, per-listener caps within the tenant budget.
+    let mut ok = Fx::new();
+    dedicated(&mut ok, Some(5));
+    add_second_dedicated(&mut ok, Some(7));
+    tenant_cap(&mut ok, 8);
+    assert!(validate_tenancy(&ok.base).is_ok());
+
+    // A per-listener cap above the tenant budget.
+    let mut bad = Fx::new();
+    dedicated(&mut bad, Some(5));
+    add_second_dedicated(&mut bad, Some(9));
+    tenant_cap(&mut bad, 8);
     assert_eq!(
         validate_tenancy(&bad.base).unwrap_err().field(),
         "listeners[3].maxConnections"
     );
+
+    // Out of range (0 and above limits.maxConnections).
+    for cap in [0usize, 10_001] {
+        let mut bad = Fx::new();
+        dedicated(&mut bad, None);
+        tenant_cap(&mut bad, cap);
+        let field = validate_tenancy(&bad.base).unwrap_err().field().to_owned();
+        assert!(field.ends_with("budgets.maxConnections"), "{field}");
+    }
+
+    // A tenant without any dedicated listener cannot set a budget (not attributable).
+    let mut bad = Fx::new();
+    tenant_cap(&mut bad, 5);
+    let field = validate_tenancy(&bad.base).unwrap_err().field().to_owned();
+    assert!(
+        field.starts_with("tenancy.tenants[") && field.ends_with("budgets.maxConnections"),
+        "{field}"
+    );
+
+    // Unset budgets serialise as before (byte-identical when unused).
+    let json = serde_json::to_string(&Fx::new().base.tenancy).unwrap();
+    assert!(!json.contains("maxConnections"));
 }
 
 #[test]

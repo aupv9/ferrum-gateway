@@ -3,14 +3,21 @@
 //! The tenant of a request is the `tenant` tag of the matched route, fixed when the snapshot is
 //! compiled. Nothing in the request (header, SNI, host, path) selects a tenant.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use ferrum_model::{
     Config, DestinationPolicy, PlatformPolicy, RateLimit, RateLimitKey, TenancyConfig,
     TenantBudgets, TenantRate,
 };
 use ferrum_policy::RateLimiter;
-use ferrum_telemetry::{Metrics, TenantResource};
+use ferrum_telemetry::{Metrics, MirrorOutcome, TenantResource};
 use ferrum_tenancy::{CompiledDestination, TenantRuntimeUsage, Verdict};
 use tokio::sync::Semaphore;
 
@@ -27,6 +34,12 @@ struct DestinationSpec {
     reserved: Vec<SocketAddr>,
 }
 
+/// Permits a tenant holds for one mirrored copy, released when the copy ends.
+pub(crate) struct MirrorAdmission {
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    _in_flight: tokio::sync::OwnedSemaphorePermit,
+}
+
 /// Runtime state of one tenant. Shared by every route of the tenant and reused across reloads
 /// while the relevant budget is unchanged.
 pub(crate) struct TenantRuntime {
@@ -40,6 +53,14 @@ pub(crate) struct TenantRuntime {
     pub mirrors: Arc<Semaphore>,
     /// Aggregate requests-per-second bucket over all of the tenant's routes.
     pub rate: Option<Arc<RateLimiter>>,
+    /// Separate bucket for mirrored copies: `MIRROR_RATE_DIVISOR`th of `rate`, so a mirror can
+    /// never take a token a primary request needs.
+    mirror_rate: Option<Arc<RateLimiter>>,
+    /// A tenant `rate` below `MIRROR_RATE_DIVISOR` cannot be divided into whole requests per
+    /// second, so such a tenant samples instead: one in `MIRROR_RATE_DIVISOR` mirror candidates
+    /// is admitted. Copies then never exceed a quarter of the primary rate.
+    mirror_sampled: bool,
+    mirror_seen: AtomicU64,
     pub dest: Arc<CompiledDestination>,
     in_flight_cap: usize,
     websocket_cap: usize,
@@ -57,6 +78,17 @@ impl TenantRuntime {
             reserved: Vec::new(),
         };
         Self::compile(id, &TenantBudgets::default(), spec, None).expect("test tenant")
+    }
+
+    /// A runtime with the given budgets (tests).
+    #[cfg(test)]
+    pub(crate) fn for_test_with(id: &str, budgets: &TenantBudgets) -> Arc<Self> {
+        let spec = DestinationSpec {
+            policy: DestinationPolicy::default(),
+            platform: PlatformPolicy::default(),
+            reserved: Vec::new(),
+        };
+        Self::compile(id, budgets, spec, None).expect("test tenant")
     }
 
     fn compile(
@@ -100,6 +132,29 @@ impl TenantRuntime {
                     })
                 })
         });
+        let mirror_sampled = budgets
+            .rate
+            .as_ref()
+            .is_some_and(|rate| rate.requests_per_second < crate::mirror::MIRROR_RATE_DIVISOR);
+        let mirror_rate = budgets
+            .rate
+            .as_ref()
+            .filter(|_| !mirror_sampled)
+            .map(|rate| {
+                old.filter(|old| old.rate_config.as_ref() == Some(rate))
+                    .and_then(|old| old.mirror_rate.clone())
+                    .unwrap_or_else(|| {
+                        RateLimiter::from_config(&RateLimit {
+                            requests_per_second: rate.requests_per_second
+                                / crate::mirror::MIRROR_RATE_DIVISOR,
+                            burst: (rate.burst / crate::mirror::MIRROR_RATE_DIVISOR).max(1),
+                            key: RateLimitKey::Route,
+                            header: None,
+                            max_keys: 1,
+                            claim: None,
+                        })
+                    })
+            });
         let dest = match old.filter(|old| old.spec == spec) {
             Some(old) => old.dest.clone(),
             None => Arc::new(
@@ -113,12 +168,57 @@ impl TenantRuntime {
             websockets,
             mirrors,
             rate,
+            mirror_rate,
+            mirror_sampled,
+            mirror_seen: AtomicU64::new(0),
             dest,
             in_flight_cap,
             websocket_cap,
             rate_config: budgets.rate.clone(),
             spec,
         }))
+    }
+
+    /// Admit one mirrored copy of this tenant's request without ever waiting (FR-16/FR-17).
+    ///
+    /// A copy needs, in order: a slot of the tenant's mirror pool (`MAX_TENANT_MIRRORS`), one
+    /// `maxInFlight` permit, held for the copy's lifetime and granted only while at least half
+    /// of `maxInFlight` stays free afterwards, and finally a token of the tenant's mirror rate
+    /// bucket (`rate / 4` rounded down; a tenant with `rate` below 4 admits one candidate in
+    /// four instead; no limit when the tenant has no rate). The token is taken last, so a copy
+    /// that loses a race for the permit never burns one. A copy therefore can never
+    /// take the capacity a primary request needs; when anything is missing it is dropped.
+    pub(crate) fn admit_mirror(&self) -> Result<MirrorAdmission, MirrorOutcome> {
+        let slot = self
+            .mirrors
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| MirrorOutcome::DropTenantFull)?;
+        // `available - 1` must still be at least half of the cap after taking the permit.
+        if self.in_flight.available_permits().saturating_sub(1) * 2 < self.in_flight_cap {
+            return Err(MirrorOutcome::DropTenantInFlight);
+        }
+        let in_flight = self
+            .in_flight
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| MirrorOutcome::DropTenantInFlight)?;
+        // The rate decision comes last: a token is only spent by a copy that will be sent (a
+        // refusal above or here releases the permits by dropping them).
+        if self.mirror_sampled {
+            let seen = self.mirror_seen.fetch_add(1, Ordering::Relaxed);
+            if !seen.is_multiple_of(u64::from(crate::mirror::MIRROR_RATE_DIVISOR)) {
+                return Err(MirrorOutcome::DropTenantRate);
+            }
+        } else if let Some(rate) = &self.mirror_rate
+            && !rate.check_now(&rate.key_for(None, None)).allowed
+        {
+            return Err(MirrorOutcome::DropTenantRate);
+        }
+        Ok(MirrorAdmission {
+            _slot: slot,
+            _in_flight: in_flight,
+        })
     }
 
     /// True when the connect target of an upstream owned by this tenant is permitted.
@@ -593,5 +693,46 @@ mod tests {
         let mut config = ferrum_config::parse(tenancy_yaml("", "").as_bytes()).expect("config");
         config.tenancy = None;
         assert!(compile(&config).is_err());
+    }
+
+    // FR-17 review finding: a tenant whose `rate` is below 4 cannot be given a whole-request
+    // quarter bucket; it samples one candidate in four, so copies never exceed 25% of primaries.
+    #[test]
+    fn fr17_mirror_low_rate_tenant_is_sampled_at_a_quarter() {
+        for rate in [1, 2, 3] {
+            let tenant = TenantRuntime::for_test_with("acme", &budgets(64, 2, Some(rate)));
+            let admitted = (0..100).filter(|_| tenant.admit_mirror().is_ok()).count();
+            assert_eq!(admitted, 25, "rate {rate}");
+        }
+        // A rate of 4 or more keeps the token bucket: 4/4 = 1 token burst, then dropped.
+        let tenant = TenantRuntime::for_test_with("acme", &budgets(64, 2, Some(4)));
+        assert!(tenant.admit_mirror().is_ok());
+        assert!(matches!(
+            tenant.admit_mirror().map(|_| ()),
+            Err(MirrorOutcome::DropTenantRate)
+        ));
+    }
+
+    // FR-17 review finding: the mirror token is the last step, so copies refused for headroom
+    // (or a lost permit race) never spend it.
+    #[test]
+    fn fr17_mirror_rate_token_is_not_spent_by_refused_copies() {
+        let tenant = TenantRuntime::for_test_with("acme", &budgets(8, 2, Some(8)));
+        // Hold more than half of maxInFlight: every copy is refused for headroom.
+        let held: Vec<_> = (0..5)
+            .map(|_| tenant.in_flight.clone().try_acquire_owned().unwrap())
+            .collect();
+        for _ in 0..10 {
+            assert!(matches!(
+                tenant.admit_mirror().map(|_| ()),
+                Err(MirrorOutcome::DropTenantInFlight)
+            ));
+        }
+        drop(held);
+        // rate 8 -> mirror bucket 2/s with burst 2: both tokens are still there.
+        let first = tenant.admit_mirror().expect("first copy");
+        let second = tenant.admit_mirror().expect("second copy");
+        drop((first, second));
+        assert!(tenant.admit_mirror().is_err());
     }
 }

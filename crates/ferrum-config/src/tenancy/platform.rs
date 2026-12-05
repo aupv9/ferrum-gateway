@@ -420,7 +420,6 @@ fn validate_grants(tenancy: &TenancyConfig) -> Result<()> {
 
 /// Dedicated listeners (`listeners[].tenant`) and their connection caps.
 fn validate_dedicated_listeners(config: &Config, tenancy: &TenancyConfig) -> Result<()> {
-    let mut capped: BTreeSet<&str> = BTreeSet::new();
     for (i, listener) in config.listeners.iter().enumerate() {
         let base = format!("listeners[{i}]");
         let Some(owner) = listener.tenant.as_deref() else {
@@ -465,12 +464,41 @@ fn validate_dedicated_listeners(config: &Config, tenancy: &TenancyConfig) -> Res
                     ),
                 );
             }
-            if !capped.insert(owner) {
+            if let Some(budget) = tenant.budgets.max_connections
+                && max > budget
+            {
                 return err(
                     format!("{base}.maxConnections"),
-                    "a tenant may cap only one dedicated listener",
+                    format!("exceeds the tenant's budgets.maxConnections ({budget})"),
                 );
             }
+        }
+    }
+    // Tenant-wide connection budget: only attributable on dedicated listeners, so the tenant
+    // must own at least one; shared listeners are bounded by maxInFlight/rate only.
+    for (i, tenant) in tenancy.tenants.iter().enumerate() {
+        let Some(budget) = tenant.budgets.max_connections else {
+            continue;
+        };
+        let field = format!("tenancy.tenants[{i}].budgets.maxConnections");
+        if !(1..=config.limits.max_connections).contains(&budget) {
+            return err(
+                field,
+                format!(
+                    "expected between 1 and limits.maxConnections ({})",
+                    config.limits.max_connections
+                ),
+            );
+        }
+        if !config
+            .listeners
+            .iter()
+            .any(|l| l.tenant.as_deref() == Some(tenant.id.as_str()))
+        {
+            return err(
+                field,
+                "requires at least one dedicated listener (listeners[].tenant); connections on shared listeners cannot be attributed before routing",
+            );
         }
     }
     Ok(())
