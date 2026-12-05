@@ -1,0 +1,17 @@
+[package]
+name = "ferrum-tenancy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrum-model = { path = "../ferrum-model" }
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

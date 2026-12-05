@@ -132,6 +132,78 @@ impl PolicyRejectReason {
     }
 }
 
+/// Why a tenant-attributed request was rejected by a tenant budget (label `reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TenantRejectReason {
+    InFlight,
+    Websocket,
+    Rate,
+    Pool,
+    Destination,
+}
+
+const TENANT_REASONS: [&str; 5] = ["in_flight", "websocket", "rate", "pool", "destination"];
+
+impl TenantRejectReason {
+    pub fn as_str(self) -> &'static str {
+        TENANT_REASONS[self as usize]
+    }
+}
+
+/// Budgeted tenant resources (label `resource`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TenantResource {
+    Routes,
+    Upstreams,
+    Endpoints,
+    Certificates,
+    ConfigBytes,
+    RateLimitKeys,
+    JwksUrls,
+}
+
+const TENANT_RESOURCES: [&str; 7] = [
+    "routes",
+    "upstreams",
+    "endpoints",
+    "certificates",
+    "config_bytes",
+    "rate_limit_keys",
+    "jwks_urls",
+];
+
+impl TenantResource {
+    pub fn as_str(self) -> &'static str {
+        TENANT_RESOURCES[self as usize]
+    }
+}
+
+/// Object kinds reported by `tenant_excluded_objects` (anything else is `other`).
+const EXCLUDED_KINDS: [&str; 5] = ["slice", "route", "upstream", "certificate", "other"];
+
+/// Default and hard bound of distinct tenant labels; further tenants share `_overflow`.
+pub const DEFAULT_TENANT_LABELS: usize = 64;
+pub const MAX_TENANT_LABELS: usize = 256;
+/// Distinct route sub-labels per tenant in the tenant's own view.
+pub const MAX_TENANT_ROUTE_LABELS: usize = 32;
+/// Label of the shared series for tenants beyond the label cap.
+pub const TENANT_OVERFLOW: &str = "_overflow";
+
+/// Everything observed for one tenant. Bounded: fixed arrays plus at most
+/// `MAX_TENANT_ROUTE_LABELS` route entries.
+#[derive(Clone, Default)]
+struct TenantObs {
+    /// Global `requests_total{route="tenant:<id>"}` counts.
+    counts: RequestCounts,
+    requests: [u64; STATUS_CLASSES.len()],
+    rejected: [u64; TENANT_REASONS.len()],
+    in_flight: u64,
+    budgets: [Option<(u64, u64)>; TENANT_RESOURCES.len()],
+    excluded: [u64; EXCLUDED_KINDS.len()],
+    routes: BTreeMap<String, [u64; STATUS_CLASSES.len()]>,
+    route_overflow: [u64; STATUS_CLASSES.len()],
+}
+
 /// Circuit breaker state exported as a gauge (0 closed, 1 half-open, 2 open).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakerState {
@@ -165,9 +237,30 @@ struct Observations {
     overflow: RequestCounts,
     request_duration: Histogram,
     upstream_connect_duration: Histogram,
+    tenants: BTreeMap<String, TenantObs>,
+    tenant_overflow: TenantObs,
+    tenant_label_cap: Option<usize>,
 }
 
 impl Observations {
+    fn label_cap(&self) -> usize {
+        self.tenant_label_cap
+            .unwrap_or(DEFAULT_TENANT_LABELS)
+            .clamp(1, MAX_TENANT_LABELS)
+    }
+
+    /// The series of `tenant`, or the shared overflow series when the label is unsafe or the
+    /// cap is reached. Returns whether it is the overflow series.
+    fn tenant_obs(&mut self, tenant: &str) -> (&mut TenantObs, bool) {
+        let cap = self.label_cap();
+        match safe_id(Some(tenant)) {
+            Some(id) if self.tenants.contains_key(id) || self.tenants.len() < cap => {
+                (self.tenants.entry(id.to_owned()).or_default(), false)
+            }
+            _ => (&mut self.tenant_overflow, true),
+        }
+    }
+
     fn route_counts(&mut self, route: Option<&str>) -> &mut RequestCounts {
         let Some(route) = route else {
             return &mut self.unmatched;
@@ -234,6 +327,20 @@ impl Metrics {
         status: Option<u16>,
         elapsed: Duration,
     ) {
+        self.record_request_for(None, route, method, status, elapsed);
+    }
+
+    /// Like [`record_request`](Self::record_request) for a request that matched a tenant route.
+    /// Tenant routes share the single global series `route="tenant:<id>"`, so their (many,
+    /// tenant-chosen) route IDs never consume the shared route-label budget.
+    pub fn record_request_for(
+        &self,
+        tenant: Option<&str>,
+        route: Option<&str>,
+        method: &str,
+        status: Option<u16>,
+        elapsed: Duration,
+    ) {
         let method = match method {
             "GET" | "HEAD" | "OPTIONS" | "TRACE" => 0,
             "POST" | "PUT" | "PATCH" | "DELETE" => 1,
@@ -242,7 +349,10 @@ impl Metrics {
         let status =
             usize::from(status.filter(|code| (100..600).contains(code)).unwrap_or(0) / 100);
         let mut observations = self.observations();
-        observations.route_counts(route).0[method][status] += 1;
+        match tenant {
+            Some(tenant) => observations.tenant_obs(tenant).0.counts.0[method][status] += 1,
+            None => observations.route_counts(route).0[method][status] += 1,
+        }
         observations.request_duration.observe(elapsed);
     }
 
@@ -327,6 +437,102 @@ impl Metrics {
         }
     }
 
+    /// Bound on distinct tenant labels (clamped to `1..=256`; default 64). Tenants already
+    /// registered keep their series; new ones beyond the cap share `tenant="_overflow"`.
+    pub fn set_tenant_label_cap(&self, cap: usize) {
+        self.observations().tenant_label_cap = Some(cap.clamp(1, MAX_TENANT_LABELS));
+    }
+
+    /// Count one finished tenant-attributed request by status class (`0` = no response,
+    /// `1`..=`5` = 1xx..5xx).
+    pub fn record_tenant_request(&self, tenant: &str, status_class: u8) {
+        let class = usize::from(status_class).min(STATUS_CLASSES.len() - 1);
+        self.observations().tenant_obs(tenant).0.requests[class] += 1;
+    }
+
+    /// Tenant-view detail: the request counted under the tenant's own (capped) route label.
+    /// `route` is the tenant-local route id. Rendered only in the tenant's own view.
+    pub fn record_tenant_route_request(&self, tenant: &str, route: &str, status_class: u8) {
+        let class = usize::from(status_class).min(STATUS_CLASSES.len() - 1);
+        let mut observations = self.observations();
+        let (obs, _) = observations.tenant_obs(tenant);
+        match safe_id(Some(route)) {
+            Some(id)
+                if obs.routes.contains_key(id) || obs.routes.len() < MAX_TENANT_ROUTE_LABELS =>
+            {
+                obs.routes.entry(id.to_owned()).or_default()[class] += 1;
+            }
+            _ => obs.route_overflow[class] += 1,
+        }
+    }
+
+    pub fn record_tenant_rejected(&self, tenant: &str, reason: TenantRejectReason) {
+        self.observations().tenant_obs(tenant).0.rejected[reason as usize] += 1;
+    }
+
+    /// Gauge of requests currently admitted for the tenant. Ignored for the overflow series.
+    pub fn set_tenant_in_flight(&self, tenant: &str, value: u64) {
+        let mut observations = self.observations();
+        let (obs, overflow) = observations.tenant_obs(tenant);
+        if !overflow {
+            obs.in_flight = value;
+        }
+    }
+
+    /// Usage and limit gauges for one budgeted resource. Also registers the tenant label.
+    /// Ignored for the overflow series (a shared gauge of several tenants would mislead).
+    pub fn set_tenant_budget(
+        &self,
+        tenant: &str,
+        resource: TenantResource,
+        usage: u64,
+        limit: u64,
+    ) {
+        let mut observations = self.observations();
+        let (obs, overflow) = observations.tenant_obs(tenant);
+        if !overflow {
+            obs.budgets[resource as usize] = Some((usage, limit));
+        }
+    }
+
+    /// Objects excluded from the tenant's composed configuration. `kind` outside the fixed set
+    /// is counted as `other`.
+    pub fn set_tenant_excluded(&self, tenant: &str, kind: &str, count: u64) {
+        let index = EXCLUDED_KINDS
+            .iter()
+            .position(|known| *known == kind)
+            .unwrap_or(EXCLUDED_KINDS.len() - 1);
+        let mut observations = self.observations();
+        let (obs, overflow) = observations.tenant_obs(tenant);
+        if !overflow {
+            obs.excluded[index] = count;
+        }
+    }
+
+    /// Drop the series of every tenant not in `keep` (offboarded tenants), so the tenant
+    /// section only describes the current configuration.
+    pub fn retain_tenants(&self, keep: &[String]) {
+        let mut observations = self.observations();
+        observations
+            .tenants
+            .retain(|tenant, _| keep.iter().any(|k| k == tenant));
+        if keep.is_empty() {
+            observations.tenant_overflow = TenantObs::default();
+        }
+    }
+
+    /// Prometheus text restricted to series labelled `tenant="<tenant>"`. Nothing about any
+    /// other tenant, and nothing at all for an unknown tenant or the overflow label.
+    pub fn render_prometheus_for_tenant(&self, tenant: &str) -> String {
+        let observations = self.observations();
+        let Some(obs) = observations.tenants.get(tenant) else {
+            return String::new();
+        };
+        let mut output = String::new();
+        write_tenant_series(&mut output, tenant, obs, true);
+        output
+    }
+
     pub fn record_span_exported(&self, count: u64) {
         self.0.spans_exported.fetch_add(count, Relaxed);
     }
@@ -355,6 +561,18 @@ impl Metrics {
         }
         observations.unmatched.write(&mut output, "<unmatched>");
         observations.overflow.write(&mut output, "<overflow>");
+        let tenants = observations
+            .tenants
+            .iter()
+            .map(|(tenant, obs)| (tenant.as_str(), obs))
+            .chain(
+                (observations.tenant_overflow.has_data())
+                    .then_some((TENANT_OVERFLOW, &observations.tenant_overflow)),
+            )
+            .collect::<Vec<_>>();
+        for (tenant, obs) in &tenants {
+            obs.counts.write(&mut output, &format!("tenant:{tenant}"));
+        }
         observations.request_duration.write(
             &mut output,
             "request_duration_seconds",
@@ -481,6 +699,9 @@ impl Metrics {
             )
             .unwrap();
         }
+        for (tenant, obs) in &tenants {
+            write_tenant_series(&mut output, tenant, obs, false);
+        }
         scalar(
             &mut output,
             "otel_spans_exported_total",
@@ -510,6 +731,130 @@ impl Metrics {
             .observations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl TenantObs {
+    fn has_data(&self) -> bool {
+        self.requests.iter().chain(&self.rejected).any(|v| *v != 0)
+            || self.counts.0.iter().flatten().any(|v| *v != 0)
+    }
+}
+
+/// Tenant-labelled series. `detail` adds per-route sub-labels (tenant's own view only).
+fn write_tenant_series(output: &mut String, tenant: &str, obs: &TenantObs, detail: bool) {
+    metadata(
+        output,
+        "tenant_requests_total",
+        "counter",
+        "Completed requests of a tenant's routes by status class.",
+    );
+    for (status, count) in STATUS_CLASSES.iter().zip(obs.requests) {
+        if count != 0 {
+            writeln!(
+                output,
+                "tenant_requests_total{{tenant=\"{tenant}\",status_class=\"{status}\"}} {count}"
+            )
+            .unwrap();
+        }
+    }
+    metadata(
+        output,
+        "tenant_in_flight",
+        "gauge",
+        "Requests currently admitted for a tenant.",
+    );
+    writeln!(
+        output,
+        "tenant_in_flight{{tenant=\"{tenant}\"}} {}",
+        obs.in_flight
+    )
+    .unwrap();
+    metadata(
+        output,
+        "tenant_rejected_total",
+        "counter",
+        "Requests rejected by a tenant budget.",
+    );
+    for (reason, count) in TENANT_REASONS.iter().zip(obs.rejected) {
+        writeln!(
+            output,
+            "tenant_rejected_total{{tenant=\"{tenant}\",reason=\"{reason}\"}} {count}"
+        )
+        .unwrap();
+    }
+    metadata(
+        output,
+        "tenant_budget_limit",
+        "gauge",
+        "Configured tenant budget per resource.",
+    );
+    for (resource, budget) in TENANT_RESOURCES.iter().zip(&obs.budgets) {
+        if let Some((_, limit)) = budget {
+            writeln!(
+                output,
+                "tenant_budget_limit{{tenant=\"{tenant}\",resource=\"{resource}\"}} {limit}"
+            )
+            .unwrap();
+        }
+    }
+    metadata(
+        output,
+        "tenant_budget_usage",
+        "gauge",
+        "Tenant usage of a budgeted resource.",
+    );
+    for (resource, budget) in TENANT_RESOURCES.iter().zip(&obs.budgets) {
+        if let Some((usage, _)) = budget {
+            writeln!(
+                output,
+                "tenant_budget_usage{{tenant=\"{tenant}\",resource=\"{resource}\"}} {usage}"
+            )
+            .unwrap();
+        }
+    }
+    metadata(
+        output,
+        "tenant_excluded_objects",
+        "gauge",
+        "Objects excluded from a tenant's composed configuration.",
+    );
+    for (kind, count) in EXCLUDED_KINDS.iter().zip(obs.excluded) {
+        if count != 0 {
+            writeln!(
+                output,
+                "tenant_excluded_objects{{tenant=\"{tenant}\",kind=\"{kind}\"}} {count}"
+            )
+            .unwrap();
+        }
+    }
+    if detail {
+        metadata(
+            output,
+            "tenant_route_requests_total",
+            "counter",
+            "Completed requests per tenant route (at most 32 routes, then _overflow).",
+        );
+        for (route, classes) in &obs.routes {
+            for (status, count) in STATUS_CLASSES.iter().zip(classes) {
+                if *count != 0 {
+                    writeln!(
+                        output,
+                        "tenant_route_requests_total{{tenant=\"{tenant}\",route=\"{route}\",status_class=\"{status}\"}} {count}"
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        for (status, count) in STATUS_CLASSES.iter().zip(obs.route_overflow) {
+            if count != 0 {
+                writeln!(
+                    output,
+                    "tenant_route_requests_total{{tenant=\"{tenant}\",route=\"_overflow\",status_class=\"{status}\"}} {count}"
+                )
+                .unwrap();
+            }
+        }
     }
 }
 
@@ -641,5 +986,163 @@ mod tests {
         ));
         assert!(!output.contains("token"));
         assert!(!output.contains("CLIENT-METHOD"));
+    }
+
+    // F-029: tenant labels are capped, extra tenants share `_overflow`, and tenant routes use
+    // the single global route label `tenant:<id>` (they never consume the 128 route labels).
+    #[test]
+    fn f029_tenant_label_cap_overflow_and_route_label() {
+        let metrics = Metrics::new(1);
+        metrics.set_tenant_label_cap(3);
+        for tenant in ["a", "b", "c", "d", "e"] {
+            metrics.record_tenant_request(tenant, 2);
+            metrics.record_tenant_rejected(tenant, TenantRejectReason::Rate);
+            metrics.record_request_for(
+                Some(tenant),
+                Some("a/orders"),
+                "GET",
+                Some(200),
+                Duration::ZERO,
+            );
+        }
+        metrics.record_tenant_request("bad label?", 5);
+        let output = metrics.render_prometheus();
+        for tenant in ["a", "b", "c", "_overflow"] {
+            assert!(
+                output.contains(&format!(
+                    "tenant_requests_total{{tenant=\"{tenant}\",status_class=\"2xx\"}}"
+                )),
+                "missing {tenant}"
+            );
+        }
+        // d, e and the unsafe label all share the overflow series.
+        assert!(
+            output.contains("tenant_requests_total{tenant=\"_overflow\",status_class=\"2xx\"} 2")
+        );
+        assert!(
+            output.contains("tenant_requests_total{tenant=\"_overflow\",status_class=\"5xx\"} 1")
+        );
+        assert!(!output.contains("tenant=\"d\""));
+        assert!(!output.contains("bad label"));
+        assert!(output.contains(
+            "requests_total{route=\"tenant:a\",method_class=\"read\",status_class=\"2xx\"} 1"
+        ));
+        assert!(output.contains("requests_total{route=\"tenant:_overflow\",method_class=\"read\",status_class=\"2xx\"} 2"));
+        // the tenant route id never appears as a global route label
+        assert!(!output.contains("route=\"a/orders\""));
+        assert_eq!(
+            output.matches("tenant_rejected_total{tenant=\"a\"").count(),
+            5
+        );
+
+        // 300 tenants never create more than the hard maximum of labels.
+        let many = Metrics::new(1);
+        many.set_tenant_label_cap(10_000);
+        for index in 0..300 {
+            many.record_tenant_request(&format!("t{index}"), 2);
+        }
+        let rendered = many.render_prometheus();
+        assert_eq!(
+            rendered.matches("tenant_requests_total{tenant=\"t").count(),
+            MAX_TENANT_LABELS
+        );
+        assert!(rendered.contains("tenant=\"_overflow\""));
+        // route labels of the platform are untouched by tenant traffic
+        assert!(!rendered.contains("<overflow>"));
+    }
+
+    // F-029: a tenant's view contains only its own series, never another tenant's data.
+    #[test]
+    fn f029_metrics_tenant_view_leaks_nothing_of_other_tenants() {
+        let metrics = Metrics::new(1);
+        metrics.set_tenant_budget("acme", TenantResource::Routes, 3, 50);
+        metrics.set_tenant_budget("globex", TenantResource::Routes, 9, 90);
+        metrics.set_tenant_in_flight("globex", 7);
+        metrics.set_tenant_excluded("globex", "route", 2);
+        metrics.record_tenant_request("acme", 2);
+        metrics.record_tenant_request("globex", 4);
+        metrics.record_tenant_route_request("acme", "orders", 2);
+        metrics.record_tenant_route_request("globex", "secret-route", 4);
+        metrics.record_tenant_rejected("globex", TenantRejectReason::InFlight);
+        let acme = metrics.render_prometheus_for_tenant("acme");
+        assert!(acme.contains("tenant_budget_limit{tenant=\"acme\",resource=\"routes\"} 50"));
+        assert!(acme.contains("tenant_budget_usage{tenant=\"acme\",resource=\"routes\"} 3"));
+        assert!(acme.contains(
+            "tenant_route_requests_total{tenant=\"acme\",route=\"orders\",status_class=\"2xx\"} 1"
+        ));
+        for forbidden in [
+            "globex",
+            "secret-route",
+            "90",
+            "tenant_in_flight{tenant=\"globex\"}",
+        ] {
+            assert!(!acme.contains(forbidden), "leaked {forbidden}");
+        }
+        for line in acme.lines().filter(|l| !l.starts_with('#')) {
+            assert!(line.contains("tenant=\"acme\""), "foreign series {line}");
+        }
+        // unknown tenants and the overflow label render nothing at all
+        assert!(metrics.render_prometheus_for_tenant("nobody").is_empty());
+        assert!(metrics.render_prometheus_for_tenant("_overflow").is_empty());
+        assert!(metrics.render_prometheus_for_tenant("").is_empty());
+        // the global view stays free of per-route tenant detail
+        assert!(
+            !metrics
+                .render_prometheus()
+                .contains("tenant_route_requests_total{")
+        );
+    }
+
+    // F-029: per-tenant route sub-labels are capped at 32 in the tenant view.
+    #[test]
+    fn f029_metrics_tenant_route_labels_are_capped() {
+        let metrics = Metrics::new(1);
+        for index in 0..MAX_TENANT_ROUTE_LABELS + 10 {
+            metrics.record_tenant_route_request("acme", &format!("r{index}"), 2);
+        }
+        metrics.record_tenant_route_request("acme", "r0", 2);
+        metrics.record_tenant_route_request("acme", "bad?route", 2);
+        let view = metrics.render_prometheus_for_tenant("acme");
+        assert_eq!(
+            view.matches("tenant_route_requests_total{tenant=\"acme\",route=\"r")
+                .count(),
+            MAX_TENANT_ROUTE_LABELS
+        );
+        assert!(view.contains("route=\"_overflow\",status_class=\"2xx\"} 11"));
+        assert!(view.contains("route=\"r0\",status_class=\"2xx\"} 2"));
+        assert!(!view.contains("bad?route"));
+    }
+
+    // F-029: excluded kinds and budgets are bounded; offboarded tenants disappear.
+    #[test]
+    fn f029_metrics_excluded_kinds_are_bounded_and_retain_drops_tenants() {
+        let metrics = Metrics::new(1);
+        metrics.set_tenant_excluded("acme", "route", 2);
+        metrics.set_tenant_excluded("acme", "attacker-kind", 4);
+        metrics.set_tenant_budget("acme", TenantResource::JwksUrls, 0, 0);
+        metrics.set_tenant_budget("gone", TenantResource::Routes, 1, 2);
+        let output = metrics.render_prometheus();
+        assert!(output.contains("tenant_excluded_objects{tenant=\"acme\",kind=\"route\"} 2"));
+        assert!(output.contains("tenant_excluded_objects{tenant=\"acme\",kind=\"other\"} 4"));
+        assert!(!output.contains("attacker"));
+        metrics.retain_tenants(&["acme".to_owned()]);
+        let after = metrics.render_prometheus();
+        assert!(after.contains("tenant=\"acme\""));
+        assert!(!after.contains("tenant=\"gone\""));
+        metrics.retain_tenants(&[]);
+        assert!(!metrics.render_prometheus().contains("tenant=\""));
+    }
+
+    // Single-tenant exposition is unchanged apart from the (empty) tenant metric headers.
+    #[test]
+    fn fr17_metrics_without_tenants_have_no_tenant_series() {
+        let metrics = Metrics::new(1);
+        metrics.record_request(Some("orders"), "GET", Some(200), Duration::ZERO);
+        let output = metrics.render_prometheus();
+        assert!(
+            !output
+                .lines()
+                .any(|l| !l.starts_with('#') && l.contains("tenant"))
+        );
     }
 }

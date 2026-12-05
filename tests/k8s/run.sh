@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Ferrum v0.3 Kubernetes smoke suite (design section 14, scenarios a-m). Runs against k3d cluster "ferrum" with the
-# chart installed (tests/conformance/k3d-up.sh). Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m
+# Ferrum Kubernetes smoke suite (v0.3 design section 14, scenarios a-m; v0.4 multi-tenancy scenarios n-p). Runs against
+# k3d cluster "ferrum" with the chart installed (tests/conformance/k3d-up.sh).
+# Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m n o p
+# n, o and p turn delegated multi-tenancy on (helm upgrade with tenancy.enabled) and restore the default values afterwards,
+# so a-m always run with tenancy off.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/lib.sh"
 KEEP=0; ONLY=()
-for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-m]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
+for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-p]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
 want() { [ ${#ONLY[@]} -eq 0 ] && return 0; local s; for s in "${ONLY[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 
 gateway_yaml() { # gateway_yaml <name> <listeners-yaml>
@@ -324,6 +327,294 @@ if want m; then
     check "m: policy removed after restoring the default Helm values" retry 30 1 sh -c "! kubectl --context $CTX get validatingadmissionpolicy -o name | grep -q ack-keys"
   fi
 fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+# v0.4 delegated multi-tenancy (FR-17, F-029, F-030). Scenarios n, o and p share one tenancy installation: the chart is
+# upgraded with tenancy.enabled=true and a policy file, and restored to the default values (tenancy off) at the end.
+#   platform namespace tn-platform (shared Gateway tn-shared)   tenants: acme (tn-acme), globex (tn-globex)
+#   tn-free carries no tenant label.
+# ---------------------------------------------------------------------------------------------------------------------
+TN_UP=0
+TN_PLATFORM=tn-platform; TN_GW=tn-shared
+TN_POLICY_FILE="$TMPD/tenancy.yaml"
+tn_policy() { # tn_policy <acme maxRoutes> [grants-yaml-lines] -> $TN_POLICY_FILE
+  cat > "$TN_POLICY_FILE" <<YAML
+platformNamespaces: [$TN_PLATFORM]
+tenants:
+  - id: acme
+    hosts: ['acme.example.test', '*.acme.example.test']
+    gateways: ['$TN_PLATFORM/$TN_GW']
+    budgets: {maxRoutes: $1}
+    destinations: {allowNetworks: ['$TN_POD_CIDR']}
+  - id: globex
+    hosts: ['globex.example.test']
+    gateways: ['$TN_PLATFORM/$TN_GW']
+    destinations: {allowNetworks: ['$TN_POD_CIDR']}
+${2:+grants:
+$2}
+YAML
+}
+tn_apply_policy() { # replace the policy ConfigMap in place (the controller watches it)
+  K -n "$SYS" create configmap ferrum-tenancy --from-file=tenancy.yaml="$TN_POLICY_FILE" --dry-run=client -o yaml | K apply -f - >/dev/null
+}
+tn_echo() { # tn_echo <namespace> <marker>: an echo backend answering "marker-<marker>" behind Service echo (8080)
+  K -n "$1" apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: echo}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: echo}}
+  template:
+    metadata: {labels: {app: echo}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: echo
+          image: $ECHO_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: [sh, -c, 'mkdir -p /www && echo "marker-$2" > /www/index.html && exec httpd -f -p 8080 -h /www']
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 1}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo}
+spec:
+  selector: {app: echo}
+  ports: [{port: 8080, targetPort: 8080}]
+YAML
+}
+tn_route() { # tn_route <namespace> <name> <host> <backend-ns> <backend-svc>
+  K -n "$1" apply -f - >/dev/null <<YAML
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: $2, namespace: $1}
+spec:
+  parentRefs: [{name: $TN_GW, namespace: $TN_PLATFORM}]
+  hostnames: ["$3"]
+  rules:
+    - backendRefs: [{name: $5, namespace: $4, port: 8080}]
+YAML
+}
+rcond() { # rcond <ns> <route> <type> <status|reason>
+  K -n "$1" get httproute "$2" -o jsonpath="{.status.parents[0].conditions[?(@.type==\"$3\")].$4}" 2>/dev/null
+}
+tn_ip() { K -n "$TN_PLATFORM" get svc -l "$(gw_sel "$TN_PLATFORM" "$TN_GW")" -o jsonpath='{.items[0].spec.clusterIP}' 2>/dev/null; }
+tn_body() { # tn_body <host> [curl args]
+  local h="$1"; shift
+  KN exec client -- curl -s --max-time 3 -H "Host: $h" "$@" "http://$(tn_ip)/" 2>/dev/null
+}
+tn_code() { local h="$1"; shift; KN exec client -- curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H "Host: $h" "$@" "http://$(tn_ip)/" 2>/dev/null; }
+body_is() { [ "$(tn_body "$1")" = "$2" ]; }
+code_is() { [ "$(tn_code "$1")" = "$2" ]; }
+cond_is() { [ "$(rcond "$1" "$2" "$3" "$4")" = "$5" ]; }
+ctl_metric() { # sum of a controller metric line prefix over both replicas
+  local pod total=0 v
+  for pod in $(K -n "$SYS" get pods -l app.kubernetes.io/name=ferrum-controller -o jsonpath='{.items[*].metadata.name}'); do
+    v="$(K get --raw "/api/v1/namespaces/$SYS/pods/$pod:8081/proxy/metrics" 2>/dev/null | awk -v p="$1" 'index($0,p)==1 {print $NF; exit}')"
+    total=$((total + ${v:-0}))
+  done
+  echo "$total"
+}
+metric_is() { [ "$(ctl_metric "$1")" = "$2" ]; }
+metric_ge() { [ "$(ctl_metric "$1")" -ge "$2" ]; }
+metric_gt() { [ "$(ctl_metric "$1")" -gt "$2" ]; }
+
+tn_up() { # idempotent: installs tenancy and the shared fixtures once per run
+  [ "$TN_UP" = 1 ] && return 0
+  TN_POD_CIDR="$(KN get pod client -o jsonpath='{.status.podIP}' | awk -F. '{print $1"."$2".0.0/16"}')"
+  log "   tenancy policy: pod CIDR $TN_POD_CIDR"
+  tn_policy 50
+  if ! "$HERE/../conformance/install.sh" --set tenancy.enabled=true --set-file tenancy.policy="$TN_POLICY_FILE" >/dev/null 2>&1; then
+    fail "tenancy: helm upgrade with tenancy.enabled=true (controller must start with the policy)"; return 1
+  fi
+  TN_UP=1
+  pass "tenancy: helm upgrade with tenancy.enabled=true and a policy"
+  retry 120 2 ctl_ready || log "WARN controller not fully ready"
+  local ns
+  for ns in "$TN_PLATFORM" tn-acme tn-globex tn-free; do K create namespace "$ns" --dry-run=client -o yaml | K apply -f - >/dev/null; done
+  K label namespace tn-acme ferrum.io/tenant=acme --overwrite >/dev/null
+  K label namespace tn-globex ferrum.io/tenant=globex --overwrite >/dev/null
+  tn_echo tn-acme acme; tn_echo tn-globex globex; tn_echo tn-free free
+  K -n "$TN_PLATFORM" apply -f - >/dev/null <<YAML
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: $TN_GW, namespace: $TN_PLATFORM}
+spec:
+  gatewayClassName: ferrum
+  listeners:
+    - {name: http, port: 80, protocol: HTTP, allowedRoutes: {namespaces: {from: All}}}
+YAML
+  K -n "$TN_PLATFORM" wait --for=condition=Programmed "gateway/$TN_GW" --timeout=180s >/dev/null 2>&1
+  for ns in tn-acme tn-globex tn-free; do K -n "$ns" rollout status deploy/echo --timeout=120s >/dev/null 2>&1; done
+}
+tn_down() { # restore the default values (tenancy off) and remove the fixtures
+  [ "$TN_UP" = 1 ] || return 0
+  K delete namespace tn-acme tn-globex tn-free "$TN_PLATFORM" --wait=false >/dev/null 2>&1
+  "$HERE/../conformance/install.sh" >/dev/null 2>&1 || log "WARN tenancy: could not restore the default Helm values"
+  check "tenancy: policy ConfigMap removed after restoring the default Helm values" retry 30 1 sh -c "! kubectl --context $CTX -n $SYS get configmap ferrum-tenancy"
+  TN_UP=0
+}
+
+# n) two labelled namespaces on one shared Gateway
+if want n; then
+  log "== n) tenants: isolation on a shared Gateway"
+  if tn_up; then
+    tn_route tn-acme web acme.example.test tn-acme echo
+    tn_route tn-globex web globex.example.test tn-globex echo
+    # hijack attempt: acme claims globex's host; unlabeled namespace claims a host
+    tn_route tn-acme hijack globex.example.test tn-acme echo
+    tn_route tn-free web free.example.test tn-free echo
+    check "n: acme route Accepted" retry 60 1 cond_is tn-acme web Accepted status True
+    check "n: globex route Accepted" retry 60 1 cond_is tn-globex web Accepted status True
+    check "n: acme traffic reaches the acme backend only" retry 60 1 body_is acme.example.test marker-acme
+    check "n: globex traffic reaches the globex backend only" retry 60 1 body_is globex.example.test marker-globex
+    check "n: acme claiming globex's host is Accepted=False/HostNotOwned" retry 60 1 cond_is tn-acme hijack Accepted reason HostNotOwned
+    check "n: globex's host still answers from globex after the hijack attempt" body_is globex.example.test marker-globex
+    check "n: unlabeled namespace is Accepted=False/TenantNotPermitted" retry 60 1 cond_is tn-free web Accepted reason TenantNotPermitted
+    check "n: unlabeled namespace gets no traffic (404)" retry 30 1 code_is free.example.test 404
+    check "n: a forged X-Tenant header does not change the tenant" test "$(tn_body acme.example.test -H 'X-Tenant: globex')" = marker-acme
+    check "n: a forged X-Forwarded-Host does not move a request to another tenant" test "$(tn_body globex.example.test -H 'X-Forwarded-Host: acme.example.test')" = marker-globex
+    check "n: a host nobody claims is not served (404)" code_is nobody.example.test 404
+  fi
+fi
+
+# o) cross-tenant references: Service needs ReferenceGrant AND platform Grant; Secrets never; metadata addresses dropped
+if want o; then
+  log "== o) tenants: cross-tenant references and destination policy"
+  if tn_up; then
+    tn_policy 50
+    tn_apply_policy
+    # acme tries to use globex's Service
+    tn_route tn-acme xt xt.acme.example.test tn-globex echo
+    check "o: cross-tenant backend without grants -> ResolvedRefs=False/RefNotPermitted" retry 60 1 cond_is tn-acme xt ResolvedRefs reason RefNotPermitted
+    K -n tn-globex apply -f - >/dev/null <<YAML
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata: {name: allow-acme, namespace: tn-globex}
+spec:
+  from: [{group: gateway.networking.k8s.io, kind: HTTPRoute, namespace: tn-acme}]
+  to: [{group: "", kind: Service, name: echo}]
+YAML
+    sleep 3
+    check "o: ReferenceGrant alone is not enough" retry 30 1 cond_is tn-acme xt ResolvedRefs reason RefNotPermitted
+    tn_policy 50 "  - {owner: globex, kind: upstream, name: echo, to: acme}"
+    tn_apply_policy
+    check "o: ReferenceGrant plus platform Grant resolves the reference" retry 60 1 cond_is tn-acme xt ResolvedRefs status True
+    check "o: granted cross-tenant backend serves traffic" retry 60 1 body_is xt.acme.example.test marker-globex
+    K -n tn-globex delete referencegrant allow-acme >/dev/null
+    check "o: platform Grant alone (ReferenceGrant removed) is denied again" retry 60 1 cond_is tn-acme xt ResolvedRefs reason RefNotPermitted
+    tn_policy 50
+    tn_apply_policy
+    # cross-tenant TLS Secret: always denied, even with a ReferenceGrant
+    make_cert tn.example.test "$TMPD/tn-cert"
+    K -n tn-globex create secret tls tn-cert --cert="$TMPD/tn-cert/tls.crt" --key="$TMPD/tn-cert/tls.key" --dry-run=client -o yaml | K apply -f - >/dev/null
+    K -n tn-globex apply -f - >/dev/null <<YAML
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata: {name: allow-acme-gw-secret, namespace: tn-globex}
+spec:
+  from: [{group: gateway.networking.k8s.io, kind: Gateway, namespace: tn-acme}]
+  to: [{group: "", kind: Secret}]
+YAML
+    K -n tn-acme apply -f - >/dev/null <<YAML
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: tn-tls-steal, namespace: tn-acme}
+spec:
+  gatewayClassName: ferrum
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+      tls: {mode: Terminate, certificateRefs: [{name: tn-cert, namespace: tn-globex}]}
+YAML
+    lres() { K -n tn-acme get gateway tn-tls-steal -o jsonpath="{.status.listeners[0].conditions[?(@.type==\"$1\")].$2}" 2>/dev/null; }
+    lcond_is() { [ "$(lres "$1" "$2")" = "$3" ]; }
+    check "o: cross-tenant TLS Secret (even with a ReferenceGrant) -> listener ResolvedRefs=False/RefNotPermitted" retry 60 1 lcond_is ResolvedRefs reason RefNotPermitted
+    check "o: ... and the listener is Programmed=False/Invalid" retry 30 1 lcond_is Programmed reason Invalid
+    check "o: no data plane was provisioned for the rejected Gateway" test -z "$(K -n tn-acme get deploy -l "$(gw_sel tn-acme tn-tls-steal)" -o name 2>/dev/null)"
+    check "o: the key bytes of the denied Secret are not in any config Secret of that Gateway" test -z "$(K -n tn-acme get secret -l "$(gw_sel tn-acme tn-tls-steal)" -o name 2>/dev/null)"
+    # selector-less Service with a hand-written EndpointSlice at a cloud-metadata address
+    K -n tn-acme apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Service
+metadata: {name: meta}
+spec:
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: meta-manual
+  labels: {kubernetes.io/service-name: meta}
+addressType: IPv4
+ports: [{name: "", port: 8080, protocol: TCP}]
+endpoints:
+  - {addresses: ["169.254.169.254"], conditions: {ready: true}}
+YAML
+    tn_route tn-acme meta meta.acme.example.test tn-acme meta
+    check "o: route to the metadata-address Service is Accepted (the address is silently dropped)" retry 60 1 cond_is tn-acme meta Accepted status True
+    check "o: the metadata address receives no traffic (503 no endpoints, never a connection attempt)" retry 60 1 code_is meta.acme.example.test 503
+    # RBAC evidence: tenants cannot relabel namespaces or edit the policy
+    tsa="system:serviceaccount:tn-acme:default"
+    check "o: auth can-i patch namespaces as a tenant ServiceAccount -> no" test "$(K auth can-i patch namespaces --as "$tsa" 2>/dev/null)" = no
+    check "o: auth can-i create namespaces as a tenant ServiceAccount -> no" test "$(K auth can-i create namespaces --as "$tsa" 2>/dev/null)" = no
+    check "o: auth can-i update the policy ConfigMap as a tenant ServiceAccount -> no" test "$(K -n "$SYS" auth can-i update configmaps/ferrum-tenancy --as "$tsa" 2>/dev/null)" = no
+    check "o: platform admin (the test kubeconfig) can patch namespaces -> yes" test "$(K auth can-i patch namespaces 2>/dev/null)" = yes
+    # relabelling takes effect: moving tn-free to acme makes its route acceptable for acme hosts only
+    K label namespace tn-free ferrum.io/tenant=acme --overwrite >/dev/null
+    check "o: relabelling tn-free to acme dirties the Gateway (route no longer TenantNotPermitted)" retry 60 1 sh -c "[ \"\$(kubectl --context $CTX -n tn-free get httproute web -o jsonpath='{.status.parents[0].conditions[?(@.type==\"Accepted\")].reason}' 2>/dev/null)\" = HostNotOwned ]"
+    K label namespace tn-free ferrum.io/tenant- >/dev/null
+    check "o: removing the label makes it TenantNotPermitted again" retry 60 1 cond_is tn-free web Accepted reason TenantNotPermitted
+  fi
+fi
+
+# p) quotas and policy changes
+if want p; then
+  log "== p) tenants: quota exclusion, policy change and invalid policy"
+  if tn_up; then
+    tn_policy 1
+    tn_apply_policy
+    # self-contained: routes left by n/o would count against acme's budget of 1
+    for ns in tn-acme tn-globex tn-free; do K -n "$ns" delete httproute --all >/dev/null 2>&1; done
+    tn_route tn-globex gweb globex.example.test tn-globex echo
+    tn_route tn-acme q1 q1.acme.example.test tn-acme echo
+    sleep 1
+    tn_route tn-acme q2 q2.acme.example.test tn-acme echo
+    check "p: oldest route within the budget is Accepted" retry 60 1 cond_is tn-acme q1 Accepted status True
+    check "p: the route over the budget is Accepted=False/TenantQuotaExceeded" retry 60 1 cond_is tn-acme q2 Accepted reason TenantQuotaExceeded
+    check "p: the over-budget route gets no traffic (404)" retry 30 1 code_is q2.acme.example.test 404
+    check "p: the in-budget route serves traffic" retry 30 1 body_is q1.acme.example.test marker-acme
+    check "p: another tenant is unaffected by acme's quota" retry 30 1 body_is globex.example.test marker-globex
+    check "p: ferrum_controller_tenant_excluded{tenant=\"acme\"} counts the excluded route(s)" retry 30 2 metric_ge 'ferrum_controller_tenant_excluded{tenant="acme"}' 1
+    # recovery after a policy change
+    tn_policy 50
+    tn_apply_policy
+    check "p: raising the budget re-admits the route (Accepted=True)" retry 60 1 cond_is tn-acme q2 Accepted status True
+    check "p: the re-admitted route serves traffic" retry 60 1 body_is q2.acme.example.test marker-acme
+    # invalid policy keeps the last good one
+    before_invalid="$(ctl_metric ferrum_controller_tenancy_policy_invalid_total)"
+    printf 'tenants: [\n' > "$TN_POLICY_FILE.bad"
+    K -n "$SYS" create configmap ferrum-tenancy --from-file=tenancy.yaml="$TN_POLICY_FILE.bad" --dry-run=client -o yaml | K apply -f - >/dev/null
+    rm -f "$TN_POLICY_FILE.bad"
+    check "p: an invalid policy is counted (ferrum_controller_tenancy_policy_invalid_total increased)" retry 60 2 metric_gt ferrum_controller_tenancy_policy_invalid_total "$before_invalid"
+    check "p: last good policy still in force: acme route still Accepted" cond_is tn-acme q2 Accepted status True
+    check "p: last good policy still in force: traffic unchanged" retry 15 1 body_is q2.acme.example.test marker-acme
+    check "p: controller did not crash on the invalid policy" ctl_ready
+    # a policy that drops tenant acme entirely: its namespace becomes unassigned
+    tn_policy 50
+    sed -i.bak '/- id: acme/,/destinations: {allowNetworks: \[.*\]}/d' "$TN_POLICY_FILE" 2>/dev/null; rm -f "$TN_POLICY_FILE.bak"
+    tn_apply_policy
+    check "p: removing tenant acme from the policy makes its routes TenantNotPermitted" retry 60 1 cond_is tn-acme q2 Accepted reason TenantNotPermitted
+    tn_policy 50
+    tn_apply_policy
+    check "p: restoring the policy restores the routes" retry 60 1 cond_is tn-acme q2 Accepted status True
+  fi
+fi
+
+tn_down
 
 if [ "$KEEP" = 0 ]; then K delete namespace "$NS" --wait=false >/dev/null 2>&1; fi
 summary

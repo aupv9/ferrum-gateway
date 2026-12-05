@@ -46,8 +46,8 @@ Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks cont
 | F-026 references, Secret and EndpointSlice | done (Core) | `ferrum-gwapi` and `ferrum-controller` tests; smoke c (TLS rotation); conformance ReferenceGrant cases; see ACCEPTANCE section 6. Extended features not claimed |
 | F-027 revision distribution and status | done (Core) | `ferrum-k8s-contract` and `ferrum-k8s-provider` tests; smoke d, e (NACK, restore), i; see ACCEPTANCE section 6. Extended features not claimed |
 | F-028 Helm and conformance | done (Core) | Helm chart `deploy/helm/ferrum-gateway`; conformance report `ferrum-20261204-224824.yaml`: Core 40/0/0; see ACCEPTANCE section 6. Extended features not claimed |
-| F-029 tenant ownership and budgets | 10 | F-020,F-028 | FR-17 |
-| F-030 tenant regression/pilot | 10 | F-029 | no cross-tenant leakage |
+| F-029 tenant ownership and budgets | done (alpha, standalone) | `ferrum-config` `tenancy` tests (48), `ferrum-tenancy` (35), `ferrum-admin` `tenants` (22), `ferrum-proxy` `tenant_isolation` (11), `tenant_isolation_smoke.py` (89 PASS); independent review R1-R5 fixed (ACCEPTANCE 7.4). k8s smoke a-p 126/0 and conformance Core 40 / Extended 24 are from before the review fixes (not re-run, disk guard) |
+| F-030 tenant regression/pilot | done (alpha) | `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tests/pilot/tenant_pilot.py` (33), all pre-existing suites green; k8s smoke `n`-`p` green; see ACCEPTANCE section 7 |
 
 Backlog totals approximately 160 engineer days; work can be reprioritized, estimates exclude contingency. Weekly sprint review; no later feature begins if earlier security gate fails.
 

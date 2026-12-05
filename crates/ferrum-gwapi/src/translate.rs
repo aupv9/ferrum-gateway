@@ -24,6 +24,7 @@ use gateway_api::apis::standard::httproutes::{
     HttpRouteRulesMatchesQueryParamsType,
 };
 
+use crate::delegated::{Delegation, Owner};
 use crate::hostname::{effective_hosts, valid_host};
 use crate::{
     ClusterView, Condition, Dependencies, GatewayOutcome, GatewayStatusOut, HTTPRoute,
@@ -86,6 +87,30 @@ struct Ctx<'a> {
     gw_ns: String,
     deps: Dependencies,
     assets: BTreeMap<String, Asset>,
+    /// Delegated multi-tenancy (None = v0.3 behaviour, byte for byte).
+    deleg: Option<Delegation>,
+    gw_owner: Owner,
+    route_owner: Owner,
+}
+
+impl Ctx<'_> {
+    /// Tenant owner of a namespace; the platform when delegation is off.
+    fn ns_owner(&mut self, ns: &str) -> Owner {
+        let Some(deleg) = self.deleg.as_mut() else {
+            return Owner::Platform;
+        };
+        self.deps.tenant_namespaces.insert(ns.to_owned());
+        let labels = self.view.namespace_labels(ns);
+        deleg.resolve_owner(ns, labels.as_ref())
+    }
+
+    /// Hosts the current route's owner may serve (identity without delegation).
+    fn visible_hosts(&self, hosts: Vec<String>) -> Vec<String> {
+        match &self.deleg {
+            Some(d) => d.visible_hosts(&self.route_owner, hosts),
+            None => hosts,
+        }
+    }
 }
 
 pub(crate) fn translate(
@@ -117,7 +142,13 @@ pub(crate) fn translate(
         gw_ns: gw_key.namespace.clone(),
         deps: Dependencies::default(),
         assets: BTreeMap::new(),
+        deleg: opts.tenancy.as_ref().map(|p| Delegation::new(p.clone())),
+        gw_owner: Owner::Platform,
+        route_owner: Owner::Platform,
     };
+    if ctx.deleg.is_some() {
+        ctx.gw_owner = ctx.ns_owner(&gw_key.namespace);
+    }
     let mut listeners = analyze_listeners(&mut ctx, gw_key, &gw.spec.listeners);
 
     // Routes, oldest first then by name (spec precedence), so that `order` is deterministic.
@@ -159,17 +190,22 @@ pub(crate) fn translate(
     };
 
     for (position, (key, route)) in routes.iter().enumerate() {
+        if ctx.deleg.is_some() {
+            ctx.route_owner = ctx.ns_owner(&key.namespace);
+        }
+        let route_owner = ctx.route_owner.clone();
         let analysis = analyze_route(&mut ctx, key, route, &mut upstreams);
         let mut parents = Vec::new();
         // (port, isolation scope) -> hosts the route serves there.
         let mut served: Served = BTreeMap::new();
         let mut accepted_any = false;
+        let mut attached: Vec<usize> = Vec::new();
         let route_hosts = route_hostnames(route);
         for parent in route.spec.parent_refs.iter().flatten() {
             if !parent_is(parent, gw_key, &key.namespace) {
                 continue;
             }
-            let mut result = attach(&mut ctx, &listeners, parent, key, &route_hosts);
+            let mut result = attach(&mut ctx, &listeners, parent, key, gw_key, &route_hosts);
             if result.accepted.status
                 && let Some(why) = &analysis.unsupported
             {
@@ -180,7 +216,9 @@ pub(crate) fn translate(
                 accepted_any = true;
                 for &index in &result.admitted {
                     let listener = &listeners[index];
-                    for host in effective_hosts(listener.hostname.as_deref(), &route_hosts) {
+                    let hosts = ctx
+                        .visible_hosts(effective_hosts(listener.hostname.as_deref(), &route_hosts));
+                    for host in hosts {
                         if listener.programmable {
                             let scope = isolated_ports.contains(&listener.port).then(|| {
                                 listener.hostname.clone().unwrap_or_else(|| "*".to_owned())
@@ -193,9 +231,7 @@ pub(crate) fn translate(
                     }
                 }
             }
-            for &index in &result.admitted {
-                listeners[index].attached.insert(key.clone());
-            }
+            attached.extend(result.admitted.iter().copied());
             parents.push(ParentStatusOut {
                 parent_ref: serde_json::to_value(parent).unwrap_or(serde_json::Value::Null),
                 conditions: vec![result.accepted, analysis.resolved.clone()],
@@ -204,14 +240,56 @@ pub(crate) fn translate(
         if parents.is_empty() {
             continue;
         }
+        if accepted_any && let Some(deleg) = ctx.deleg.as_mut() {
+            // Budget pass, in precedence order: the oldest routes keep their place.
+            let mut probe = Vec::new();
+            emit_routes(&mut probe, position, key, &analysis, &served);
+            match deleg.charge(&route_owner, &probe, &upstreams) {
+                None => {
+                    if let Owner::Tenant(t) = &route_owner {
+                        for r in &mut probe {
+                            r.id = ferrum_tenancy::qualify(t, &r.id);
+                            r.tenant = Some(t.clone());
+                        }
+                    }
+                    emitted.extend(probe);
+                }
+                Some(why) => {
+                    attached.clear();
+                    for p in &mut parents {
+                        if p.conditions.first().is_some_and(|c| c.status) {
+                            p.conditions[0] =
+                                cond("Accepted", false, "TenantQuotaExceeded", why.clone());
+                        }
+                    }
+                }
+            }
+        } else if accepted_any {
+            emit_routes(&mut emitted, position, key, &analysis, &served);
+        }
+        for index in attached {
+            listeners[index].attached.insert(key.clone());
+        }
+        if let Some(deleg) = ctx.deleg.as_mut() {
+            const DENIED: [&str; 4] = [
+                "TenantNotPermitted",
+                "HostNotOwned",
+                "TenantQuotaExceeded",
+                "RefNotPermitted",
+            ];
+            if parents
+                .iter()
+                .flat_map(|p| &p.conditions)
+                .any(|c| !c.status && DENIED.contains(&c.reason.as_str()))
+            {
+                deleg.note_excluded(&route_owner);
+            }
+        }
         route_status.push(RouteStatusOut {
             route: key.clone(),
             generation: route.metadata.generation.unwrap_or(0),
             parents,
         });
-        if accepted_any {
-            emit_routes(&mut emitted, position, key, &analysis, &served);
-        }
     }
 
     // Config.
@@ -262,6 +340,7 @@ pub(crate) fn translate(
                     key_file: PathBuf::from(format!("assets/{}", c.key)),
                     hosts: Vec::new(),
                     default: index == default_index,
+                    tenant: None,
                 })
                 .collect();
             ListenerTls {
@@ -301,6 +380,10 @@ pub(crate) fn translate(
         .into_values()
         .filter(|upstream| used.contains(upstream.id.as_str()))
         .collect();
+    let tenancy = ctx
+        .deleg
+        .as_ref()
+        .and_then(|d| d.tenancy_subset(gw_key, &emitted, &config_upstreams));
     out.config = Config {
         api_version: ferrum_model::API_VERSION.to_owned(),
         listeners: config_listeners,
@@ -309,6 +392,7 @@ pub(crate) fn translate(
         limits: Limits::default(),
         admin: None,
         telemetry: None,
+        tenancy,
     };
     out.assets = referenced_assets(&out.config, &ctx.assets);
     out.listener_hash = ferrum_k8s_contract::listener_hash(&out.config);
@@ -393,6 +477,9 @@ pub(crate) fn translate(
         .collect();
     out.routes = route_status;
     out.deps = ctx.deps;
+    if let Some(deleg) = ctx.deleg {
+        out.tenant_excluded = deleg.excluded;
+    }
     out
 }
 
@@ -415,6 +502,7 @@ fn empty_outcome(generation: i64) -> GatewayOutcome {
             limits: Limits::default(),
             admin: None,
             telemetry: None,
+            tenancy: None,
         },
         infrastructure: crate::Infrastructure::default(),
         assets: Vec::new(),
@@ -427,6 +515,7 @@ fn empty_outcome(generation: i64) -> GatewayOutcome {
         },
         routes: Vec::new(),
         deps: Dependencies::default(),
+        tenant_excluded: BTreeMap::new(),
     }
 }
 
@@ -683,6 +772,21 @@ fn analyze_listener<'a>(
                 .namespace
                 .clone()
                 .unwrap_or_else(|| gw.namespace.clone());
+            if namespace != gw.namespace && ctx.deleg.is_some() {
+                // Secrets (TLS keys) never cross tenants, with or without a ReferenceGrant. The
+                // platform's own namespaces may hold shared certificates.
+                let secret_owner = ctx.ns_owner(&namespace);
+                if secret_owner != ctx.gw_owner && secret_owner != Owner::Platform {
+                    cert_problem = Some((
+                        "RefNotPermitted",
+                        format!(
+                            "Secret {namespace}/{} cannot be referenced across tenants",
+                            reference.name
+                        ),
+                    ));
+                    continue;
+                }
+            }
             if namespace != gw.namespace
                 && !grant_allows(
                     ctx,
@@ -801,8 +905,22 @@ fn attach(
     listeners: &[ListenerInfo<'_>],
     parent: &HttpRouteParentRefs,
     route: &ObjectKey,
+    gw: &ObjectKey,
     route_hosts: &[String],
 ) -> Attachment {
+    if let Some(deleg) = &ctx.deleg
+        && !deleg.attach_permitted(&ctx.route_owner, gw, &ctx.gw_owner)
+    {
+        return Attachment {
+            accepted: cond(
+                "Accepted",
+                false,
+                "TenantNotPermitted",
+                "the route's namespace is not permitted to attach to this Gateway",
+            ),
+            admitted: Vec::new(),
+        };
+    }
     let candidates: Vec<usize> = listeners
         .iter()
         .enumerate()
@@ -824,6 +942,7 @@ fn attach(
         };
     }
     let mut allowed_any = false;
+    let mut claim_blocked = false;
     let mut admitted = Vec::new();
     for index in candidates {
         let listener = &listeners[index];
@@ -838,12 +957,23 @@ fn attach(
             continue;
         }
         allowed_any = true;
-        if !effective_hosts(listener.hostname.as_deref(), route_hosts).is_empty() {
+        let hosts = effective_hosts(listener.hostname.as_deref(), route_hosts);
+        let had = !hosts.is_empty();
+        if !ctx.visible_hosts(hosts).is_empty() {
             admitted.push(index);
+        } else if had {
+            claim_blocked = true;
         }
     }
     let accepted = if !admitted.is_empty() {
         cond("Accepted", true, "Accepted", "the route is accepted")
+    } else if claim_blocked {
+        cond(
+            "Accepted",
+            false,
+            "HostNotOwned",
+            "no route hostname is covered by the host claims of the route's tenant",
+        )
     } else if allowed_any {
         cond(
             "Accepted",
@@ -1453,6 +1583,24 @@ fn resolve_backend(
             ),
         );
     }
+    // Delegated mode: a cross-tenant Service needs a platform Grant in addition to the
+    // ReferenceGrant above. The platform itself is not restricted.
+    let svc_owner = if ctx.deleg.is_some() {
+        ctx.ns_owner(&namespace)
+    } else {
+        Owner::Platform
+    };
+    if namespace != route.namespace
+        && let (Some(deleg), Owner::Tenant(route_tenant)) = (&ctx.deleg, &ctx.route_owner)
+        && svc_owner != ctx.route_owner
+        && !deleg.grant_allows(&svc_owner, &spec.name, route_tenant)
+    {
+        return invalid(
+            resolved,
+            "RefNotPermitted",
+            format!("no tenant grant permits Service {namespace}/{}", spec.name),
+        );
+    }
     let Some(service) = ctx.view.service(&service_key) else {
         return invalid(
             resolved,
@@ -1493,18 +1641,40 @@ fn resolve_backend(
             );
         }
     }
-    let id = format!("{namespace}/{}:{port}", spec.name);
-    upstreams.entry(id.clone()).or_insert_with(|| Upstream {
-        id: id.clone(),
-        endpoints: endpoints_for(
-            ctx.view,
+    let (id, tag) = if ctx.deleg.is_some() {
+        // Delegated ids are tenant-local identifiers (`<ns>.<service>.<port>`: no `/`, a namespace
+        // has no dot and the port is the last segment, so the form is unambiguous) so that platform
+        // Grants and the tenancy rules can name them.
+        Delegation::upstream_identity(&svc_owner, &format!("{namespace}.{}.{port}", spec.name))
+    } else {
+        (format!("{namespace}/{}:{port}", spec.name), None)
+    };
+    if !upstreams.contains_key(&id) {
+        let view = ctx.view;
+        let endpoints = endpoints_for(
+            view,
             &service_key,
             service_port.name.as_deref().unwrap_or(""),
-        ),
-        dynamic: true,
-        protocol,
-        ..Default::default()
-    });
+            &mut |addr| match ctx.deleg.as_mut() {
+                Some(deleg) => deleg.endpoint_allowed(&svc_owner, addr),
+                None => true,
+            },
+        );
+        upstreams.insert(
+            id.clone(),
+            Upstream {
+                id: id.clone(),
+                endpoints,
+                dynamic: true,
+                protocol,
+                tenant: tag,
+                ..Default::default()
+            },
+        );
+        if let Some(deleg) = ctx.deleg.as_mut() {
+            deleg.upstream_owner.insert(id.clone(), svc_owner.clone());
+        }
+    }
     let headers = spec
         .filters
         .iter()
@@ -1559,7 +1729,12 @@ fn resolve_backend(
     )
 }
 
-fn endpoints_for(view: &dyn ClusterView, service: &ObjectKey, port_name: &str) -> Vec<Endpoint> {
+fn endpoints_for(
+    view: &dyn ClusterView,
+    service: &ObjectKey,
+    port_name: &str,
+    allowed: &mut dyn FnMut(SocketAddr) -> bool,
+) -> Vec<Endpoint> {
     let mut found = BTreeSet::new();
     for slice in view.endpoint_slices(service) {
         if slice.address_type != "IPv4" && slice.address_type != "IPv6" {
@@ -1583,7 +1758,10 @@ fn endpoints_for(view: &dyn ClusterView, service: &ObjectKey, port_name: &str) -
             }
             for address in &endpoint.addresses {
                 if let Ok(ip) = address.parse::<IpAddr>() {
-                    found.insert(SocketAddr::new(ip, port));
+                    let addr = SocketAddr::new(ip, port);
+                    if allowed(addr) {
+                        found.insert(addr);
+                    }
                 }
             }
         }

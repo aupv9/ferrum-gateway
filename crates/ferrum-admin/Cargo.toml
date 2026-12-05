@@ -20,6 +20,7 @@ tokio.workspace = true
 tokio-openssl.workspace = true
 ferrum-config = { path = "../ferrum-config" }
 ferrum-model = { path = "../ferrum-model" }
+ferrum-tenancy = { path = "../ferrum-tenancy" }
 
 [dev-dependencies]
 tempfile.workspace = true

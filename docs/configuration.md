@@ -179,6 +179,86 @@ Behaviour to know:
   `protocol: http2`, ALPN h2) has no test; gRPC-Web; HTTP/2 WebSockets (RFC 8441); h2 health
   probes against real gRPC health services.
 
+## Multi-tenancy (v0.4)
+
+Optional and additive: without a `tenancy` section nothing changes and any `tenant` field on a route, upstream,
+listener certificate or admin identity is a validation error (`routes[0].tenant: tenant-owned objects require the
+tenancy section`). Design: [v0.4-multitenancy-design.md](v0.4-multitenancy-design.md), decision
+[ADR-007](adr/0007-multi-tenancy.md). Example: `config/examples/tenancy.yaml` and `tenancy-slice.yaml`.
+
+**Shared process = logical isolation only.** Tenants share the process, its CPU, file descriptors, memory and TLS/HTTP
+parsers. A parser bug, panic or resource exhaustion in the shared process can affect every tenant. Budgets bound the
+ordinary cases; a dedicated Gateway (Kubernetes) or a dedicated process is the answer for hostile tenants.
+
+### Platform policy: `tenancy`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `tenants[]` | required, 1..=256 | tenant definitions (below) |
+| `grants[]` | none (max 1024) | `{owner: <tenant>\|platform, kind: upstream, name: <local id>\|*, to: <tenant>}`; platform-authored only; the only kind is `upstream` (certificates and secrets are never shareable); no self-grants |
+| `platform.reserveInFlight` | 10% of `limits.maxInFlight`, min 1 | in-flight permits tenant traffic can never take; must be below `maxInFlight`, and each tenant `maxInFlight` must be at most `maxInFlight - reserve` |
+| `platform.denyNetworks[]` | none | CIDRs always denied to tenants (no opt-out) |
+| `platform.maxTenantRoutes` | none (and never more than fits `MAX_ROUTES`) | total tenant routes, counted in tenant id order then document order |
+| `maxTenantLabels` | 64 (1..=256) | tenant label cap in metrics; overflow series is `_overflow` |
+| `platformNamespaces[]` | none | Kubernetes only |
+
+Tenant: `id` (1..=32 chars `[a-z0-9-]`, not `platform`, `system`, `ferrum`, `default`), `hosts[]` (required: exact name,
+`*.suffix` or `*`; claims of different tenants must not overlap, and a platform route may not sit inside a claim),
+`listeners[]` (platform listeners the tenant may attach routes and certificates to), `gateways[]` (Kubernetes
+`namespace/name`), `assetDir` (confinement root, default `<persistenceDir>/tenants/<id>`), `tokenFile` (per-tenant admin
+bearer token, same rules as `admin.authTokenFile`; tokens must all differ), `budgets`, `destinations`.
+
+### Delegated mode and composition
+
+The platform configuration is edited by the platform only. Each tenant edits a **slice** (`apiVersion`, `routes`,
+`upstreams`, `certificates`; no listeners, no `tenant` tags, no `dynamic` upstreams, no listener `scope`) with slice-local
+ids. `compose` qualifies ids as `<tenant>/<id>`, rewrites references, tags objects with the owner and appends
+certificates to the named https listeners (never as default) to produce one ordinary configuration.
+
+* Strict on submit: a PUT or validate with any violation in the submitting tenant's slice is refused (422, the first 20
+  violations are listed). Lenient on compose: a previously accepted slice that later becomes invalid (budget lowered,
+  grant removed, asset deleted) only has the offending objects excluded, with a visible status; other tenants and the
+  platform keep publishing. Only platform-level invalidity fails a publish.
+* References: a bare id is the tenant's own object; `<tenant>/<id>` or `platform/<id>` needs a matching grant. Files
+  (`caFile`, `jwks.file`, `hmacSecretFile`, certificate and key) are RELATIVE names resolved with symlink-safe
+  confinement inside the tenant asset directory; the composed configuration carries the confined absolute paths and
+  pins `assetDir` for every tenant.
+* A composed or hand-written configuration with tagged objects is re-checked on every publish (`validate`): owner exists,
+  listener permitted, host covered, upstream owned or granted, destinations allowed, budgets respected.
+
+### Destination policy (SSRF)
+
+`destinations.allowNetworks[]` (CIDRs, **empty = the tenant may not define any endpoint**), `allowPorts[]`
+(`{from, to}`, default 80, 443 and 1024-65535), `allowDeniedNetworks[]` (explicit opt-out of the built-in deny list for
+narrow CIDRs, at most /16 for IPv4 and /48 for IPv6), `jwksHosts[]` (exact DNS names `jwks.url` may use).
+
+Verdict order: the built-in deny list (`0.0.0.0/8`, loopback, link-local including the cloud metadata addresses, carrier
+NAT metadata `100.100.100.200`, `192.0.0.0/24`, multicast, reserved, `::`, `::1`, `fe80::/10`, `fc00::/7`, `ff00::/8`,
+`2002::/16`, and IPv4-mapped and NAT64 forms, which are unwrapped and re-checked), then `platform.denyNetworks` and the
+process's own listener and admin addresses (no opt-out), then `allowNetworks`, then the port rule. RFC 1918 ranges are
+not built-in denied: a tenant reaches them only through an explicit `allowNetworks` entry. Checked at compose, at
+publish, at connect time, for health probes and for JWKS fetches.
+
+### Budgets
+
+Per tenant (`budgets`, defaults): `maxRoutes` 100, `maxUpstreams` 20, `maxEndpoints` 200, `maxCertificates` 8,
+`maxConfigBytes` 262144, `maxInFlight` 256 (429 when exceeded), `maxWebsocketConnections` 64 (0 forbids WebSocket
+routes), `maxRateLimitKeys` 50000, `maxJwksUrls` 0 (0 forbids `jwks.url`), `maxTimeoutMs` 60000 (at least 30000, the
+default route timeout), `maxWritesPerMinute` 30, `rate` (aggregate requests per second and burst, optional). Hard upper
+limits are enforced when the platform configuration is validated. Counts are enforced at submit and compose (exclusion
+reason `quotaExceeded`, document order); concurrency, WebSocket and rate budgets at the data plane after route matching.
+
+Shared pools must not be oversubscribed: the sum of tenant `maxRoutes` must not exceed
+`min(platform.maxTenantRoutes, 10000 - platform routes)`, the sum of `maxCertificates` of the tenants on one TLS listener plus
+the listener's platform certificates must not exceed 64, and tenant `assetDir` values must not be equal or nested. A platform
+configuration that violates this is rejected (422), so one tenant growing its slice can never evict another tenant's routes. With
+the default `maxRoutes` of 100 this allows about 100 tenants; lower the budgets for larger fleets. `config:validate` spends the
+same `maxWritesPerMinute` bucket as a write.
+
+Known gaps: client connection caps are not attributable to a tenant before routing and are not per-tenant; traffic that
+matches no route still consumes global permits; platform-provisioned asset directories are checked at publish
+(time-of-check to time-of-use); recomposing costs CPU shared by all tenants (bounded by `maxWritesPerMinute`).
+
 ## admin
 
 See [admin-api.md](admin-api.md).

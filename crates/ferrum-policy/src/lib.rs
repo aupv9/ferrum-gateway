@@ -12,7 +12,7 @@ mod ratelimit;
 #[cfg(test)]
 mod test_util;
 
-pub use jwks::{JwksError, JwksStore, KeySet};
+pub use jwks::{AddressGuard, JwksError, JwksStore, KeySet, jwks_url_host};
 pub use jwt::{AuthError, BuildError, Claims, JwtVerifier};
 pub use outcome::PolicyOutcome;
 pub use ratelimit::{Clock, Decision, ManualClock, MonotonicClock, RateLimiter};

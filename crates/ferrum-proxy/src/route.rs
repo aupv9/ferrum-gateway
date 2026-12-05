@@ -1,10 +1,13 @@
 //! Per-route runtime for the v0.3 route features: weighted backends, redirect and rewrite.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use ferrum_model::{PathModifier, RedirectScheme, Route, RouteRedirect, RouteRewrite};
 
-use crate::{SetupError, policy::Rules};
+use crate::{SetupError, policy::Rules, tenant::TenantRuntime};
 
 /// Upper bound for the precomputed schedule length; larger weight sums are scaled down.
 const MAX_SCHEDULE: u64 = 4096;
@@ -25,10 +28,17 @@ pub(crate) struct RouteRuntime {
     pub rewrite: Option<RouteRewrite>,
     /// Matched `pathPrefix` without its trailing slash; empty for the root prefix or none.
     pub prefix: String,
+    /// Owner of the route, from `route.tenant` only (never from request data).
+    pub tenant: Option<Arc<TenantRuntime>>,
+    /// Tenant-local part of the route id (tenant view of the metrics only).
+    pub local_id: Option<String>,
 }
 
 impl RouteRuntime {
-    pub(crate) fn compile(route: &Route) -> Result<Self, SetupError> {
+    pub(crate) fn compile_for(
+        route: &Route,
+        tenant: Option<Arc<TenantRuntime>>,
+    ) -> Result<Self, SetupError> {
         let mut backends = Vec::new();
         let mut weights = Vec::new();
         if !route.backends.is_empty() {
@@ -63,6 +73,12 @@ impl RouteRuntime {
             redirect: route.redirect.clone(),
             rewrite: route.rewrite.clone(),
             prefix,
+            local_id: tenant.as_ref().map(|_| {
+                ferrum_tenancy::split_qualified(&route.id)
+                    .map_or(route.id.as_str(), |(_, local)| local)
+                    .to_owned()
+            }),
+            tenant,
         })
     }
 

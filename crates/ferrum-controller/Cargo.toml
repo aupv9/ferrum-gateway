@@ -10,6 +10,7 @@ ferrum-config = { path = "../ferrum-config" }
 ferrum-gwapi = { path = "../ferrum-gwapi" }
 ferrum-k8s-contract = { path = "../ferrum-k8s-contract" }
 ferrum-model = { path = "../ferrum-model" }
+ferrum-tenancy = { path = "../ferrum-tenancy" }
 futures.workspace = true
 gateway-api.workspace = true
 http-body-util.workspace = true
@@ -18,6 +19,7 @@ hyper-util.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
 serde.workspace = true
+serde-saphyr.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true

@@ -8,6 +8,7 @@ mod plane;
 mod policy;
 mod reload;
 mod route;
+mod tenant;
 mod tls;
 mod transport;
 
@@ -32,7 +33,7 @@ use ferrum_policy::PolicyOutcome;
 use ferrum_router::{RequestView, RouteIndex, normalize_authority};
 use ferrum_telemetry::{
     AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
-    RequestSpanInfo, RequestTrace, Tracer, TracingConfig,
+    RequestSpanInfo, RequestTrace, TenantRejectReason, Tracer, TracingConfig,
 };
 use ferrum_upstream::WeightedPool;
 use pingora::{
@@ -59,6 +60,7 @@ use plane::{ExtensionService, Immutables, PlaneInner};
 use policy::{JwksService, Policies, Rejection, RoutePolicy};
 use reload::ReloadService;
 use route::{RequestFacts, RouteRuntime};
+use tenant::{TenantRuntime, TenantSet};
 use tls::{TlsCandidate, listener_acceptor};
 use transport::{BoundListener, Guards};
 
@@ -74,6 +76,8 @@ struct Snapshot {
     upstreams: HashMap<String, Arc<UpstreamPool>>,
     limits: Limits,
     policies: Policies,
+    /// Present only in delegated mode (`config.tenancy`).
+    tenants: Option<TenantSet>,
 }
 
 impl Snapshot {
@@ -83,18 +87,52 @@ impl Snapshot {
         previous: Option<&Self>,
     ) -> std::result::Result<Self, SetupError> {
         let routes = RouteIndex::compile(&config.routes)?;
+        let tenants = config
+            .tenancy
+            .as_ref()
+            .map(|tenancy| {
+                TenantSet::compile(
+                    config,
+                    tenancy,
+                    previous.and_then(|state| state.tenants.as_ref()),
+                )
+            })
+            .transpose()?;
         let mut upstreams = HashMap::new();
         for settings in &config.upstreams {
+            if let Some(owner) = settings.tenant.as_deref()
+                && tenants.as_ref().and_then(|set| set.get(owner)).is_none()
+            {
+                return Err(format!("upstream {} names an unknown tenant", settings.id).into());
+            }
             let old = previous.and_then(|state| state.upstreams.get(&settings.id));
             upstreams.insert(
                 settings.id.clone(),
                 UpstreamPool::compile(settings, assets, old)?,
             );
         }
-        let policies = Policies::compile(&config.routes, previous.map(|state| &state.policies))?;
+        let policies = Policies::compile_for(
+            &config.routes,
+            tenants.as_ref(),
+            previous.map(|state| &state.policies),
+        )?;
         let mut runtimes = HashMap::with_capacity(config.routes.len());
         for route in &config.routes {
-            runtimes.insert(route.id.clone(), Arc::new(RouteRuntime::compile(route)?));
+            // The tenant of a route is its compiled-in tag; an unknown tag fails closed.
+            let tenant = match route.tenant.as_deref() {
+                None => None,
+                Some(id) => Some(
+                    tenants
+                        .as_ref()
+                        .and_then(|set| set.get(id))
+                        .cloned()
+                        .ok_or_else(|| format!("route {} names an unknown tenant", route.id))?,
+                ),
+            };
+            runtimes.insert(
+                route.id.clone(),
+                Arc::new(RouteRuntime::compile_for(route, tenant)?),
+            );
         }
         Ok(Self {
             routes,
@@ -102,7 +140,23 @@ impl Snapshot {
             upstreams,
             limits: config.limits.clone(),
             policies,
+            tenants,
         })
+    }
+
+    /// Tenant that owns `pool` (by its compiled tag), when delegated mode is on. Platform-owned
+    /// upstreams have none and are never filtered by a destination policy.
+    fn owner_of(&self, pool: &UpstreamPool) -> Option<&Arc<TenantRuntime>> {
+        let tenant = pool.settings.tenant.as_deref()?;
+        self.tenants.as_ref()?.get(tenant)
+    }
+
+    /// Publish tenant budgets and usage gauges for this snapshot.
+    fn publish_tenant_metrics(&self, metrics: &Metrics) {
+        match &self.tenants {
+            Some(tenants) => tenants.publish(metrics),
+            None => metrics.retain_tenants(&[]),
+        }
     }
 
     fn probe_targets(&self) -> Arc<[ProbeTarget]> {
@@ -118,16 +172,23 @@ impl Snapshot {
                 let interval = Duration::from_millis(check.interval_ms);
                 let timeout = Duration::from_millis(check.timeout_ms);
                 let path: Arc<str> = Arc::from(check.path.as_str());
-                pool.settings.endpoints.iter().map(move |endpoint| {
-                    ProbeTarget::new(
-                        pool.endpoints.clone(),
-                        endpoint.address,
-                        pool.peer(endpoint.address, timeout, false),
-                        path.clone(),
-                        interval,
-                        timeout,
-                    )
-                })
+                // A health probe is a request primitive: endpoints a tenant's destination
+                // policy denies are never probed.
+                let owner = self.owner_of(pool);
+                pool.settings
+                    .endpoints
+                    .iter()
+                    .filter(move |endpoint| owner.is_none_or(|t| t.allows(endpoint.address)))
+                    .map(move |endpoint| {
+                        ProbeTarget::new(
+                            pool.endpoints.clone(),
+                            endpoint.address,
+                            pool.peer(endpoint.address, timeout, false),
+                            path.clone(),
+                            interval,
+                            timeout,
+                        )
+                    })
             })
             .collect()
     }
@@ -160,6 +221,7 @@ impl UpstreamPool {
         };
         if let Some(previous) = previous
             && previous.settings == *upstream
+            && previous.settings.tenant == upstream.tenant
             && previous.ca.as_deref() == ca.as_deref()
         {
             return Ok(previous.clone());
@@ -309,6 +371,12 @@ struct RequestContext {
     websocket: bool,
     ws_idle: Option<Duration>,
     _permit: Option<OwnedSemaphorePermit>,
+    /// Tenant of the matched route (set from `route.tenant` only) and its admission permits,
+    /// released on every exit path when the context drops.
+    tenant: Option<Arc<TenantRuntime>>,
+    _tenant_pool_permit: Option<OwnedSemaphorePermit>,
+    _tenant_permit: Option<OwnedSemaphorePermit>,
+    _tenant_ws_permit: Option<OwnedSemaphorePermit>,
     _active: ActiveRequest,
 }
 
@@ -338,6 +406,10 @@ impl RequestContext {
             websocket: false,
             ws_idle: None,
             _permit: None,
+            tenant: None,
+            _tenant_pool_permit: None,
+            _tenant_permit: None,
+            _tenant_ws_permit: None,
             _active: metrics.begin_request(),
         }
     }
@@ -506,12 +578,52 @@ impl ProxyHttp for Gateway {
         let label = runtime.label.as_deref().unwrap_or(&route.id);
         ctx.route = Some(label.to_owned());
         ctx.runtime = Some(runtime.clone());
+        // Tenant admission (F-029): after route match, so the tenant is the route's compiled
+        // owner. The global permit above is unchanged and still comes first.
+        let tenant = runtime.tenant.clone();
+        if let Some(tenant) = &tenant {
+            ctx.tenant = Some(tenant.clone());
+            let Some(pool) = snapshot.value.tenants.as_ref().map(|set| set.pool.clone()) else {
+                return reject(session, 500).await;
+            };
+            let Ok(permit) = pool.try_acquire_owned() else {
+                self.metrics
+                    .record_tenant_rejected(&tenant.id, TenantRejectReason::Pool);
+                return reject(session, 503).await;
+            };
+            ctx._tenant_pool_permit = Some(permit);
+            let Ok(permit) = tenant.in_flight.clone().try_acquire_owned() else {
+                self.metrics
+                    .record_tenant_rejected(&tenant.id, TenantRejectReason::InFlight);
+                return reject_too_many(session).await;
+            };
+            ctx._tenant_permit = Some(permit);
+        }
         if runtime.redirect.is_none() {
             match upgrade_request(session.req_header(), session.is_http2()) {
                 Upgrade::None => {}
                 Upgrade::WebSocket if route.websocket => ctx.websocket = true,
                 // FR-15: only an explicit, well-formed WebSocket upgrade on an opted-in route.
                 Upgrade::WebSocket | Upgrade::Other => return reject(session, 400).await,
+            }
+        }
+        if let (true, Some(tenant)) = (ctx.websocket, &tenant) {
+            // Held for the connection's life (the context lives as long as the proxied session).
+            let Ok(permit) = tenant.websockets.clone().try_acquire_owned() else {
+                self.metrics
+                    .record_tenant_rejected(&tenant.id, TenantRejectReason::Websocket);
+                return reject_too_many(session).await;
+            };
+            ctx._tenant_ws_permit = Some(permit);
+        }
+        if let Some(rate) = tenant.as_ref().and_then(|tenant| tenant.rate.as_ref()) {
+            let outcome = rate.check_now(&rate.key_for(None, None)).outcome();
+            if !outcome.is_allow() {
+                if let Some(tenant) = &tenant {
+                    self.metrics
+                        .record_tenant_rejected(&tenant.id, TenantRejectReason::Rate);
+                }
+                return reject_policy(session, &outcome).await;
             }
         }
         let timeout = Duration::from_millis(route.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
@@ -653,6 +765,21 @@ impl ProxyHttp for Gateway {
             PickError::CircuitOpen => Error::explain(HTTPStatus(503), "upstream circuit open"),
         })?;
         let address = pick.address();
+        // Connect-time destination policy of the upstream's owner (defence in depth beyond
+        // compose and publish). A denial is a gateway error, neutral for the breaker (the pick
+        // is released without a verdict) and no connection is attempted.
+        if let Some(owner) = ctx.snapshot.value.owner_of(upstream)
+            && !owner.allows(address)
+        {
+            drop(pick);
+            self.publish_breaker(&upstream.settings.id, &upstream.selector);
+            self.metrics
+                .record_tenant_rejected(&owner.id, TenantRejectReason::Destination);
+            return Err(Error::explain(
+                HTTPStatus(502),
+                "upstream destination not permitted",
+            ));
+        }
         let peer = upstream.peer(address, timeout, ctx.websocket);
         ctx.pick = Some(pick);
         let now = Instant::now();
@@ -841,12 +968,27 @@ impl ProxyHttp for Gateway {
             .map(|response| response.status.as_u16());
         let elapsed = ctx.started.elapsed();
         self.report_outcome(ctx, status, error);
-        self.metrics.record_request(
+        let tenant_runtime = ctx.tenant.clone();
+        let tenant = tenant_runtime.as_ref().map(|tenant| tenant.id.as_str());
+        self.metrics.record_request_for(
+            tenant,
             ctx.route.as_deref(),
             session.req_header().method.as_str(),
             status,
             elapsed,
         );
+        if let Some(tenant) = tenant {
+            let class = status.map_or(0, |code| u8::try_from(code / 100).unwrap_or(0));
+            self.metrics.record_tenant_request(tenant, class);
+            if let Some(local) = ctx
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.local_id.as_deref())
+            {
+                self.metrics
+                    .record_tenant_route_request(tenant, local, class);
+            }
+        }
         let error_class = match (status, error.map(Error::esource)) {
             (Some(504), _) => Some(ErrorClass::Timeout),
             (Some(500), _) => Some(ErrorClass::Internal),
@@ -890,6 +1032,7 @@ impl ProxyHttp for Gateway {
             upstream_time: ctx.upstream_started.map(|started| started.elapsed()),
             bytes: session.body_bytes_sent() as u64,
             error_class,
+            tenant,
         });
     }
 }
@@ -942,6 +1085,17 @@ fn upgrade_request(request: &RequestHeader, http2: bool) -> Upgrade {
     } else {
         Upgrade::Other
     }
+}
+
+/// Tenant budget exhausted: 429 with `Retry-After: 1`.
+async fn reject_too_many(session: &mut Session) -> Result<bool> {
+    reject_policy(
+        session,
+        &PolicyOutcome::TooManyRequests {
+            retry_after_secs: 1,
+        },
+    )
+    .await
 }
 
 async fn reject_policy(session: &mut Session, outcome: &PolicyOutcome) -> Result<bool> {
@@ -1098,6 +1252,7 @@ pub fn run(
     let permits = Arc::new(Semaphore::new(config.limits.max_in_flight));
     let connections = Arc::new(Semaphore::new(config.limits.max_connections));
     let metrics = Metrics::new(extras.plane.start_revision());
+    snapshot.publish_tenant_metrics(&metrics);
     let tracer = match config.telemetry.as_ref().and_then(|t| t.otel.as_ref()) {
         Some(otel) if otel.enabled => Tracer::new(
             &TracingConfig::new(

@@ -11,6 +11,7 @@ pub mod config;
 pub mod fence;
 pub mod health;
 pub mod leader;
+pub mod policy;
 pub mod provision;
 pub mod queue;
 pub mod reconcile;

@@ -442,7 +442,7 @@ pub(crate) fn validate_admin(config: &Config) -> Result<()> {
         ] {
             validate_path(path, &format!("{base}.mtls.{name}"))?;
         }
-        validate_admin_identities(&mtls.identities, &format!("{base}.mtls.identities"))?;
+        validate_admin_identities(config, &mtls.identities, &format!("{base}.mtls.identities"))?;
     }
     if let Some(dir) = &admin.persistence_dir {
         validate_path(dir, &format!("{base}.persistenceDir"))?;
@@ -461,7 +461,11 @@ pub(crate) fn validate_admin(config: &Config) -> Result<()> {
     )
 }
 
-fn validate_admin_identities(identities: &[AdminIdentity], field: &str) -> Result<()> {
+fn validate_admin_identities(
+    config: &Config,
+    identities: &[AdminIdentity],
+    field: &str,
+) -> Result<()> {
     if identities.len() > 64 {
         return err(field, "expected at most 64 identities");
     }
@@ -479,6 +483,20 @@ fn validate_admin_identities(identities: &[AdminIdentity], field: &str) -> Resul
         }
         if !seen.insert(subject.as_str()) {
             return err(format!("{field}[{index}].subject"), "duplicate identity");
+        }
+        if let Some(tenant) = &identity.tenant {
+            match &config.tenancy {
+                None => {
+                    return err(
+                        format!("{field}[{index}].tenant"),
+                        "tenant identities require the tenancy section",
+                    );
+                }
+                Some(tenancy) if !tenancy.tenants.iter().any(|t| &t.id == tenant) => {
+                    return err(format!("{field}[{index}].tenant"), "unknown tenant");
+                }
+                Some(_) => {}
+            }
         }
     }
     Ok(())
@@ -640,10 +658,10 @@ pub fn validate_assets(config: &Config) -> Result<()> {
             return err("admin.persistenceDir", "expected a directory");
         }
     }
-    Ok(())
+    crate::tenancy::validate_tenancy_assets(config)
 }
 
-fn check_jwks_file(path: &Path, jwks: &JwksConfig, field: &str) -> Result<()> {
+pub(crate) fn check_jwks_file(path: &Path, jwks: &JwksConfig, field: &str) -> Result<()> {
     let bytes = read_limited(path, jwks.max_bytes.min(MAX_PEM_BYTES), field)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| ConfigError::new(field, "expected a JSON Web Key Set"))?;
@@ -656,7 +674,7 @@ fn check_jwks_file(path: &Path, jwks: &JwksConfig, field: &str) -> Result<()> {
     }
 }
 
-fn check_secret_file(path: &Path, field: &str) -> Result<()> {
+pub(crate) fn check_secret_file(path: &Path, field: &str) -> Result<()> {
     let bytes = read_limited(path, MAX_SECRET_BYTES, field)?;
     let len = bytes.trim_ascii().len();
     if len < MIN_SECRET_BYTES {
@@ -853,6 +871,7 @@ mod tests {
             .identities = vec![AdminIdentity {
             subject: "ops".into(),
             role: ferrum_model::AdminRole::Write,
+            tenant: None,
         }];
         validate_assets(&config).unwrap();
     }

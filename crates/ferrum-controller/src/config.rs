@@ -25,6 +25,8 @@ Flags (environment variable in brackets):
   --metrics-addr <addr>         /healthz /readyz /metrics bind [FERRUM_METRICS_ADDR] (default 0.0.0.0:8080)
   --debounce-ms <ms>            Work queue quiet period [FERRUM_DEBOUNCE_MS] (default 100)
   --log-format <text|json>      [FERRUM_LOG_FORMAT] (default text)
+  --tenancy-configmap <ns/name> ConfigMap holding the multi-tenancy policy (key tenancy.yaml)
+                                [FERRUM_TENANCY_CONFIGMAP] (default off: single-tenant v0.3 behaviour)
   -h, --help
 ";
 
@@ -42,6 +44,28 @@ pub struct Config {
     pub metrics_addr: SocketAddr,
     pub debounce_ms: u64,
     pub json_logs: bool,
+    /// `(namespace, name)` of the tenancy policy ConfigMap; `None` = tenancy off.
+    pub tenancy_configmap: Option<(String, String)>,
+}
+
+/// `ns/name` with DNS-1123 label parts (a ConfigMap name may also contain dots).
+fn parse_configmap_ref(v: &str) -> Result<(String, String), String> {
+    let (ns, name) = v
+        .split_once('/')
+        .ok_or_else(|| format!("{v:?} is not namespace/name"))?;
+    let ok = |s: &str, max: usize, dots: bool| {
+        !s.is_empty()
+            && s.len() <= max
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || (dots && b == b'.')
+            })
+            && s.as_bytes()[0].is_ascii_alphanumeric()
+            && s.as_bytes()[s.len() - 1].is_ascii_alphanumeric()
+    };
+    if !ok(ns, 63, false) || !ok(name, 253, true) {
+        return Err(format!("{v:?} is not a valid namespace/name"));
+    }
+    Ok((ns.to_owned(), name.to_owned()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,6 +95,7 @@ const VALUE_FLAGS: &[&str] = &[
     "metrics-addr",
     "debounce-ms",
     "log-format",
+    "tenancy-configmap",
 ];
 
 impl Config {
@@ -187,6 +212,12 @@ impl Config {
             Some("json") => true,
             Some(o) => return Err(usage(format!("--log-format {o:?} must be text or json"))),
         };
+        let tenancy_configmap = match get("tenancy-configmap", "FERRUM_TENANCY_CONFIGMAP") {
+            Some(v) => Some(
+                parse_configmap_ref(&v).map_err(|e| usage(format!("--tenancy-configmap: {e}")))?,
+            ),
+            None => None,
+        };
         Ok(Config {
             controller_name,
             class_name,
@@ -200,6 +231,7 @@ impl Config {
             metrics_addr,
             debounce_ms,
             json_logs,
+            tenancy_configmap,
         })
     }
 }
@@ -261,6 +293,43 @@ mod tests {
         // bare --leader-election means true
         let c = Config::parse(&args(&["--leader-election"]), &env).expect("parse");
         assert!(c.leader_election);
+    }
+
+    #[test]
+    fn fr17_tenancy_configmap_flag_is_off_by_default_and_validated() {
+        let c = Config::parse(&args(&["--data-plane-image", "i"]), &no_env).expect("parse");
+        assert_eq!(c.tenancy_configmap, None);
+        let c = Config::parse(
+            &args(&[
+                "--data-plane-image",
+                "i",
+                "--tenancy-configmap",
+                "ferrum-system/ferrum-tenancy",
+            ]),
+            &no_env,
+        )
+        .expect("parse");
+        assert_eq!(
+            c.tenancy_configmap,
+            Some(("ferrum-system".into(), "ferrum-tenancy".into()))
+        );
+        let env = |k: &str| (k == "FERRUM_TENANCY_CONFIGMAP").then(|| "a/b.c".to_string());
+        let c = Config::parse(&args(&["--data-plane-image", "i"]), &env).expect("parse");
+        assert_eq!(c.tenancy_configmap, Some(("a".into(), "b.c".into())));
+        for bad in [
+            "noslash", "/x", "x/", "UP/x", "a/b/c", "a.b/x", "-a/x", "a/-x",
+        ] {
+            assert!(
+                matches!(
+                    Config::parse(
+                        &args(&["--data-plane-image", "i", "--tenancy-configmap", bad]),
+                        &no_env
+                    ),
+                    Err(ParseError::Usage(_))
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

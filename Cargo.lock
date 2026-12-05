@@ -737,6 +737,7 @@ dependencies = [
  "bytes",
  "ferrum-config",
  "ferrum-model",
+ "ferrum-tenancy",
  "http",
  "http-body-util",
  "hyper",
@@ -762,6 +763,7 @@ dependencies = [
  "ferrum-k8s-provider",
  "ferrum-model",
  "ferrum-proxy",
+ "ferrum-tenancy",
  "h2",
  "http",
  "openssl",
@@ -779,6 +781,7 @@ dependencies = [
  "arc-swap",
  "ferrum-model",
  "ferrum-router",
+ "ferrum-tenancy",
  "openssl",
  "serde",
  "serde-saphyr",
@@ -795,6 +798,7 @@ dependencies = [
  "ferrum-gwapi",
  "ferrum-k8s-contract",
  "ferrum-model",
+ "ferrum-tenancy",
  "futures",
  "gateway-api",
  "http-body-util",
@@ -803,6 +807,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "tempfile",
  "tokio",
@@ -818,6 +823,7 @@ dependencies = [
  "ferrum-k8s-contract",
  "ferrum-model",
  "ferrum-router",
+ "ferrum-tenancy",
  "gateway-api",
  "http",
  "k8s-openapi",
@@ -897,6 +903,7 @@ dependencies = [
  "ferrum-policy",
  "ferrum-router",
  "ferrum-telemetry",
+ "ferrum-tenancy",
  "ferrum-upstream",
  "h2",
  "http",
@@ -931,6 +938,16 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-openssl",
+]
+
+[[package]]
+name = "ferrum-tenancy"
+version = "0.1.0"
+dependencies = [
+ "ferrum-model",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

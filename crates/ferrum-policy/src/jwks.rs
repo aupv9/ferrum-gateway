@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
@@ -247,7 +248,16 @@ pub struct JwksStore {
     loaded_at: Mutex<Option<Instant>>,
     /// Extra trust anchors for the https fetch (a private CA in front of the IdP).
     trusted_roots: Vec<X509>,
+    /// Destination policy for resolved fetch addresses (multi-tenancy, FR-17). `None` = no
+    /// restriction (platform-owned routes, v0.3 behaviour).
+    address_guard: Option<AddressGuard>,
+    /// Test seam: replaces DNS resolution so rebinding answers can be simulated.
+    resolver: Option<Resolver>,
 }
+
+/// Verdict function for a resolved fetch address: `true` = may connect.
+pub type AddressGuard = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+type Resolver = Arc<dyn Fn(&str, u16) -> Vec<SocketAddr> + Send + Sync>;
 
 impl std::fmt::Debug for JwksStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -279,6 +289,8 @@ impl JwksStore {
             max_key_age: cfg.max_key_age_secs.map(Duration::from_secs),
             loaded_at: Mutex::new(None),
             trusted_roots: Vec::new(),
+            address_guard: None,
+            resolver: None,
         };
         if store.file.is_some() {
             store.reload_file()?;
@@ -303,6 +315,8 @@ impl JwksStore {
             max_key_age: None,
             loaded_at: Mutex::new(Some(Instant::now())),
             trusted_roots: Vec::new(),
+            address_guard: None,
+            resolver: None,
         })
     }
 
@@ -311,6 +325,43 @@ impl JwksStore {
     pub fn with_trusted_roots(mut self, roots: Vec<X509>) -> Self {
         self.trusted_roots = roots;
         self
+    }
+
+    /// Fail closed unless every address the fetch host resolves to passes `guard`. The host
+    /// is resolved once and the connection goes to the checked address (no second lookup),
+    /// so a DNS answer that changes between check and connect has no effect.
+    #[must_use]
+    pub fn with_address_guard(mut self, guard: AddressGuard) -> Self {
+        self.address_guard = Some(guard);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_resolver(mut self, resolver: Resolver) -> Self {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    /// Resolve `host` once and return the single address to connect to. Any resolved address
+    /// that the guard denies fails the whole fetch with a generic error.
+    async fn resolve_checked(&self, host: &str, port: u16) -> Result<SocketAddr, JwksError> {
+        let addrs: Vec<SocketAddr> = match &self.resolver {
+            Some(resolver) => resolver(host, port),
+            None => tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|_| JwksError::Fetch("dns".into()))?
+                .take(16)
+                .collect(),
+        };
+        if let Some(guard) = &self.address_guard
+            && addrs.iter().any(|addr| !guard(addr.ip()))
+        {
+            return Err(JwksError::Fetch("destination not permitted".into()));
+        }
+        addrs
+            .into_iter()
+            .next()
+            .ok_or_else(|| JwksError::Fetch("dns".into()))
     }
 
     /// Override the maximum key age (the config value is in whole seconds).
@@ -409,11 +460,7 @@ impl JwksStore {
         let target = parse_https_url(url).ok_or_else(|| JwksError::Fetch("bad url".into()))?;
         let max_bytes = self.max_bytes;
         let fut = async {
-            let addr = tokio::net::lookup_host((target.host.as_str(), target.port))
-                .await
-                .map_err(|_| JwksError::Fetch("dns".into()))?
-                .next()
-                .ok_or_else(|| JwksError::Fetch("dns".into()))?;
+            let addr = self.resolve_checked(&target.host, target.port).await?;
             let tcp = tokio::net::TcpStream::connect(addr)
                 .await
                 .map_err(|_| JwksError::Fetch("connect".into()))?;
@@ -478,6 +525,11 @@ pub(crate) struct HttpsTarget {
     pub port: u16,
     pub authority: String,
     pub path: String,
+}
+
+/// Host name of an https JWKS URL (no port, no brackets), for allow-list checks.
+pub fn jwks_url_host(url: &str) -> Option<String> {
+    parse_https_url(url).map(|target| target.host)
 }
 
 /// Parses `https://host[:port]/path`. Rejects userinfo, query and fragment.
@@ -826,6 +878,133 @@ mod tests {
             .unwrap()
             .with_trusted_roots(vec![ca.cert.clone()]);
         assert!(expired.refresh().await.is_err());
+    }
+
+    fn host_cfg(port: u16) -> ferrum_model::JwksConfig {
+        let mut cfg = url_cfg(port);
+        cfg.url = Some(format!("https://jwks.test:{port}/jwks.json"));
+        cfg
+    }
+
+    // FR-17: a resolved address the guard denies is never connected to, and the error does not
+    // reveal the address.
+    #[tokio::test]
+    async fn fr17_jwks_guard_denied_address_is_never_connected() {
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let store = JwksStore::new(&host_cfg(port))
+            .unwrap()
+            .with_resolver(Arc::new(move |_, p| {
+                vec![SocketAddr::from(([127, 0, 0, 1], p))]
+            }))
+            .with_address_guard(Arc::new(|ip| !ip.is_loopback()));
+        let err = store.refresh().await.unwrap_err();
+        assert!(matches!(err, JwksError::Fetch(_)));
+        assert!(!err.to_string().contains("127.0.0.1"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(store.current().is_empty());
+    }
+
+    // FR-17: any denied answer among several fails the fetch closed, even when the first is fine.
+    #[tokio::test]
+    async fn fr17_jwks_guard_denies_when_any_answer_is_denied() {
+        let ca = pki::Ca::new("jwks guard ca");
+        let key = TestKey::ec256();
+        let doc = jwks_doc(&[key.jwk(Some("k1"))]);
+        let (cert, cert_key) = ca.leaf(
+            "jwks.test",
+            &[("dns", "jwks.test"), ("ip", "127.0.0.1")],
+            -60,
+            3600,
+        );
+        let port = tls_jwks_server(cert, cert_key, doc).await;
+        let store = JwksStore::new(&host_cfg(port))
+            .unwrap()
+            .with_trusted_roots(vec![ca.cert.clone()])
+            .with_resolver(Arc::new(|_, p| {
+                vec![
+                    SocketAddr::from(([127, 0, 0, 1], p)),
+                    SocketAddr::from(([169, 254, 169, 254], p)),
+                ]
+            }))
+            .with_address_guard(Arc::new(
+                |ip| !matches!(ip, IpAddr::V4(v4) if v4.is_link_local()),
+            ));
+        assert!(store.refresh().await.is_err());
+        assert!(store.current().is_empty());
+    }
+
+    // FR-17 / F-030: DNS rebinding. The host resolves once; the connection goes to the checked
+    // address even though a second lookup would have answered with a denied one.
+    #[tokio::test]
+    async fn f030_jwks_resolves_once_and_connects_to_the_checked_address() {
+        let ca = pki::Ca::new("jwks rebind ca");
+        let key = TestKey::ec256();
+        let doc = jwks_doc(&[key.jwk(Some("k1"))]);
+        let (cert, cert_key) = ca.leaf(
+            "jwks.test",
+            &[("dns", "jwks.test"), ("ip", "127.0.0.1")],
+            -60,
+            3600,
+        );
+        let port = tls_jwks_server(cert, cert_key, doc).await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let guarded = Arc::new(Mutex::new(Vec::<IpAddr>::new()));
+        let record = guarded.clone();
+        let store = JwksStore::new(&host_cfg(port))
+            .unwrap()
+            .with_trusted_roots(vec![ca.cert.clone()])
+            .with_resolver(Arc::new(move |_, p| {
+                if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    vec![SocketAddr::from(([127, 0, 0, 1], p))]
+                } else {
+                    vec![SocketAddr::from(([169, 254, 169, 254], p))]
+                }
+            }))
+            .with_address_guard(Arc::new(move |ip| {
+                record.lock().unwrap().push(ip);
+                ip.is_loopback()
+            }));
+        assert_eq!(store.refresh().await.unwrap(), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The guard saw exactly the address that was connected to.
+        assert_eq!(*guarded.lock().unwrap(), vec![IpAddr::from([127, 0, 0, 1])]);
+        // Positive control without a guard: unchanged v0.3 behaviour.
+        let plain = JwksStore::new(&url_cfg(port))
+            .unwrap()
+            .with_trusted_roots(vec![ca.cert.clone()]);
+        assert_eq!(plain.refresh().await.unwrap(), 1);
+    }
+
+    // FR-17: only https URLs are fetched and redirects are not followed.
+    #[tokio::test]
+    async fn fr17_jwks_fetch_is_https_only_and_does_not_follow_redirects() {
+        assert!(parse_https_url("http://localhost/jwks.json").is_none());
+        let (client, server) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut server = server;
+            let mut buf = [0u8; 1024];
+            let _ = server.read(&mut buf).await;
+            let _ = server
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nlocation: https://169.254.169.254/\r\ncontent-length: 0\r\n\r\n",
+                )
+                .await;
+        });
+        let err = fetch_over(client, "h", "/jwks.json", 1024)
+            .await
+            .unwrap_err();
+        assert_eq!(err, JwksError::Fetch("status 302".into()));
     }
 
     // FR-12 review: keys older than maxKeyAgeSecs stop being served until a refresh succeeds.

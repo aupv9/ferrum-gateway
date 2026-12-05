@@ -1,0 +1,13 @@
+{{- if .Values.tenancy.enabled }}
+Ferrum multi-tenancy is ENABLED (policy ConfigMap {{ .Release.Namespace }}/{{ .Values.tenancy.configMapName }}).
+
+SECURITY: the tenant of a namespace is the value of its `ferrum.io/tenant` label, honoured only for tenants listed in the
+policy. Whoever can create Namespaces or patch Namespace labels can assign a namespace to any tenant, and whoever can write
+the policy ConfigMap can change every tenant's hosts, budgets and network rules. Restrict both to platform administrators:
+
+  kubectl auth can-i patch namespaces --as=<tenant user>      # must answer "no"
+  kubectl auth can-i update configmaps -n {{ .Release.Namespace }} --as=<tenant user>   # must answer "no"
+
+An optional ValidatingAdmissionPolicy protecting the label is described in docs/v0.4-multitenancy-design.md (not installed).
+Shared Gateways give logical isolation only; a tenant that needs hard isolation should own its Gateway (its own data plane).
+{{- end }}

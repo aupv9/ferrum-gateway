@@ -275,6 +275,27 @@ impl ConfigService {
         Ok(assets)
     }
 
+    /// Durably record `new_value` as revision `expected + 1` (no-op without a store).
+    fn commit(&self, expected: u64, new_value: &Arc<Config>) -> Result<(), ManagerError> {
+        let revision = expected
+            .checked_add(1)
+            .ok_or_else(|| ManagerError::Internal("revision numbers are exhausted".into()))?;
+        if let Some(store) = &self.store {
+            let previous = self.revisions.current();
+            let mut history = self.revisions.history();
+            history.push(previous);
+            let skip = history.len().saturating_sub(self.retained);
+            let candidate = Revision {
+                revision,
+                value: Arc::clone(new_value),
+            };
+            store
+                .commit(&candidate, &history[skip..])
+                .map_err(|e| ManagerError::Unavailable(format!("persistence failed: {e}")))?;
+        }
+        Ok(())
+    }
+
     fn commit_and_publish(
         &self,
         expected: u64,
@@ -284,21 +305,7 @@ impl ConfigService {
         publish: impl FnOnce(&RevisionManager<Config>) -> Result<Arc<Revision<Config>>, RevisionError>,
     ) -> Result<Applied, ManagerError> {
         let previous = self.revisions.current();
-        let revision = expected
-            .checked_add(1)
-            .ok_or_else(|| ManagerError::Internal("revision numbers are exhausted".into()))?;
-        if let Some(store) = &self.store {
-            let mut history = self.revisions.history();
-            history.push(Arc::clone(&previous));
-            let skip = history.len().saturating_sub(self.retained);
-            let candidate = Revision {
-                revision,
-                value: Arc::clone(&new_value),
-            };
-            store
-                .commit(&candidate, &history[skip..])
-                .map_err(|e| ManagerError::Unavailable(format!("persistence failed: {e}")))?;
-        }
+        self.commit(expected, &new_value)?;
         let published = publish(&self.revisions).map_err(map_revision_error)?;
         let digest = config_digest(&published.value);
         let result = Applied {
@@ -321,6 +328,51 @@ impl ConfigService {
                 published.revision
             ))),
         }
+    }
+}
+
+impl ConfigService {
+    /// The configuration of a retained revision (the active one or one in the history).
+    pub fn retained(&self, revision: u64) -> Option<Arc<Config>> {
+        let current = self.revisions.current();
+        if current.revision == revision {
+            return Some(Arc::clone(&current.value));
+        }
+        self.revisions
+            .history()
+            .into_iter()
+            .find(|r| r.revision == revision)
+            .map(|r| Arc::clone(&r.value))
+    }
+
+    /// Startup only (the data plane is not running yet): make `candidate` the active
+    /// configuration as a NEW revision without calling the applier. The data plane starts
+    /// from the active revision, so it is also the applied one. Used when the tenancy
+    /// sidecar and the recovered composed configuration disagree.
+    pub fn adopt_startup(&self, candidate: Config) -> Result<Applied, ManagerError> {
+        let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let invalid = |e: ferrum_config::ConfigError| ManagerError::Invalid {
+            field: e.field().to_owned(),
+            message: e.to_string(),
+        };
+        ferrum_config::validate(&candidate)
+            .and_then(|()| validate_assets(&candidate))
+            .map_err(invalid)?;
+        let assets = Arc::new(collect_assets(&candidate).map_err(invalid)?);
+        let previous = self.revisions.current();
+        let value = Arc::new(candidate.clone());
+        self.commit(previous.revision, &value)?;
+        let published = self
+            .revisions
+            .publish(previous.revision, candidate)
+            .map_err(map_revision_error)?;
+        self.keep_assets(published.revision, assets);
+        self.applied.store(published.revision, Ordering::Release);
+        Ok(Applied {
+            revision: published.revision,
+            previous_revision: previous.revision,
+            digest: config_digest(&published.value),
+        })
     }
 }
 

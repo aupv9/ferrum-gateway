@@ -4,7 +4,7 @@
 //! need them) while any inline secret-looking value and URL credentials are
 //! removed defensively, including in fields added by future schema versions.
 
-use ferrum_model::Config;
+use ferrum_model::{Config, TenantSlice};
 use serde_json::Value;
 
 pub const REDACTED: &str = "[redacted]";
@@ -14,6 +14,34 @@ pub fn redact_config(config: &Config) -> Value {
     let mut value = serde_json::to_value(config).unwrap_or(Value::Null);
     redact_value(&mut value);
     value
+}
+
+/// Serialize a tenant slice for its owner: like [`redact_config`], and file references are
+/// reduced to the asset name (the directory layout of the host is never shown).
+pub fn redact_slice(slice: &TenantSlice) -> Value {
+    let mut value = serde_json::to_value(slice).unwrap_or(Value::Null);
+    redact_value(&mut value);
+    asset_names_only(&mut value);
+    value
+}
+
+fn asset_names_only(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                match child {
+                    Value::String(text) if key.to_ascii_lowercase().ends_with("file") => {
+                        if let Some(name) = std::path::Path::new(text.as_str()).file_name() {
+                            *text = name.to_string_lossy().into_owned();
+                        }
+                    }
+                    other => asset_names_only(other),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(asset_names_only),
+        _ => {}
+    }
 }
 
 fn sensitive_key(key: &str) -> bool {
@@ -71,6 +99,19 @@ fn strip_userinfo(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr17_slice_redaction_shows_asset_names_only() {
+        let mut value = serde_json::json!({
+            "certificates": [{"certFile": "/var/lib/ferrum/tenants/acme/web.pem", "keyFile": "key.pem"}],
+            "routes": [{"pathPrefix": "/api", "jwks": {"file": "../etc/jwks.json"}}],
+        });
+        asset_names_only(&mut value);
+        assert_eq!(value["certificates"][0]["certFile"], "web.pem");
+        assert_eq!(value["certificates"][0]["keyFile"], "key.pem");
+        assert_eq!(value["routes"][0]["jwks"]["file"], "jwks.json");
+        assert_eq!(value["routes"][0]["pathPrefix"], "/api");
+    }
 
     #[test]
     fn keeps_file_paths_and_removes_inline_secrets() {

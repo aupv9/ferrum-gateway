@@ -61,6 +61,11 @@ impl ProbeTarget {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.address
+    }
+
     async fn probe(&self, connector: &Connector) {
         let passed = timeout(self.timeout, self.request(connector))
             .await

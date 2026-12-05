@@ -56,3 +56,38 @@ chart are `--controller-name --class-name --namespace --leader-election --lease-
   first.
 - **Fencing**: every controller write goes through a leadership fence (Lease window ends at renew start + 12 s, before standbys may
   take over at 15 s); in-flight reconciles are dropped when it closes.
+
+## Delegated multi-tenancy (v0.4, FR-17; off by default)
+
+`tenancy.enabled=true` writes the platform policy ConfigMap (`tenancy.configMapName`, key `tenancy.yaml`, a `TenancyConfig` document
+from `tenancy.policy`) and starts the controller with `--tenancy-configmap <release namespace>/<name>`. Disabled (the default), the
+rendered chart is byte-identical to v0.3 and the controller never reads the ConfigMap.
+
+```sh
+helm upgrade --install ferrum deploy/helm/ferrum-gateway -n ferrum-system \
+  --set tenancy.enabled=true --set-file tenancy.policy=tenancy.yaml
+```
+
+```yaml
+# tenancy.yaml
+platformNamespaces: [ferrum-system]            # platform-owned: the shared Gateway lives here
+tenants:
+  - id: acme
+    hosts: ['acme.example.com', '*.acme.example.com']   # claims, pairwise disjoint across tenants
+    gateways: ['ferrum-system/shared']                  # Gateways its routes may attach to ("ns/name"); a tenant's own Gateway needs no entry
+    budgets: {maxRoutes: 50}
+    destinations: {allowNetworks: ['10.42.0.0/16']}     # EMPTY = Services of the tenant get NO endpoints (deny by default)
+grants:                                                 # cross-tenant Service use also needs a ReferenceGrant
+  - {owner: platform, kind: upstream, name: '*', to: acme}
+```
+
+- A namespace belongs to the tenant named by its `ferrum.io/tenant` label **only if** the policy lists that tenant; other namespaces
+  are unassigned (routes `Accepted=False/TenantNotPermitted`). **Only platform administrators may create or patch Namespaces (labels)
+  or write the policy ConfigMap**; the chart cannot enforce that. Check with `kubectl auth can-i patch namespaces --as <tenant user>`.
+- Route reasons: `TenantNotPermitted`, `HostNotOwned`, `TenantQuotaExceeded`; backend `RefNotPermitted`. Controller metrics:
+  `ferrum_controller_tenant_excluded{tenant}`, `ferrum_controller_tenancy_policy_invalid_total`.
+- An invalid policy at boot stops the controller (exit 1); an invalid update keeps the last good policy. Policy changes and relabelled
+  namespaces re-translate the affected Gateways.
+- Shared Gateways give logical isolation only (one process, shared CPU and memory). A tenant that needs hard isolation owns a Gateway
+  (its own data plane, Service, config Secret and ports); the policy still applies to it.
+- Gateway API conformance is run with tenancy off (the default).

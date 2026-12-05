@@ -1,11 +1,11 @@
 //! Hosts the admin API inside the gateway process and bridges it to the data plane.
 
-use std::{path::Path, sync::Arc};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use ferrum_admin::{
     AdminServer, AuditSink, ConfigApplier, ConfigManager, ConfigService, FileAuditSink,
-    StderrAuditSink,
+    StderrAuditSink, TenantHooks, TenantOptions, TenantService,
 };
 use ferrum_config::{StateStore, TlsAssets, collect_assets, config_digest};
 use ferrum_model::Config;
@@ -13,6 +13,8 @@ use ferrum_proxy::{Extension, Extras, ProxyPlane};
 use tokio::sync::watch;
 
 const AUDIT_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
+/// Default operations (health and metrics) port of the data plane.
+const OPERATIONS_PORT: u16 = 9090;
 
 /// Installs committed configs into the running data plane.
 struct PlaneApplier(ProxyPlane);
@@ -68,6 +70,27 @@ impl Extension for AdminExtension {
     }
 }
 
+/// Addresses tenants must never be able to reach: every listener bind, the admin bind and the
+/// operations port on loopback (the destination policy denies them on top of the built-ins).
+fn reserved_addresses(
+    config: &Config,
+    admin: &ferrum_model::AdminConfig,
+    metrics_addr: Option<&str>,
+) -> Vec<SocketAddr> {
+    let mut reserved: Vec<SocketAddr> = config.listeners.iter().map(|l| l.bind).collect();
+    reserved.extend(admin.bind);
+    reserved.push(SocketAddr::from(([127, 0, 0, 1], OPERATIONS_PORT)));
+    reserved.push(SocketAddr::from((
+        [0, 0, 0, 0, 0, 0, 0, 1],
+        OPERATIONS_PORT,
+    )));
+    // Review fix R3: keep this set identical to the connect-time one in ferrum-proxy.
+    if let Some(Ok(address)) = metrics_addr.map(str::parse::<SocketAddr>) {
+        reserved.push(address);
+    }
+    reserved
+}
+
 /// Everything `ferrum run` needs after the admin section (if any) has been honored.
 pub struct Prepared {
     pub config: Config,
@@ -103,22 +126,65 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         ),
         None => Arc::new(StderrAuditSink),
     };
+    let reserved = reserved_addresses(
+        &config,
+        &admin,
+        std::env::var("FERRUM_METRICS_ADDR").ok().as_deref(),
+    );
+    // Delegated mode (v0.4): the data plane starts from the COMPOSED configuration (platform
+    // base plus the slices recovered from the sidecar), so a first start is revision 1.
+    let initial = match (&config.tenancy, &admin.persistence_dir) {
+        (Some(_), Some(dir)) => TenantService::startup_config(&config, dir, &reserved)
+            .map_err(|e| format!("admin tenancy: {e}"))?,
+        _ => config.clone(),
+    };
     let service = Arc::new(
         ConfigService::open(
-            config.clone(),
+            initial.clone(),
             admin.history_size,
             store,
             Arc::new(PlaneApplier(plane.clone())),
         )
         .map_err(|e| format!("admin state: {e}"))?,
     );
+    // Delegated mode (v0.4): the TenantService owns every write from here on. Opening it may
+    // publish the recomposed configuration as a new revision (crash between sidecar commit and
+    // apply), so the revision and assets below are read afterwards.
+    let tenants = match (&config.tenancy, &admin.persistence_dir) {
+        (None, _) => None,
+        (Some(_), None) => {
+            return Err("tenancy requires admin.persistenceDir".to_owned());
+        }
+        (Some(_), Some(dir)) => {
+            let usage_plane = plane.clone();
+            let metrics_plane = plane.clone();
+            Some(Arc::new(
+                TenantService::open(
+                    config.clone(),
+                    Arc::clone(&service),
+                    TenantOptions {
+                        persistence_dir: dir.clone(),
+                        history_size: admin.history_size,
+                        reserved,
+                        hooks: TenantHooks {
+                            usage: Some(Arc::new(move || usage_plane.tenant_usage())),
+                            metrics: Some(Arc::new(move |tenant| {
+                                metrics_plane.render_tenant_metrics(tenant)
+                            })),
+                        },
+                    },
+                )
+                .map_err(|e| format!("admin tenancy: {e}"))?,
+            ))
+        }
+    };
     let view = service.current();
     plane.set_start_revision(view.revision);
-    let (config, assets) = if config_digest(&view.config) == config_digest(&config) {
+    let (config, assets) = if config_digest(&view.config) == config_digest(&initial) {
         // The assets the data plane starts with are the ones a rollback to this revision
         // restores.
         service.remember_assets(view.revision, assets.clone());
-        (config, assets)
+        (initial, assets)
     } else {
         eprintln!(
             "Recovered configuration revision {} from persisted state.",
@@ -132,20 +198,31 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
     };
     let manager: Arc<dyn ConfigManager> = service.clone();
     let metrics_plane = plane.clone();
-    let server = AdminServer::from_config(
+    let server = AdminServer::from_config_with_tenancy(
         &admin,
         manager,
         audit,
         Some(Arc::new(move || metrics_plane.render_metrics())),
+        tenants.clone(),
     )
     .map_err(|e| format!("admin: {e}"))?;
-    extras.reload = Some(Arc::new(move |candidate| {
-        let expected = service.current().revision;
-        service
-            .apply(expected, candidate)
-            .map(|applied| applied.revision)
-            .map_err(|e| e.to_string())
-    }));
+    extras.reload = Some(match tenants {
+        // SIGHUP in delegated mode is a platform write: tenant objects in the file are refused
+        // and tenant slices stay as the tenants left them.
+        Some(tenants) => Arc::new(move |candidate| {
+            tenants
+                .put_platform(None, candidate, &[])
+                .map(|write| write.applied.revision)
+                .map_err(|e| e.to_string())
+        }),
+        None => Arc::new(move |candidate| {
+            let expected = service.current().revision;
+            service
+                .apply(expected, candidate)
+                .map(|applied| applied.revision)
+                .map_err(|e| e.to_string())
+        }),
+    });
     extras
         .extensions
         .push(("ferrum-admin".to_owned(), Arc::new(AdminExtension(server))));
@@ -154,4 +231,28 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         assets,
         extras,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr17_reserved_set_includes_the_metrics_address() {
+        // Review fix R3: submit/publish-time set must match the connect-time set.
+        let config = ferrum_config::parse(
+            b"apiVersion: ferrum.io/v1alpha1\nlisteners:\n  - {name: web, bind: '127.0.0.1:18080', protocol: http}\nupstreams: []\nroutes: []\n",
+        )
+        .expect("config");
+        let admin: ferrum_model::AdminConfig =
+            serde_json::from_str(r#"{"authTokenFile": "/x"}"#).expect("admin");
+        let metrics = "10.9.8.7:9100";
+        let with = reserved_addresses(&config, &admin, Some(metrics));
+        let without = reserved_addresses(&config, &admin, None);
+        let addr: SocketAddr = metrics.parse().expect("addr");
+        assert!(with.contains(&addr));
+        assert!(!without.contains(&addr));
+        let junk = reserved_addresses(&config, &admin, Some("not an address"));
+        assert_eq!(junk, without);
+    }
 }

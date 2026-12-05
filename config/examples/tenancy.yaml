@@ -1,0 +1,49 @@
+# v0.4 delegated multi-tenancy: platform configuration with two tenants (see
+# docs/configuration.md "Multi-tenancy (v0.4)" and docs/adr/0007-multi-tenancy.md).
+# Tenants edit their own slice through the admin API (PUT /v1/tenants/{id}/config, body:
+# tenancy-slice.yaml); the platform composes slices with this file into one configuration.
+# Shared process = logical isolation only; use a dedicated process or Gateway for hostile tenants.
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - {name: public, bind: '0.0.0.0:8080', protocol: http}
+limits:
+  maxInFlight: 10000
+admin:
+  bind: '127.0.0.1:9901'
+  authTokenFile: /etc/ferrum/admin.token      # platform token (platform scope)
+  persistenceDir: /var/lib/ferrum              # required for tenant slices: tenancy-state.json + assets
+tenancy:
+  platform:
+    reserveInFlight: 1000                      # in-flight permits tenants can never take (default 10%)
+    denyNetworks: ['10.96.0.0/12']             # always denied to tenants, no opt-out (e.g. cluster API)
+    maxTenantRoutes: 2000                      # total tenant routes across tenants
+  maxTenantLabels: 64                          # tenant label cardinality cap in metrics
+  tenants:
+    - id: acme
+      hosts: ['acme.example.com', '*.acme.example.com']   # host claims: disjoint across tenants
+      listeners: [public]                      # platform listeners the tenant may attach to
+      tokenFile: /etc/ferrum/acme.token        # tenant bearer token (tenant scope); never the platform token
+      budgets:
+        maxRoutes: 50
+        maxUpstreams: 10
+        maxEndpoints: 100
+        maxInFlight: 500
+        maxWebsocketConnections: 16
+        maxWritesPerMinute: 30
+        rate: {requestsPerSecond: 2000, burst: 4000}
+      destinations:
+        allowNetworks: ['10.20.0.0/16']        # empty = tenant may not define any endpoint
+        allowPorts: [{from: 8000, to: 9000}]   # default: 80, 443, 1024-65535
+    - id: globex
+      hosts: ['globex.example.com']
+      listeners: [public]
+      tokenFile: /etc/ferrum/globex.token
+      budgets: {maxRoutes: 20, maxInFlight: 200}
+      destinations:
+        allowNetworks: ['10.30.0.0/16']
+  grants:                                      # platform-authored only; kind upstream is the only kind
+    - {owner: platform, kind: upstream, name: auth-backend, to: acme}
+upstreams:
+  - {id: auth-backend, endpoints: [{address: '10.0.9.1:8080', weight: 1}]}   # platform-owned, no tenant policy
+routes:
+  - {id: platform-health, listener: public, host: platform.example.com, pathPrefix: /healthz, upstream: auth-backend}

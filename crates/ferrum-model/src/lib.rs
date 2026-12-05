@@ -22,6 +22,9 @@ pub struct Config {
     /// v0.2 telemetry export. Absent means all exporters are disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<TelemetryConfig>,
+    /// v0.4 delegated multi-tenancy. Absent means the single-tenant v0.3 behaviour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenancy: Option<TenancyConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -72,9 +75,12 @@ pub struct ListenerCertificate {
     /// entry is the default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// v0.4 multi-tenancy owner tag; set by the composer or translator, never by a tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
     pub id: String,
@@ -136,6 +142,9 @@ pub struct Route {
     /// Opt in to WebSocket upgrades on this route (FR-15). Default false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub websocket: bool,
+    /// v0.4 multi-tenancy owner tag; set by the composer or translator, never by a tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -503,6 +512,9 @@ pub struct AdminMtls {
 pub struct AdminIdentity {
     pub subject: String,
     pub role: AdminRole,
+    /// v0.4: absent = platform scope; present = that tenant's scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -573,6 +585,9 @@ pub struct Upstream {
     /// v0.3: endpoints are supplied by a controller; empty `endpoints` is valid and yields 503.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dynamic: bool,
+    /// v0.4 multi-tenancy owner tag; set by the composer or translator, never by a tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 fn is_default_protocol(value: &UpstreamProtocol) -> bool {
@@ -626,6 +641,243 @@ impl Default for Limits {
             max_connections: 10_000,
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// v0.4 multi-tenancy (design docs/v0.4-multitenancy-design.md section 3)
+// ---------------------------------------------------------------------------------------------
+
+/// Maximum number of tenants in one configuration.
+pub const MAX_TENANTS: usize = 256;
+/// Maximum number of platform grants.
+pub const MAX_GRANTS: usize = 1024;
+/// Hard upper bound of `TenantBudgets.max_routes`.
+pub const MAX_TENANT_ROUTES: usize = 10_000;
+/// Hard upper bound of `TenantBudgets.max_upstreams`.
+pub const MAX_TENANT_UPSTREAMS: usize = 10_000;
+/// Hard upper bound of `TenantBudgets.max_endpoints`.
+pub const MAX_TENANT_ENDPOINTS: usize = 100_000;
+/// Hard upper bound of `TenantBudgets.max_certificates`.
+pub const MAX_TENANT_CERTIFICATES: usize = 64;
+/// Hard upper bound of `TenantBudgets.max_config_bytes` (1 MiB).
+pub const MAX_TENANT_CONFIG_BYTES: usize = 1_048_576;
+/// Hard upper bound of `TenantBudgets.max_in_flight`.
+pub const MAX_TENANT_IN_FLIGHT: usize = 1_000_000;
+/// Hard upper bound of `TenantBudgets.max_websocket_connections`.
+pub const MAX_TENANT_WEBSOCKETS: usize = 1_000_000;
+/// Hard upper bound of `TenantBudgets.max_rate_limit_keys`.
+pub const MAX_TENANT_RATE_LIMIT_KEYS: usize = 1_000_000;
+/// Hard upper bound of `TenantBudgets.max_jwks_urls`.
+pub const MAX_TENANT_JWKS_URLS: usize = 1_000;
+/// Hard upper bound of `TenantBudgets.max_timeout_ms` (one hour).
+pub const MAX_TENANT_TIMEOUT_MS: u64 = 3_600_000;
+/// Hard upper bound of `TenantBudgets.max_writes_per_minute`.
+pub const MAX_TENANT_WRITES_PER_MINUTE: u32 = 6_000;
+/// Smallest and largest allowed `TenancyConfig.max_tenant_labels`.
+pub const MIN_TENANT_LABELS: usize = 1;
+pub const MAX_TENANT_LABELS: usize = 256;
+/// Default `TenancyConfig.max_tenant_labels`.
+pub const DEFAULT_TENANT_LABELS: usize = 64;
+/// Maximum entries in the CIDR, port and host lists of one tenant.
+pub const MAX_TENANT_LIST_ENTRIES: usize = 256;
+
+fn default_max_tenant_labels() -> usize {
+    DEFAULT_TENANT_LABELS
+}
+
+fn is_default_budgets(value: &TenantBudgets) -> bool {
+    *value == TenantBudgets::default()
+}
+
+/// Platform-authored tenancy policy. Its presence turns delegated mode on.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenancyConfig {
+    /// 1..=`MAX_TENANTS`.
+    pub tenants: Vec<Tenant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
+    #[serde(default, skip_serializing_if = "is_default_platform")]
+    pub platform: PlatformPolicy,
+    #[serde(default = "default_max_tenant_labels")]
+    pub max_tenant_labels: usize,
+    /// Kubernetes only: namespaces owned by the platform.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platform_namespaces: Vec<String>,
+}
+
+impl Default for TenancyConfig {
+    fn default() -> Self {
+        Self {
+            tenants: Vec::new(),
+            grants: Vec::new(),
+            platform: PlatformPolicy::default(),
+            max_tenant_labels: DEFAULT_TENANT_LABELS,
+            platform_namespaces: Vec::new(),
+        }
+    }
+}
+
+fn is_default_platform(value: &PlatformPolicy) -> bool {
+    *value == PlatformPolicy::default()
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlatformPolicy {
+    /// `None` = 10% of `limits.maxInFlight` (minimum 1); must be below `maxInFlight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_in_flight: Option<usize>,
+    /// CIDRs always denied to tenants (for example the cluster API or admin ranges).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_networks: Vec<String>,
+    /// Total emitted routes across all tenants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tenant_routes: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Tenant {
+    pub id: String,
+    /// Host claims: exact, `*.suffix` or `*`. Non-empty and disjoint across tenants.
+    pub hosts: Vec<String>,
+    /// Standalone: platform listeners the tenant may attach routes and certificates to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<String>,
+    /// Kubernetes: `namespace/name` Gateways the tenant may attach to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gateways: Vec<String>,
+    /// Confinement root for file references (default `<assetRoot>/<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_dir: Option<PathBuf>,
+    /// Optional per-tenant admin bearer token file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "is_default_budgets")]
+    pub budgets: TenantBudgets,
+    #[serde(default, skip_serializing_if = "is_default_destinations")]
+    pub destinations: DestinationPolicy,
+}
+
+fn is_default_destinations(value: &DestinationPolicy) -> bool {
+    *value == DestinationPolicy::default()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantBudgets {
+    pub max_routes: usize,
+    pub max_upstreams: usize,
+    pub max_endpoints: usize,
+    pub max_certificates: usize,
+    pub max_config_bytes: usize,
+    pub max_in_flight: usize,
+    pub max_websocket_connections: usize,
+    pub max_rate_limit_keys: usize,
+    pub max_jwks_urls: usize,
+    pub max_timeout_ms: u64,
+    pub max_writes_per_minute: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<TenantRate>,
+}
+
+impl Default for TenantBudgets {
+    fn default() -> Self {
+        Self {
+            max_routes: 100,
+            max_upstreams: 20,
+            max_endpoints: 200,
+            max_certificates: 8,
+            max_config_bytes: 262_144,
+            max_in_flight: 256,
+            max_websocket_connections: 64,
+            max_rate_limit_keys: 50_000,
+            max_jwks_urls: 0,
+            max_timeout_ms: 60_000,
+            max_writes_per_minute: 30,
+            rate: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantRate {
+    pub requests_per_second: u32,
+    pub burst: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DestinationPolicy {
+    /// CIDRs; EMPTY means the tenant may not define any endpoint (deny by default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_networks: Vec<String>,
+    /// EMPTY means 80, 443 and 1024..=65535.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_ports: Vec<PortRange>,
+    /// Explicit opt-out of the built-in deny list for these (narrow) CIDRs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_denied_networks: Vec<String>,
+    /// Exact DNS names the gateway may fetch `jwks.url` from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jwks_hosts: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PortRange {
+    pub from: u16,
+    pub to: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Grant {
+    /// Tenant id or `platform`.
+    pub owner: String,
+    pub kind: GrantKind,
+    /// Local object id or `*`.
+    pub name: String,
+    /// Tenant id.
+    pub to: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GrantKind {
+    /// Certificates and secrets are never shareable across tenants.
+    Upstream,
+}
+
+/// Tenant-owned slice: the admin API body and what the composer consumes.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantSlice {
+    pub api_version: String,
+    /// `Route.tenant` must be absent; ids and references are slice-local.
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    /// `Upstream.tenant` must be absent; `dynamic` must be false.
+    #[serde(default)]
+    pub upstreams: Vec<Upstream>,
+    #[serde(default)]
+    pub certificates: Vec<TenantCertificate>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantCertificate {
+    pub id: String,
+    /// RELATIVE name inside the tenant asset dir.
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    /// Default: the leaf SAN DNS names. Every host must be covered by the tenant claims.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// https listeners (must be in `Tenant.listeners`).
+    pub listeners: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -755,5 +1007,92 @@ mod tests {
         let dynamic: Upstream =
             serde_json::from_str(r#"{"id":"u","endpoints":[],"dynamic":true}"#).unwrap();
         assert!(dynamic.dynamic);
+    }
+
+    #[test]
+    fn fr17_absent_tenancy_fields_serialize_to_old_json() {
+        let cfg: Config = serde_json::from_str(
+            r#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[],"routes":[{"id":"r","listener":"l","host":"*","upstream":"u"}],"upstreams":[{"id":"u","endpoints":[]}]}"#,
+        )
+        .unwrap();
+        assert!(cfg.tenancy.is_none());
+        let out = serde_json::to_string(&cfg).unwrap();
+        assert!(!out.contains("tenan"), "{out}");
+        let id: AdminIdentity = serde_json::from_str(r#"{"subject":"a","role":"write"}"#).unwrap();
+        assert_eq!(id.tenant, None);
+        assert_eq!(
+            serde_json::to_string(&id).unwrap(),
+            r#"{"subject":"a","role":"write"}"#
+        );
+        let cert: ListenerCertificate =
+            serde_json::from_str(r#"{"certFile":"a","keyFile":"b"}"#).unwrap();
+        assert!(!serde_json::to_string(&cert).unwrap().contains("tenant"));
+    }
+
+    #[test]
+    fn fr17_tenant_tag_round_trips() {
+        let route: Route = serde_json::from_str(
+            r#"{"id":"acme/r","listener":"l","host":"a.example","upstream":"acme/u","tenant":"acme"}"#,
+        )
+        .unwrap();
+        assert_eq!(route.tenant.as_deref(), Some("acme"));
+        let again: Route = serde_json::from_str(&serde_json::to_string(&route).unwrap()).unwrap();
+        assert_eq!(again.tenant, route.tenant);
+        let up: Upstream =
+            serde_json::from_str(r#"{"id":"u","endpoints":[],"tenant":"b"}"#).unwrap();
+        assert_eq!(up.tenant.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn fr17_tenant_rejects_unknown_fields() {
+        assert!(
+            serde_json::from_str::<Tenant>(r#"{"id":"a","hosts":["a.example"],"bogus":1}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<TenantBudgets>(r#"{"maxRoutes":1,"x":2}"#).is_err());
+        assert!(serde_json::from_str::<TenancyConfig>(r#"{"tenants":[],"x":1}"#).is_err());
+        assert!(serde_json::from_str::<TenantSlice>(r#"{"apiVersion":"v","x":1}"#).is_err());
+        assert!(serde_json::from_str::<PortRange>(r#"{"from":1,"to":2,"x":1}"#).is_err());
+        let ok: Tenant = serde_json::from_str(r#"{"id":"a","hosts":["a.example"]}"#).unwrap();
+        assert_eq!(ok.budgets, TenantBudgets::default());
+        assert!(ok.destinations.allow_networks.is_empty());
+    }
+
+    #[test]
+    fn f029_tenant_budget_defaults() {
+        let b = TenantBudgets::default();
+        assert_eq!(b.max_routes, 100);
+        assert_eq!(b.max_upstreams, 20);
+        assert_eq!(b.max_endpoints, 200);
+        assert_eq!(b.max_certificates, 8);
+        assert_eq!(b.max_config_bytes, 262_144);
+        assert_eq!(b.max_in_flight, 256);
+        assert_eq!(b.max_websocket_connections, 64);
+        assert_eq!(b.max_rate_limit_keys, 50_000);
+        assert_eq!(b.max_jwks_urls, 0);
+        assert_eq!(b.max_timeout_ms, 60_000);
+        assert_eq!(b.max_writes_per_minute, 30);
+        assert!(b.rate.is_none());
+        let partial: TenantBudgets = serde_json::from_str(r#"{"maxRoutes":5}"#).unwrap();
+        assert_eq!(partial.max_routes, 5);
+        assert_eq!(partial.max_in_flight, 256);
+        assert_eq!(MAX_TENANTS, 256);
+        assert!(b.max_certificates <= MAX_TENANT_CERTIFICATES);
+        assert!(b.max_config_bytes <= MAX_TENANT_CONFIG_BYTES);
+    }
+
+    #[test]
+    fn fr17_tenancy_config_round_trip() {
+        let json = r#"{"tenants":[{"id":"acme","hosts":["*.acme.example"],"listeners":["public"],
+          "budgets":{"maxRoutes":50,"rate":{"requestsPerSecond":10,"burst":20}},
+          "destinations":{"allowNetworks":["10.0.0.0/8"],"allowPorts":[{"from":8000,"to":9000}]}}],
+          "grants":[{"owner":"platform","kind":"upstream","name":"*","to":"acme"}],
+          "platform":{"reserveInFlight":5,"denyNetworks":["10.96.0.0/12"]}}"#;
+        let cfg: TenancyConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.max_tenant_labels, 64);
+        assert_eq!(cfg.grants[0].kind, GrantKind::Upstream);
+        let again: TenancyConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(again, cfg);
     }
 }

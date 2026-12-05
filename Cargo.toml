@@ -12,6 +12,7 @@ members = [
     "crates/ferrum-proxy",
     "crates/ferrum-router",
     "crates/ferrum-telemetry",
+    "crates/ferrum-tenancy",
     "crates/ferrum-upstream",
 ]
 default-members = ["crates/ferrum-bin"]

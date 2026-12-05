@@ -41,6 +41,9 @@ spec:
             - --metrics-addr=0.0.0.0:8081
             - --debounce-ms={{ .Values.controller.debounceMs }}
             - --supported-features={{ join "," .Values.controller.supportedFeatures }}
+            {{- if .Values.tenancy.enabled }}
+            - --tenancy-configmap={{ .Release.Namespace }}/{{ .Values.tenancy.configMapName }}
+            {{- end }}
             {{- range .Values.controller.extraArgs }}
             - {{ . | quote }}
             {{- end }}

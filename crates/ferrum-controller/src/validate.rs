@@ -43,7 +43,7 @@ pub fn validate_config(config: &Config) -> Result<(), Invalid> {
     let mut routes = BTreeSet::new();
     if let Some(i) = route_index(e.field())
         && let Some(r) = config.routes.get(i)
-        && let Some(k) = route_key_of_id(&r.id)
+        && let Some(k) = route_key(r)
     {
         routes.insert(k);
     }
@@ -59,7 +59,17 @@ fn route_index(field: &str) -> Option<usize> {
     rest[..rest.find(']')?].parse().ok()
 }
 
-/// Route ids are `<namespace>/<name>/r<rule>m<match>/<listener>/<host>` (see the translator).
+/// The HTTPRoute a compiled route came from. Ids are `<namespace>/<name>/r<rule>m<match>/...` (see
+/// the translator); tenant-owned routes carry a `<tenant>/` prefix in delegated mode.
+pub fn route_key(route: &ferrum_model::Route) -> Option<ObjectKey> {
+    let id = route.id.as_str();
+    let id = match route.tenant.as_deref() {
+        Some(t) => id.strip_prefix(t).and_then(|r| r.strip_prefix('/'))?,
+        None => id,
+    };
+    route_key_of_id(id)
+}
+
 fn route_key_of_id(id: &str) -> Option<ObjectKey> {
     let mut it = id.splitn(3, '/');
     let (ns, name) = (it.next()?, it.next()?);
@@ -95,6 +105,7 @@ mod tests {
             limits: Default::default(),
             admin: None,
             telemetry: None,
+            tenancy: None,
         }
     }
 
@@ -154,5 +165,35 @@ mod tests {
             strict_sni: false,
         });
         assert_eq!(validate_config(&c), Ok(()));
+    }
+
+    #[test]
+    fn fr17_validate_attributes_tenant_qualified_routes_to_their_httproute() {
+        let mut c = base();
+        c.routes
+            .push(route("tenant-a", "web", "x.example.com", "/api"));
+        let mut evil = route("tenant-b", "evil", "x.example.com", "/api");
+        evil.id = format!("globex/{}", evil.id);
+        evil.tenant = Some("globex".into());
+        c.routes.push(evil.clone());
+        let e = validate_config(&c).expect_err("conflict");
+        assert_eq!(
+            e.routes.into_iter().collect::<Vec<_>>(),
+            vec![ObjectKey {
+                namespace: "tenant-b".into(),
+                name: "evil".into()
+            }]
+        );
+        assert_eq!(
+            route_key(&evil),
+            Some(ObjectKey {
+                namespace: "tenant-b".into(),
+                name: "evil".into()
+            })
+        );
+        // a tag that does not prefix the id is not attributable (never a panic)
+        let mut odd = evil;
+        odd.tenant = Some("acme".into());
+        assert_eq!(route_key(&odd), None);
     }
 }

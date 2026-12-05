@@ -172,14 +172,17 @@ fn identities() -> Vec<AdminIdentity> {
         AdminIdentity {
             subject: "ops-writer".into(),
             role: AdminRole::Write,
+            tenant: None,
         },
         AdminIdentity {
             subject: "ops-reader".into(),
             role: AdminRole::ReadOnly,
+            tenant: None,
         },
         AdminIdentity {
             subject: "spiffe://corp/admin".into(),
             role: AdminRole::Write,
+            tenant: None,
         },
     ]
 }

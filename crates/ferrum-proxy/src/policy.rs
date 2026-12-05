@@ -4,9 +4,10 @@ use std::{collections::HashMap, sync::Arc};
 
 use ferrum_model::{HeaderRules, JwtAuth, RateLimit, Route};
 use ferrum_policy::{AuthError, Claims, JwksStore, JwtVerifier, PolicyOutcome, RateLimiter};
+use ferrum_tenancy::{CompiledDestination, Verdict};
 use http::HeaderValue;
 
-use crate::SetupError;
+use crate::{SetupError, tenant::TenantSet};
 
 /// Header rules prepared once; names/values were validated by config validation.
 #[derive(Default)]
@@ -102,6 +103,8 @@ pub(crate) struct RoutePolicy {
     pub budget_percent: Option<u32>,
     jwt_config: Option<JwtAuth>,
     limit_config: Option<RateLimit>,
+    /// Destination policy the JWKS fetch of a tenant route is bound to (`None`: platform route).
+    jwks_dest: Option<Arc<CompiledDestination>>,
 }
 
 impl RoutePolicy {
@@ -169,17 +172,58 @@ impl Policies {
     /// Verifiers and limiters are reused from `previous` when their config is unchanged, so
     /// token-bucket state survives a reload. A reused verifier re-reads its JWKS file so key
     /// rotation by file takes effect on reload; a failure rejects the reload.
+    #[cfg(test)]
     pub(crate) fn compile(routes: &[Route], previous: Option<&Self>) -> Result<Self, SetupError> {
+        Self::compile_for(routes, None, previous)
+    }
+
+    /// [`compile`](Self::compile) with the snapshot's tenant runtimes: JWKS fetches of tenant
+    /// routes are bound to the tenant's destination policy.
+    pub(crate) fn compile_for(
+        routes: &[Route],
+        tenants: Option<&TenantSet>,
+        previous: Option<&Self>,
+    ) -> Result<Self, SetupError> {
         let mut compiled = HashMap::new();
         let mut stores = Vec::new();
         for route in routes {
             let old = previous.and_then(|p| p.routes.get(&route.id));
             let jwt_config = route.auth.as_ref().and_then(|a| a.jwt.clone());
+            // Tenant routes fetch JWKS only from allowed hosts and only to allowed addresses.
+            let jwks_dest = match route.tenant.as_deref() {
+                None => None,
+                Some(tenant) => Some(
+                    tenants
+                        .and_then(|set| set.get(tenant))
+                        .map(|runtime| runtime.dest.clone())
+                        .ok_or_else(|| format!("route {}: unknown tenant", route.id))?,
+                ),
+            };
             let jwt = match &jwt_config {
                 None => None,
                 Some(config) => {
+                    let url_host = config
+                        .jwks
+                        .as_ref()
+                        .and_then(|j| j.url.as_deref())
+                        .map(|url| (url, ferrum_policy::jwks_url_host(url)));
+                    if let (Some(dest), Some((_, host))) = (&jwks_dest, &url_host)
+                        && !host.as_deref().is_some_and(|h| dest.jwks_host_allowed(h))
+                    {
+                        return Err(format!(
+                            "route {}: jwks.url host is not permitted for this tenant",
+                            route.id
+                        )
+                        .into());
+                    }
+                    let same_dest = |o: &RoutePolicy| match (&o.jwks_dest, &jwks_dest) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    };
                     let reusable = old
                         .filter(|o| o.jwt_config.as_ref() == Some(config))
+                        .filter(|o| url_host.is_none() || same_dest(o))
                         .and_then(|o| o.jwt.clone());
                     Some(match reusable {
                         Some(verifier) => {
@@ -192,8 +236,20 @@ impl Policies {
                             }
                             verifier
                         }
-                        None => JwtVerifier::from_config(config)
-                            .map_err(|e| format!("route {}: {e}", route.id))?,
+                        None => match (&jwks_dest, &config.jwks) {
+                            (Some(dest), Some(jwks)) => {
+                                let dest = dest.clone();
+                                let store = JwksStore::new(jwks)
+                                    .map_err(|e| format!("route {}: {e}", route.id))?
+                                    .with_address_guard(Arc::new(move |ip| {
+                                        dest.check_ip(ip) == Verdict::Allowed
+                                    }));
+                                JwtVerifier::with_store(config, Arc::new(store))
+                                    .map_err(|e| format!("route {}: {e}", route.id))?
+                            }
+                            _ => JwtVerifier::from_config(config)
+                                .map_err(|e| format!("route {}: {e}", route.id))?,
+                        },
                     })
                 }
             };
@@ -238,6 +294,7 @@ impl Policies {
                 budget_percent: route.retry.as_ref().map(|r| r.budget_percent),
                 jwt_config,
                 limit_config,
+                jwks_dest,
             };
             if !policy.is_trivial() {
                 compiled.insert(route.id.clone(), Arc::new(policy));

@@ -29,6 +29,7 @@ use tokio::time::Instant;
 
 use crate::acks::PodInfo;
 use crate::api::Kind;
+use crate::policy::PolicyHandle;
 use crate::queue::WorkQueue;
 
 pub const MANAGED_SELECTOR: &str = "app.kubernetes.io/managed-by=ferrum-controller";
@@ -304,6 +305,11 @@ impl Index {
         self.pick(|d| d.uses_namespace_selector)
     }
 
+    /// Gateways whose translation consulted the tenant of `ns` (delegated multi-tenancy).
+    pub fn gateways_for_tenant_namespace(&self, ns: &str) -> Vec<ObjectKey> {
+        self.pick(|d| d.tenant_namespaces.contains(ns))
+    }
+
     fn pick(&self, f: impl Fn(&Dependencies) -> bool) -> Vec<ObjectKey> {
         self.lock()
             .deps
@@ -344,6 +350,10 @@ pub struct Events {
     generations: Mutex<HashMap<(Kind, ObjectKey), i64>>,
     /// Fingerprint of the semantic content of each status ConfigMap (heartbeats excluded).
     ack_fingerprints: Mutex<HashMap<ObjectKey, u64>>,
+    /// Multi-tenancy policy; `None` = tenancy off.
+    policy: Option<Arc<PolicyHandle>>,
+    /// The policy ConfigMap as the informer last listed it (re-lists are not delivered as events).
+    policy_store: std::sync::OnceLock<Store<ConfigMap>>,
 }
 
 impl Events {
@@ -360,7 +370,15 @@ impl Events {
             queue,
             generations: Mutex::new(HashMap::new()),
             ack_fingerprints: Mutex::new(HashMap::new()),
+            policy: None,
+            policy_store: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Enables policy ConfigMap handling (`Events::policy`).
+    pub fn with_policy(mut self, policy: Arc<PolicyHandle>) -> Self {
+        self.policy = Some(policy);
+        self
     }
 
     fn mark_gateways(&self, gws: impl IntoIterator<Item = ObjectKey>) {
@@ -385,6 +403,12 @@ impl Events {
 
     /// Marks every class and Gateway (initial sync, watch re-list, periodic resync).
     pub fn all(&self) {
+        // A (re-)list may have changed the policy without delivering an event: read the store.
+        if let (Some(p), Some(store)) = (&self.policy, self.policy_store.get()) {
+            for cm in store.state() {
+                p.apply(&cm, false);
+            }
+        }
         for c in self.stores.classes.state() {
             self.queue.mark(Key::Class(c.name_any()));
         }
@@ -460,8 +484,20 @@ impl Events {
         self.mark_gateways(self.index.gateways_for_secret(&key_of(s)));
     }
 
-    pub fn namespace(&self) {
+    pub fn namespace(&self, name: &str) {
         self.mark_gateways(self.index.gateways_using_namespace_selector());
+        // A relabelled namespace changes its tenant: every Gateway that consulted it is dirty.
+        self.mark_gateways(self.index.gateways_for_tenant_namespace(name));
+    }
+
+    /// The tenancy policy ConfigMap changed: a new valid policy dirties every Gateway; an invalid
+    /// or deleted one keeps the last good policy (see `PolicyHandle::apply`).
+    pub fn policy(&self, cm: &ConfigMap, deleted: bool) {
+        if let Some(p) = &self.policy
+            && p.apply(cm, deleted)
+        {
+            self.all();
+        }
     }
 
     /// Provisioned objects (labelled): track the resourceVersion and dirty the owning Gateway so
@@ -738,7 +774,9 @@ pub fn spawn_watchers(
         events,
         {
             let ev = ev.clone();
-            move |_| ev.namespace()
+            move |e| match e {
+                Ev::Apply(o) | Ev::Delete(o) => ev.namespace(&o.name_any()),
+            }
         },
     );
     // Secrets: metadata only. Data is fetched on demand and never stored beyond the in-memory cache.
@@ -836,6 +874,32 @@ pub fn spawn_watchers(
         "poddisruptionbudgets",
         k8s_openapi::api::policy::v1::PodDisruptionBudget,
         Kind::PodDisruptionBudget
+    );
+}
+
+/// Watches the one tenancy policy ConfigMap (field selector on its name).
+pub fn spawn_policy_watch(
+    client: &kube::Client,
+    namespace: &str,
+    name: &str,
+    events: &Arc<Events>,
+    synced: &Arc<Synced>,
+) {
+    let cfg = watcher::Config::default().fields(&format!("metadata.name={name}"));
+    let ev = events.clone();
+    let (store, writer) = reflector::store();
+    let _ = events.policy_store.set(store);
+    spawn_watch(
+        "tenancy-policy",
+        Api::<ConfigMap>::namespaced(client.clone(), namespace),
+        cfg,
+        Some(writer),
+        synced,
+        events,
+        move |e| match e {
+            Ev::Apply(o) => ev.policy(o, false),
+            Ev::Delete(o) => ev.policy(o, true),
+        },
     );
 }
 
@@ -1251,8 +1315,71 @@ mod tests {
         q.next().await;
         q.done(&Key::Gateway(g.clone()), true);
 
-        ev.namespace();
+        ev.namespace("a");
         assert_eq!(q.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr17_relabelled_namespace_dirties_only_gateways_that_consulted_it() {
+        let (_s, _w, ev, q, index) = setup();
+        let (g1, g2) = (object_key(Some("a"), "g1"), object_key(Some("b"), "g2"));
+        let mut d1 = Dependencies::default();
+        d1.tenant_namespaces.insert("ns-acme".into());
+        index.set_deps(&g1, d1);
+        index.set_deps(&g2, Dependencies::default());
+        // an unrelated namespace dirties nothing
+        ev.namespace("elsewhere");
+        assert_eq!(q.len(), 0);
+        // relabelling ns-acme dirties exactly the Gateway whose translation read it
+        ev.namespace("ns-acme");
+        assert_eq!(q.len(), 1);
+        assert_eq!(q.next().await, Key::Gateway(g1.clone()));
+        q.done(&Key::Gateway(g1), true);
+        // selector users are still dirtied (v0.3)
+        let d2 = Dependencies {
+            uses_namespace_selector: true,
+            ..Default::default()
+        };
+        index.set_deps(&g2, d2);
+        ev.namespace("elsewhere");
+        assert_eq!(q.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr17_policy_change_dirties_every_gateway_and_invalid_one_does_not() {
+        let (stores, mut w, _ev, q, index) = setup();
+        put(&mut w.gateways, gw("a", "g1", "ferrum", 1));
+        put(&mut w.gateways, gw("b", "g2", "ferrum", 1));
+        let metrics = Arc::new(crate::health::Metrics::default());
+        let initial =
+            crate::policy::parse_policy("tenants: [{id: acme, hosts: [acme.example.com]}]\n")
+                .expect("policy");
+        let ev = Events::new(stores.clone(), index, Arc::new(Live::default()), q.clone())
+            .with_policy(Arc::new(PolicyHandle::new(initial, metrics.clone())));
+        let cm = |text: &str| -> ConfigMap {
+            serde_json::from_value(json!({
+                "metadata": {"name": "p", "namespace": "ferrum-system"},
+                "data": {"tenancy.yaml": text}
+            }))
+            .expect("cm")
+        };
+        // unchanged and invalid documents change nothing
+        ev.policy(
+            &cm("tenants: [{id: acme, hosts: [acme.example.com]}]\n"),
+            false,
+        );
+        ev.policy(&cm("tenants: ["), false);
+        ev.policy(
+            &cm("tenants: [{id: acme, hosts: [acme.example.com]}]\n"),
+            true,
+        );
+        assert_eq!(q.len(), 0);
+        // a valid change dirties all Gateways
+        ev.policy(
+            &cm("tenants: [{id: acme, hosts: ['*.acme.example.com']}]\n"),
+            false,
+        );
+        assert_eq!(q.len(), 2);
     }
 
     #[tokio::test(start_paused = true)]

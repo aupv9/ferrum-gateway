@@ -5,11 +5,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferrum_controller::api::{KubeApi, RealApi};
+use ferrum_controller::api::{Kind, KubeApi, RealApi};
 use ferrum_controller::config::{Config, ParseError, USAGE};
 use ferrum_controller::fence::{Fence, FencedApi};
 use ferrum_controller::health::{self, Metrics};
 use ferrum_controller::leader::{Elector, LeaderConfig};
+use ferrum_controller::policy::{PolicyHandle, policy_from_configmap};
 use ferrum_controller::queue::{QueueConfig, WorkQueue};
 use ferrum_controller::reconcile::{ReconcileError, Reconciler, Settings};
 use ferrum_controller::status::StatusWriter;
@@ -111,6 +112,25 @@ async fn run(cfg: Config) -> Result<(), String> {
         .map_err(|e| format!("binding {}: {e}", cfg.metrics_addr))?;
     tokio::spawn(health::serve(listener, metrics.clone()));
 
+    // Multi-tenancy policy: loaded before anything is translated. Absent or invalid at boot is
+    // fatal (never a weaker mode than the platform asked for); later changes keep the last good.
+    let policy: Option<Arc<PolicyHandle>> = match &cfg.tenancy_configmap {
+        None => None,
+        Some((ns, name)) => {
+            let value = raw_api
+                .get(Kind::ConfigMap, Some(ns), name)
+                .await
+                .map_err(|e| format!("reading the tenancy ConfigMap {ns}/{name}: {e}"))?
+                .ok_or_else(|| format!("the tenancy ConfigMap {ns}/{name} does not exist"))?;
+            let cm: k8s_openapi::api::core::v1::ConfigMap = serde_json::from_value(value)
+                .map_err(|e| format!("the tenancy ConfigMap {ns}/{name} is malformed: {e}"))?;
+            let initial = policy_from_configmap(&cm)
+                .map_err(|e| format!("the tenancy policy {ns}/{name} is invalid: {e}"))?;
+            tracing::info!(configmap = %format!("{ns}/{name}"), tenants = initial.tenants.len(), "tenancy enabled");
+            Some(Arc::new(PolicyHandle::new(initial, metrics.clone())))
+        }
+    };
+
     let (stores, writers) = Stores::new();
     let stores = Arc::new(stores);
     let queue: Arc<WorkQueue<Key>> = Arc::new(WorkQueue::new(QueueConfig {
@@ -119,14 +139,16 @@ async fn run(cfg: Config) -> Result<(), String> {
     }));
     let index = Arc::new(Index::default());
     let live = Arc::new(Live::default());
-    let events = Arc::new(Events::new(
-        stores.clone(),
-        index.clone(),
-        live.clone(),
-        queue.clone(),
-    ));
+    let mut events = Events::new(stores.clone(), index.clone(), live.clone(), queue.clone());
+    if let Some(p) = &policy {
+        events = events.with_policy(p.clone());
+    }
+    let events = Arc::new(events);
     let synced = Arc::new(Synced::default());
     spawn_watchers(&client, writers, &events, &synced);
+    if let Some((ns, name)) = &cfg.tenancy_configmap {
+        ferrum_controller::stores::spawn_policy_watch(&client, ns, name, &events, &synced);
+    }
 
     {
         let (synced, metrics) = (synced.clone(), metrics.clone());
@@ -158,24 +180,27 @@ async fn run(cfg: Config) -> Result<(), String> {
         controller_name: cfg.controller_name.clone(),
         supported_features: cfg.supported_features.clone(),
         listen_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        tenancy: None,
     };
-    let rec = Arc::new(
-        Reconciler::new(
-            api.clone(),
-            stores.clone(),
-            index,
-            live,
-            writer,
-            opts,
-            Settings {
-                image: cfg.data_plane_image.clone(),
-                replicas: cfg.default_replicas,
-                service_type: cfg.service_type.clone(),
-            },
-            metrics.clone(),
-        )
-        .with_fence(fence.clone()),
-    );
+    let mut rec = Reconciler::new(
+        api.clone(),
+        stores.clone(),
+        index,
+        live,
+        writer,
+        opts,
+        Settings {
+            image: cfg.data_plane_image.clone(),
+            replicas: cfg.default_replicas,
+            service_type: cfg.service_type.clone(),
+        },
+        metrics.clone(),
+    )
+    .with_fence(fence.clone());
+    if let Some(p) = &policy {
+        rec = rec.with_policy(p.clone());
+    }
+    let rec = Arc::new(rec);
 
     let elector = cfg.leader_election.then(|| {
         Arc::new(

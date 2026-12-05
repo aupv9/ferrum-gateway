@@ -9,6 +9,7 @@ publish.workspace = true
 ferrum-config = { path = "../ferrum-config" }
 ferrum-k8s-contract = { path = "../ferrum-k8s-contract" }
 ferrum-model = { path = "../ferrum-model" }
+ferrum-tenancy = { path = "../ferrum-tenancy" }
 gateway-api.workspace = true
 k8s-openapi.workspace = true
 serde_json.workspace = true

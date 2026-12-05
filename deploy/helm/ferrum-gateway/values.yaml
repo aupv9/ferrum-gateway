@@ -54,6 +54,25 @@ dataPlane:
     # (needs Kubernetes >= 1.30). Without it the controller still ignores every ACK that the live Pod object does not back.
     enabled: false
 
+# v0.4 delegated multi-tenancy (FR-17). OFF by default: the controller then behaves exactly as in v0.3.
+# When enabled the chart writes the platform policy ConfigMap and starts the controller with --tenancy-configmap.
+# SECURITY: the tenant of a namespace is its `ferrum.io/tenant` label. Only platform administrators may create or patch
+# Namespaces (or their labels) and write the policy ConfigMap; see the install notes and docs/v0.4-multitenancy-design.md.
+tenancy:
+  enabled: false
+  configMapName: ferrum-tenancy      # in the release namespace; key tenancy.yaml
+  # A TenancyConfig document (YAML string). Example:
+  #   tenants:
+  #     - id: acme
+  #       hosts: ['acme.example.com', '*.acme.example.com']
+  #       gateways: ['ferrum-system/shared']      # Gateways the tenant may attach routes to ("namespace/name")
+  #       budgets: {maxRoutes: 50}
+  #       destinations: {allowNetworks: ['10.0.0.0/8']}   # EMPTY = the tenant's Services get no endpoints
+  #   grants:
+  #     - {owner: platform, kind: upstream, name: '*', to: acme}
+  #   platformNamespaces: [ferrum-system]
+  policy: ""
+
 gatewayClass:
   create: true
   name: ferrum

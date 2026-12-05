@@ -33,6 +33,9 @@ pub struct AccessLog<'a> {
     pub upstream_time: Option<Duration>,
     pub bytes: u64,
     pub error_class: Option<ErrorClass>,
+    /// Owning tenant of the matched route (delegated mode only). Omitted from the JSON when
+    /// `None`, so single-tenant log lines are unchanged.
+    pub tenant: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -47,6 +50,8 @@ struct JsonLine<'a> {
     upstream_ms: Option<f64>,
     bytes: u64,
     error_class: Option<ErrorClass>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tenant: Option<&'a str>,
 }
 
 impl AccessLog<'_> {
@@ -70,6 +75,7 @@ impl AccessLog<'_> {
             upstream_ms: self.upstream_time.map(|time| time.as_secs_f64() * 1000.0),
             bytes: self.bytes,
             error_class: self.error_class,
+            tenant: safe_id(self.tenant),
         };
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
@@ -132,6 +138,7 @@ mod tests {
             upstream_time: Some(Duration::from_millis(35)),
             bytes: 18,
             error_class: Some(ErrorClass::Upstream),
+            tenant: None,
         }
     }
 
@@ -180,5 +187,28 @@ mod tests {
                 .render_prometheus()
                 .contains("access_log_dropped_total 2\n")
         );
+    }
+
+    // F-030: the access log carries the owning tenant only when the route has one.
+    #[test]
+    fn f030_log_tenant_field_is_present_only_for_tenant_routes() {
+        let mut plain = Vec::new();
+        event().write_json_line(&mut plain).unwrap();
+        let plain = String::from_utf8(plain).unwrap();
+        assert!(
+            !plain.contains("tenant"),
+            "single-tenant lines must not change"
+        );
+        let mut tenant_event = event();
+        tenant_event.tenant = Some("acme");
+        let mut line = Vec::new();
+        tenant_event.write_json_line(&mut line).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(json["tenant"], "acme");
+        // unsafe values are dropped like every other label
+        tenant_event.tenant = Some("a\nb");
+        let mut unsafe_line = Vec::new();
+        tenant_event.write_json_line(&mut unsafe_line).unwrap();
+        assert!(!String::from_utf8(unsafe_line).unwrap().contains("a\\nb"));
     }
 }

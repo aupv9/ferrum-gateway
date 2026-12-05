@@ -16,6 +16,7 @@ use std::{
 use bytes::Bytes;
 use ferrum_config::{config_digest, sha256_hex};
 use ferrum_model::{AdminConfig, AdminIdentity, AdminMtls, AdminRole, Config};
+use ferrum_tenancy::TenantId;
 use http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Body, body::Incoming, service::service_fn};
@@ -39,11 +40,16 @@ use crate::{
     audit::{AuditRecord, AuditSink},
     redact::redact_config,
     service::{ConfigManager, ManagerError},
+    tenant_http::tenants_subpath,
+    tenants::{AuditRings, TenantService},
     throttle::Throttle,
 };
 
 /// Produces the Prometheus text exposition for `GET /metrics`.
 pub type MetricsFn = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// `(status, code, message, audit result)` of a refused credential.
+type Denial = (StatusCode, &'static str, &'static str, &'static str);
 
 /// Request bodies the handler can read (hyper `Incoming`, `Full`, ...).
 pub trait ReqBody:
@@ -76,7 +82,25 @@ pub enum AdminEndpoint {
 /// certificates must chain to, and the identity-to-role table (RBAC).
 pub struct AdminTls {
     acceptor: SslAcceptor,
-    identities: HashMap<String, AdminRole>,
+    identities: HashMap<String, (AdminRole, Option<TenantId>)>,
+}
+
+/// Whom a request acts for (v0.4 design section 2.2). Derived from the authenticated
+/// credential, never from the request: `Platform` may call everything, `Tenant(t)` only
+/// `/v1/tenants/{t}/...`, `/healthz` and `/readyz`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdminScope {
+    Platform,
+    Tenant(TenantId),
+}
+
+impl AdminScope {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Platform => "platform",
+            Self::Tenant(_) => "tenant",
+        }
+    }
 }
 
 impl fmt::Debug for AdminTls {
@@ -161,8 +185,14 @@ impl AdminTls {
             .map_err(ssl)?;
         let mut table = HashMap::new();
         for identity in identities {
+            let tenant = identity
+                .tenant
+                .as_deref()
+                .map(TenantId::parse)
+                .transpose()
+                .map_err(|_| config("identity tenant is not a valid tenant id"))?;
             if table
-                .insert(identity.subject.clone(), identity.role)
+                .insert(identity.subject.clone(), (identity.role, tenant))
                 .is_some()
             {
                 return Err(config("duplicate identity subject"));
@@ -197,8 +227,17 @@ impl AdminTls {
         // A subject with control characters (for example an embedded NUL) never matches.
         candidates.retain(|c| !c.chars().any(char::is_control));
         let mut best: Option<(&str, AdminRole)> = None;
+        // Scope of the first match; a later match with a different scope makes the identity
+        // ambiguous (every request: 403).
+        let mut scope: Option<Option<&TenantId>> = None;
+        let mut mixed = false;
         for candidate in &candidates {
-            if let Some(role) = self.identities.get(candidate.as_str()) {
+            if let Some((role, tenant)) = self.identities.get(candidate.as_str()) {
+                match scope {
+                    None => scope = Some(tenant.as_ref()),
+                    Some(first) if first != tenant.as_ref() => mixed = true,
+                    Some(_) => {}
+                }
                 match (best, role) {
                     (None, _) | (Some((_, AdminRole::Write)), AdminRole::ReadOnly) => {
                         best = Some((candidate.as_str(), *role));
@@ -210,16 +249,31 @@ impl AdminTls {
         match best {
             Some((subject, role)) => ClientIdentity {
                 actor: format!("mtls:{}", truncate(subject, 128)),
+                subject: Some(truncate(subject, 128)),
                 role: Some(role),
+                tenant: scope.flatten().cloned(),
+                mixed,
             },
             None => ClientIdentity {
                 actor: format!(
                     "mtls:unmapped:{}",
                     truncate(candidates.first().map_or("no-subject", String::as_str), 128)
                 ),
+                subject: None,
                 role: None,
+                tenant: None,
+                mixed: false,
             },
         }
+    }
+
+    /// Does any identity entry carry a tenant scope?
+    fn has_tenant_identity(&self) -> bool {
+        self.identities.values().any(|(_, tenant)| tenant.is_some())
+    }
+
+    fn tenant_ids(&self) -> impl Iterator<Item = &TenantId> {
+        self.identities.values().filter_map(|(_, t)| t.as_ref())
     }
 }
 
@@ -227,8 +281,14 @@ impl AdminTls {
 #[derive(Debug, Clone)]
 struct ClientIdentity {
     actor: String,
+    /// Matched identity subject (for tenant-scoped actors).
+    subject: Option<String>,
     /// `None`: certificate verified but not mapped to a role.
     role: Option<AdminRole>,
+    /// Tenant scope of the identity entry (`None`: platform).
+    tenant: Option<TenantId>,
+    /// Entries of different scopes matched the same certificate.
+    mixed: bool,
 }
 
 #[derive(Debug)]
@@ -248,17 +308,32 @@ impl fmt::Display for AdminError {
 
 impl std::error::Error for AdminError {}
 
-struct Inner {
+/// Tenant bearer tokens (SHA-256 digests) and the service behind `/v1/tenants/...`.
+pub(crate) struct TenancyRt {
+    pub(crate) service: Arc<TenantService>,
+    tokens: Vec<(TenantId, String)>,
+    pub(crate) rings: AuditRings,
+}
+
+/// What `AdminServer` needs to run in multi-tenant mode: the service and the bearer token of
+/// every tenant that has its own (tenant id, token bytes).
+pub struct TenancyAuth {
+    pub service: Arc<TenantService>,
+    pub tokens: Vec<(String, Vec<u8>)>,
+}
+
+pub(crate) struct Inner {
     /// SHA-256 hex of the bearer token. Comparing digests keeps the compare
     /// constant-time regardless of the presented token's length.
     token_digest: String,
+    pub(crate) tenancy: Option<TenancyRt>,
     endpoint: AdminEndpoint,
     tls: Option<AdminTls>,
     throttle: Mutex<Throttle>,
-    max_body: usize,
-    manager: Arc<dyn ConfigManager>,
+    pub(crate) max_body: usize,
+    pub(crate) manager: Arc<dyn ConfigManager>,
     audit: Arc<dyn AuditSink>,
-    metrics: Option<MetricsFn>,
+    pub(crate) metrics: Option<MetricsFn>,
     nonce: u64,
     counter: AtomicU64,
     /// Bounds the audit records written for failed TLS handshakes.
@@ -280,7 +355,7 @@ pub struct AdminServer {
     inner: Arc<Inner>,
 }
 
-type Resp = Response<Full<Bytes>>;
+pub(crate) type Resp = Response<Full<Bytes>>;
 
 impl AdminServer {
     /// Build from the `admin` config section. Fails closed: no usable token or a
@@ -290,6 +365,19 @@ impl AdminServer {
         manager: Arc<dyn ConfigManager>,
         audit: Arc<dyn AuditSink>,
         metrics: Option<MetricsFn>,
+    ) -> Result<Self, AdminError> {
+        Self::from_config_with_tenancy(config, manager, audit, metrics, None)
+    }
+
+    /// [`from_config`](Self::from_config) in multi-tenant mode: the bearer token of every tenant
+    /// that declares a `tokenFile` is read here (at start-up; changing a token file needs a
+    /// restart, like `admin.authTokenFile`).
+    pub fn from_config_with_tenancy(
+        config: &AdminConfig,
+        manager: Arc<dyn ConfigManager>,
+        audit: Arc<dyn AuditSink>,
+        metrics: Option<MetricsFn>,
+        tenancy: Option<Arc<TenantService>>,
     ) -> Result<Self, AdminError> {
         let tls = config
             .mtls
@@ -309,7 +397,19 @@ impl AdminServer {
         };
         let token = read_token(&config.auth_token_file)?;
         let max_body = usize::try_from(config.max_body_bytes).unwrap_or(usize::MAX);
-        Self::new_with_tls(token, endpoint, max_body, manager, audit, metrics, tls)
+        let tenancy = match tenancy {
+            Some(service) => {
+                let mut tokens = Vec::new();
+                for (id, file) in service.token_files() {
+                    tokens.push((id, read_token(&file)?));
+                }
+                Some(TenancyAuth { service, tokens })
+            }
+            None => None,
+        };
+        Self::new_with_tenancy(
+            token, endpoint, max_body, manager, audit, metrics, tls, tenancy,
+        )
     }
 
     /// Loopback or unix-socket server authenticated by the bearer token alone.
@@ -343,6 +443,31 @@ impl AdminServer {
         metrics: Option<MetricsFn>,
         tls: Option<AdminTls>,
     ) -> Result<Self, AdminError> {
+        Self::new_with_tenancy(
+            token,
+            endpoint,
+            max_body_bytes,
+            manager,
+            audit,
+            metrics,
+            tls,
+            None,
+        )
+    }
+
+    /// Everything above plus, with `tenancy`, the multi-tenant surface (`/v1/tenants/...`),
+    /// tenant tokens and tenant-scoped identities.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_tenancy(
+        token: Vec<u8>,
+        endpoint: AdminEndpoint,
+        max_body_bytes: usize,
+        manager: Arc<dyn ConfigManager>,
+        audit: Arc<dyn AuditSink>,
+        metrics: Option<MetricsFn>,
+        tls: Option<AdminTls>,
+        tenancy: Option<TenancyAuth>,
+    ) -> Result<Self, AdminError> {
         if token.len() < MIN_TOKEN_BYTES {
             return Err(AdminError::Config(format!(
                 "admin token must be at least {MIN_TOKEN_BYTES} bytes"
@@ -362,6 +487,53 @@ impl AdminServer {
                 "admin.mtls requires admin.bind, not a unix socket".into(),
             ));
         }
+        let token_digest = sha256_hex(&token);
+        let tenancy = match tenancy {
+            Some(auth) => {
+                let config = |what: String| AdminError::Config(format!("admin tenancy: {what}"));
+                let mut tokens: Vec<(TenantId, String)> = Vec::new();
+                for (id, bytes) in &auth.tokens {
+                    let tenant = TenantId::parse(id)
+                        .map_err(|_| config(format!("invalid tenant id {id:?}")))?;
+                    if bytes.len() < MIN_TOKEN_BYTES {
+                        return Err(config(format!(
+                            "the token of tenant {id} must be at least {MIN_TOKEN_BYTES} bytes"
+                        )));
+                    }
+                    let digest = sha256_hex(bytes);
+                    // Platform and tenant tokens must all differ: a token selects its scope.
+                    if digest == token_digest || tokens.iter().any(|(_, d)| *d == digest) {
+                        return Err(config(
+                            "the platform token and every tenant token must be distinct".into(),
+                        ));
+                    }
+                    tokens.push((tenant, digest));
+                }
+                if let Some(tls) = &tls {
+                    for tenant in tls.tenant_ids() {
+                        if !auth.service.tenant_exists(tenant.as_str()) {
+                            return Err(config(format!(
+                                "identity names unknown tenant {}",
+                                tenant.as_str()
+                            )));
+                        }
+                    }
+                }
+                Some(TenancyRt {
+                    service: auth.service,
+                    tokens,
+                    rings: AuditRings::new(),
+                })
+            }
+            None => {
+                if tls.as_ref().is_some_and(AdminTls::has_tenant_identity) {
+                    return Err(AdminError::Config(
+                        "admin.mtls identities with a tenant need a tenancy section".into(),
+                    ));
+                }
+                None
+            }
+        };
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -369,7 +541,8 @@ impl AdminServer {
             ^ u64::from(std::process::id()) << 32;
         Ok(Self {
             inner: Arc::new(Inner {
-                token_digest: sha256_hex(&token),
+                token_digest,
+                tenancy,
                 endpoint,
                 tls,
                 throttle: Mutex::new(Throttle::default()),
@@ -468,7 +641,10 @@ impl AdminServer {
                     let identity = secured.ssl().peer_certificate().map_or_else(
                         || ClientIdentity {
                             actor: "mtls:no-certificate".to_owned(),
+                            subject: None,
                             role: None,
+                            tenant: None,
+                            mixed: false,
                         },
                         |cert| tls.identity_of(&cert),
                     );
@@ -483,9 +659,14 @@ impl AdminServer {
                             Some(ip) => format!("tls-rejected@{ip}"),
                             None => "tls-rejected".to_owned(),
                         },
+                        who: "tls-rejected".to_owned(),
+                        cert_subject: None,
+                        peer_text: String::new(),
                         role: AdminRole::ReadOnly,
                         unmapped: true,
+                        mixed: false,
                         source: peer,
+                        scope: None,
                     };
                     let suppressed = {
                         let mut gate = inner
@@ -642,13 +823,53 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-struct Ctx {
-    request_id: String,
+#[derive(Clone)]
+pub(crate) struct Ctx {
+    pub(crate) request_id: String,
     actor: String,
-    role: AdminRole,
+    /// `token` or `mtls:<subject>`.
+    who: String,
+    cert_subject: Option<String>,
+    peer_text: String,
+    pub(crate) role: AdminRole,
     /// TLS client certificate verified but not mapped to a role.
     unmapped: bool,
+    /// The certificate matched identity entries of different scopes.
+    mixed: bool,
     source: Option<IpAddr>,
+    /// Known up front for certificate identities, after authentication otherwise.
+    pub(crate) scope: Option<AdminScope>,
+}
+
+impl Ctx {
+    /// `<who>@<peer>`; in a tenant scope `tenant:<id>:cert:<subject>@<peer>` or
+    /// `tenant:<id>:token@<peer>`.
+    fn actor_for(&self, scope: Option<&AdminScope>) -> String {
+        match (scope, &self.cert_subject) {
+            (Some(AdminScope::Tenant(t)), Some(subject)) => {
+                format!("tenant:{}:cert:{subject}@{}", t.as_str(), self.peer_text)
+            }
+            (Some(AdminScope::Tenant(t)), None) => {
+                format!("tenant:{}:token@{}", t.as_str(), self.peer_text)
+            }
+            _ => format!("{}@{}", self.who, self.peer_text),
+        }
+    }
+
+    fn scoped(&self, scope: AdminScope) -> Self {
+        let mut ctx = self.clone();
+        ctx.actor = ctx.actor_for(Some(&scope));
+        ctx.scope = Some(scope);
+        ctx
+    }
+
+    /// The caller's tenant, when it acts in a tenant scope.
+    pub(crate) fn scope_tenant(&self) -> Option<&str> {
+        match &self.scope {
+            Some(AdminScope::Tenant(t)) => Some(t.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl Inner {
@@ -682,7 +903,7 @@ impl Inner {
         )
     }
 
-    fn audit(
+    pub(crate) fn audit(
         &self,
         ctx: &Ctx,
         action: &str,
@@ -691,7 +912,24 @@ impl Inner {
         digest: Option<String>,
         result: &str,
     ) {
-        self.audit.record(AuditRecord {
+        self.audit_for(ctx, ctx.scope_tenant(), action, prior, new, digest, result);
+    }
+
+    /// Audit a call that concerns `tenant` (an existing tenant, so the per-tenant ring stays
+    /// bounded by the tenant count). `tenant`/`scope` are written in tenancy mode only, so
+    /// single-tenant audit lines are unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn audit_for(
+        &self,
+        ctx: &Ctx,
+        tenant: Option<&str>,
+        action: &str,
+        prior: Option<u64>,
+        new: Option<u64>,
+        digest: Option<String>,
+        result: &str,
+    ) {
+        let record = AuditRecord {
             timestamp_ms: now_ms(),
             request_id: ctx.request_id.clone(),
             actor: ctx.actor.clone(),
@@ -700,7 +938,19 @@ impl Inner {
             new_revision: new,
             digest,
             result: result.to_owned(),
-        });
+            tenant: self.tenancy.as_ref().and(tenant).map(str::to_owned),
+            scope: self
+                .tenancy
+                .as_ref()
+                .and(ctx.scope.as_ref())
+                .map(|s| s.label().to_owned()),
+        };
+        if let (Some(rt), Some(tenant)) = (&self.tenancy, &record.tenant)
+            && rt.service.tenant_exists(tenant)
+        {
+            rt.rings.push(tenant, record.clone());
+        }
+        self.audit.record(record);
     }
 
     async fn handle<B>(
@@ -712,13 +962,22 @@ impl Inner {
     where
         B: ReqBody,
     {
-        let who = identity.as_ref().map_or("token", |i| i.actor.as_str());
-        let ctx = Ctx {
+        let who = identity
+            .as_ref()
+            .map_or("token", |i| i.actor.as_str())
+            .to_owned();
+        let scope = identity.as_ref().and_then(|i| {
+            (i.role.is_some() && !i.mixed).then(|| match &i.tenant {
+                Some(t) => AdminScope::Tenant(t.clone()),
+                None => AdminScope::Platform,
+            })
+        });
+        let mut ctx = Ctx {
             request_id: self.next_request_id(),
-            actor: match peer {
-                Some(ip) => format!("{who}@{ip}"),
-                None => format!("{who}@unix"),
-            },
+            actor: String::new(),
+            who,
+            cert_subject: identity.as_ref().and_then(|i| i.subject.clone()),
+            peer_text: peer.map_or_else(|| "unix".to_owned(), |ip| ip.to_string()),
             // Token-only endpoints (loopback, unix socket) keep full access: the filesystem or
             // loopback is the trust boundary there. With mTLS the certificate decides.
             role: identity
@@ -726,8 +985,11 @@ impl Inner {
                 .and_then(|i| i.role)
                 .unwrap_or(AdminRole::Write),
             unmapped: identity.as_ref().is_some_and(|i| i.role.is_none()),
+            mixed: identity.as_ref().is_some_and(|i| i.mixed),
             source: peer,
+            scope,
         };
+        ctx.actor = ctx.actor_for(ctx.scope.as_ref());
         let mut response = self.route(&ctx, req).await;
         if let Ok(value) = header::HeaderValue::from_str(&ctx.request_id) {
             response.headers_mut().insert("x-request-id", value);
@@ -741,6 +1003,7 @@ impl Inner {
     {
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
+        let query = req.uri().query().map(str::to_owned);
 
         // Unauthenticated probes carry no configuration data.
         match path.as_str() {
@@ -767,6 +1030,23 @@ impl Inner {
             _ => {}
         }
 
+        if ctx.mixed {
+            self.audit(
+                ctx,
+                &format!("{method} {}", truncate(&path, 128)),
+                None,
+                None,
+                None,
+                "denied_scope",
+            );
+            return error(
+                ctx,
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "client certificate matches identities of different scopes",
+                None,
+            );
+        }
         if ctx.unmapped {
             self.audit(
                 ctx,
@@ -812,11 +1092,11 @@ impl Inner {
             return r;
         }
 
-        let authenticated = self.authenticate(req.headers());
+        let authenticated = self.authenticate(req.headers(), ctx.scope.as_ref());
         {
             let mut throttle = self.throttle.lock().unwrap_or_else(|e| e.into_inner());
             match &authenticated {
-                Ok(()) => throttle.success(ctx.source),
+                Ok(_) => throttle.success(ctx.source),
                 // Only a presented-but-wrong token is a guess; a missing header is not.
                 Err((StatusCode::FORBIDDEN, ..)) => {
                     throttle.failure(ctx.source, Instant::now());
@@ -824,26 +1104,20 @@ impl Inner {
                 Err(_) => {}
             }
         }
-        if let Err(denied) = authenticated {
-            let (status, code, message, result) = denied;
-            self.audit(
-                ctx,
-                &format!("{method} {}", truncate(&path, 128)),
-                None,
-                None,
-                None,
-                result,
-            );
-            let mut r = error(ctx, status, code, message, None);
-            if status == StatusCode::UNAUTHORIZED {
-                r.headers_mut().insert(
-                    header::WWW_AUTHENTICATE,
-                    header::HeaderValue::from_static("Bearer"),
-                );
+        let scope = match authenticated {
+            Ok(scope) => scope,
+            Err(denied) => return self.deny_auth(ctx, &method, &path, denied),
+        };
+        let scoped = ctx.scoped(scope);
+        let ctx = &scoped;
+        if self.tenancy.is_some() {
+            if let Some(response) = self.tenancy_gate(ctx, &method, &path) {
+                return response;
             }
-            return r;
+            if let Some(rest) = tenants_subpath(&path) {
+                return self.tenants_route(ctx, req, &method, rest).await;
+            }
         }
-
         let needs_write = matches!(
             (&method, path.as_str()),
             (&Method::PUT, "/v1/config")
@@ -870,15 +1144,26 @@ impl Inner {
 
         match path.as_str() {
             "/v1/config" => match method {
+                Method::GET if self.tenancy.is_some() => {
+                    self.get_config_tenancy(ctx, query.as_deref())
+                }
                 Method::GET => self.get_config(),
+                Method::PUT if self.tenancy.is_some() => {
+                    self.put_config_tenancy(ctx, req, query.as_deref()).await
+                }
                 Method::PUT => self.put_config(ctx, req).await,
                 _ => method_not_allowed(ctx, "GET, PUT"),
             },
             "/v1/config:validate" => match method {
+                Method::POST if self.tenancy.is_some() => {
+                    self.validate_config_tenancy(ctx, req, query.as_deref())
+                        .await
+                }
                 Method::POST => self.validate_config(ctx, req).await,
                 _ => method_not_allowed(ctx, "POST"),
             },
             "/v1/config:rollback" => match method {
+                Method::POST if self.tenancy.is_some() => self.rollback_tenancy(ctx, req).await,
                 Method::POST => self.rollback(ctx, req).await,
                 _ => method_not_allowed(ctx, "POST"),
             },
@@ -917,12 +1202,35 @@ impl Inner {
         }
     }
 
-    /// 401: no/malformed credentials. 403: well-formed but wrong token.
-    #[allow(clippy::type_complexity)]
+    fn deny_auth(&self, ctx: &Ctx, method: &Method, path: &str, denied: Denial) -> Resp {
+        let (status, code, message, result) = denied;
+        self.audit(
+            ctx,
+            &format!("{method} {}", truncate(path, 128)),
+            None,
+            None,
+            None,
+            result,
+        );
+        let mut r = error(ctx, status, code, message, None);
+        if status == StatusCode::UNAUTHORIZED {
+            r.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                header::HeaderValue::from_static("Bearer"),
+            );
+        }
+        r
+    }
+
+    /// 401: no/malformed credentials. 403: well-formed but wrong token. On success, the scope the
+    /// token belongs to: the platform token is `Platform`, a tenant's token is `Tenant(t)`. A
+    /// certificate identity already has a scope and the token must belong to that same scope.
+    /// Every digest is compared in constant time and none of the comparisons short-circuits.
     fn authenticate(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(), (StatusCode, &'static str, &'static str, &'static str)> {
+        identity_scope: Option<&AdminScope>,
+    ) -> Result<AdminScope, Denial> {
         let Some(value) = headers.get(header::AUTHORIZATION) else {
             return Err((
                 StatusCode::UNAUTHORIZED,
@@ -946,15 +1254,32 @@ impl Inner {
             ));
         };
         let presented = sha256_hex(token.as_bytes());
-        if bool::from(presented.as_bytes().ct_eq(self.token_digest.as_bytes())) {
-            Ok(())
-        } else {
-            Err((
+        let mut token_scope = bool::from(presented.as_bytes().ct_eq(self.token_digest.as_bytes()))
+            .then_some(AdminScope::Platform);
+        if let Some(rt) = &self.tenancy {
+            for (tenant, digest) in &rt.tokens {
+                let hit = bool::from(presented.as_bytes().ct_eq(digest.as_bytes()));
+                if hit && token_scope.is_none() {
+                    token_scope = Some(AdminScope::Tenant(tenant.clone()));
+                }
+            }
+        }
+        let Some(token_scope) = token_scope else {
+            return Err((
                 StatusCode::FORBIDDEN,
                 "forbidden",
                 "invalid admin token",
                 "denied",
-            ))
+            ));
+        };
+        match identity_scope {
+            Some(identity) if *identity != token_scope => Err((
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "the token does not belong to the scope of the client certificate",
+                "denied_scope",
+            )),
+            _ => Ok(token_scope),
         }
     }
 
@@ -972,17 +1297,24 @@ impl Inner {
 
     fn status(&self) -> Resp {
         let s = self.manager.status();
-        json_resp(
-            StatusCode::OK,
-            &json!({
-                "committedRevision": s.committed_revision,
-                "appliedRevision": s.applied_revision,
-                "ready": s.ready,
-                "retainedRevisions": s.retained_revisions,
-                "persistence": s.persistence,
-                "recoveredFromBackup": s.recovered_from_backup,
-            }),
-        )
+        let mut body = json!({
+            "committedRevision": s.committed_revision,
+            "appliedRevision": s.applied_revision,
+            "ready": s.ready,
+            "retainedRevisions": s.retained_revisions,
+            "persistence": s.persistence,
+            "recoveredFromBackup": s.recovered_from_backup,
+        });
+        if let (Some(rt), Some(map)) = (&self.tenancy, body.as_object_mut()) {
+            map.insert(
+                "tenancy".to_owned(),
+                json!({
+                    "platformRevision": rt.service.platform_revision(),
+                    "tenants": rt.service.tenant_count(),
+                }),
+            );
+        }
+        json_resp(StatusCode::OK, &body)
     }
 
     async fn validate_config<B>(self: &Arc<Self>, ctx: &Ctx, req: Request<B>) -> Resp
@@ -1133,7 +1465,19 @@ impl Inner {
         }
     }
 
-    async fn read_body<B>(&self, ctx: &Ctx, req: Request<B>) -> Result<Bytes, Resp>
+    pub(crate) async fn read_body<B>(&self, ctx: &Ctx, req: Request<B>) -> Result<Bytes, Resp>
+    where
+        B: ReqBody,
+    {
+        self.read_body_limited(ctx, req, self.max_body).await
+    }
+
+    pub(crate) async fn read_body_limited<B>(
+        &self,
+        ctx: &Ctx,
+        req: Request<B>,
+        limit: usize,
+    ) -> Result<Bytes, Resp>
     where
         B: ReqBody,
     {
@@ -1142,7 +1486,7 @@ impl Inner {
                 ctx,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
-                &format!("body exceeds {} bytes", self.max_body),
+                &format!("body exceeds {limit} bytes"),
                 None,
             )
         };
@@ -1151,12 +1495,12 @@ impl Inner {
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok())
-            && len > self.max_body as u64
+            && len > limit as u64
         {
             return Err(too_large());
         }
         let (_, body) = req.into_parts();
-        match Limited::new(body, self.max_body).collect().await {
+        match Limited::new(body, limit).collect().await {
             Ok(collected) => Ok(collected.to_bytes()),
             Err(e)
                 if e.downcast_ref::<http_body_util::LengthLimitError>()
@@ -1174,8 +1518,14 @@ impl Inner {
         }
     }
 
-    /// 415 for odd content types, 400 for syntax errors, 422 for schema/semantic errors.
-    async fn read_config_body<B>(&self, ctx: &Ctx, req: Request<B>) -> Result<Config, Resp>
+    /// A JSON or YAML document body: 415 for odd content types, 400 for an empty body or a JSON
+    /// syntax error.
+    pub(crate) async fn read_document<B>(
+        &self,
+        ctx: &Ctx,
+        req: Request<B>,
+        limit: usize,
+    ) -> Result<Bytes, Resp>
     where
         B: ReqBody,
     {
@@ -1199,7 +1549,7 @@ impl Inner {
                 }
             }
         };
-        let bytes = self.read_body(ctx, req).await?;
+        let bytes = self.read_body_limited(ctx, req, limit).await?;
         if bytes.iter().all(u8::is_ascii_whitespace) {
             return Err(error(
                 ctx,
@@ -1218,49 +1568,56 @@ impl Inner {
                 None,
             ));
         }
+        Ok(bytes)
+    }
+
+    /// 415 for odd content types, 400 for syntax errors, 422 for schema/semantic errors.
+    pub(crate) async fn read_config_body<B>(
+        &self,
+        ctx: &Ctx,
+        req: Request<B>,
+    ) -> Result<Config, Resp>
+    where
+        B: ReqBody,
+    {
+        let bytes = self.read_document(ctx, req, self.max_body).await?;
         let bytes = bytes.to_vec();
         let parsed = match run_blocking(move || ferrum_config::parse(&bytes)).await {
             Ok(parsed) => parsed,
             Err(e) => return Err(manager_error(ctx, &e)),
         };
-        match parsed {
-            Ok(config) => Ok(config),
-            Err(e) => {
-                let text = e.to_string();
-                let syntax = e.field() == "$"
-                    && [
-                        "invalid YAML",
-                        "UTF-8",
-                        "exactly one YAML",
-                        "merge keys",
-                        "exceeds",
-                    ]
-                    .iter()
-                    .any(|needle| text.contains(needle));
-                if syntax {
-                    Err(error(
-                        ctx,
-                        StatusCode::BAD_REQUEST,
-                        "invalid_syntax",
-                        &text,
-                        None,
-                    ))
-                } else {
-                    Err(error(
-                        ctx,
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "invalid_config",
-                        &text,
-                        Some(e.field()),
-                    ))
-                }
-            }
-        }
+        parsed.map_err(|e| config_error(ctx, &e))
+    }
+}
+
+/// 400 for syntax problems, 422 for schema and semantic errors of a parsed document.
+pub(crate) fn config_error(ctx: &Ctx, e: &ferrum_config::ConfigError) -> Resp {
+    let text = e.to_string();
+    let syntax = e.field() == "$"
+        && [
+            "invalid YAML",
+            "UTF-8",
+            "exactly one YAML",
+            "merge keys",
+            "exceeds",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle));
+    if syntax {
+        error(ctx, StatusCode::BAD_REQUEST, "invalid_syntax", &text, None)
+    } else {
+        error(
+            ctx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_config",
+            &text,
+            Some(e.field()),
+        )
     }
 }
 
 /// Run blocking work (file I/O, OpenSSL) off the async threads.
-async fn run_blocking<R: Send + 'static>(
+pub(crate) async fn run_blocking<R: Send + 'static>(
     work: impl FnOnce() -> R + Send + 'static,
 ) -> Result<R, ManagerError> {
     tokio::task::spawn_blocking(work)
@@ -1268,7 +1625,7 @@ async fn run_blocking<R: Send + 'static>(
         .map_err(|_| ManagerError::Internal("admin worker failed".into()))
 }
 
-fn result_of(error: &ManagerError) -> &'static str {
+pub(crate) fn result_of(error: &ManagerError) -> &'static str {
     match error {
         ManagerError::Invalid { .. } => "invalid",
         ManagerError::Conflict { .. } => "conflict",
@@ -1278,7 +1635,7 @@ fn result_of(error: &ManagerError) -> &'static str {
     }
 }
 
-fn manager_error(ctx: &Ctx, error_: &ManagerError) -> Resp {
+pub(crate) fn manager_error(ctx: &Ctx, error_: &ManagerError) -> Resp {
     match error_ {
         ManagerError::Invalid { field, message } => error(
             ctx,
@@ -1319,7 +1676,7 @@ fn manager_error(ctx: &Ctx, error_: &ManagerError) -> Resp {
 }
 
 /// If-Match must carry the revision number, bare or as a (weak) quoted entity tag.
-fn parse_if_match(headers: &HeaderMap, ctx: &Ctx) -> Result<u64, Resp> {
+pub(crate) fn parse_if_match(headers: &HeaderMap, ctx: &Ctx) -> Result<u64, Resp> {
     let Some(value) = headers.get(header::IF_MATCH) else {
         return Err(error(
             ctx,
@@ -1353,7 +1710,7 @@ fn allow(method: &Method, allowed: &[Method], ctx: &Ctx) -> Option<Resp> {
     }
 }
 
-fn method_not_allowed(ctx: &Ctx, allow: &'static str) -> Resp {
+pub(crate) fn method_not_allowed(ctx: &Ctx, allow: &'static str) -> Resp {
     let mut r = error(
         ctx,
         StatusCode::METHOD_NOT_ALLOWED,
@@ -1366,11 +1723,11 @@ fn method_not_allowed(ctx: &Ctx, allow: &'static str) -> Resp {
     r
 }
 
-fn truncate(text: &str, max: usize) -> String {
+pub(crate) fn truncate(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn json_resp(status: StatusCode, value: &Value) -> Resp {
+pub(crate) fn json_resp(status: StatusCode, value: &Value) -> Resp {
     let body = serde_json::to_vec(value).unwrap_or_default();
     let mut r = Response::new(Full::new(Bytes::from(body)));
     *r.status_mut() = status;
@@ -1387,7 +1744,13 @@ fn json_resp(status: StatusCode, value: &Value) -> Resp {
 }
 
 /// The documented envelope: {code, message, field, requestId}.
-fn error(ctx: &Ctx, status: StatusCode, code: &str, message: &str, field: Option<&str>) -> Resp {
+pub(crate) fn error(
+    ctx: &Ctx,
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    field: Option<&str>,
+) -> Resp {
     json_resp(
         status,
         &json!({

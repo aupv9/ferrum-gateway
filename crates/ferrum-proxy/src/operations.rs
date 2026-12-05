@@ -46,6 +46,9 @@ pub(crate) fn render_metrics(
         .map(|pool| pool.endpoints.eligible_count() as u64)
         .sum();
     metrics.set_healthy_endpoints(healthy);
+    if let Some(tenants) = active.value.tenants.as_ref() {
+        tenants.refresh_gauges(metrics);
+    }
     let mut body = metrics.render_prometheus();
     body.push_str(&counters.render());
     body

@@ -67,3 +67,6 @@ Outcomes of the P0 checks:
   dev-dependency) so the translator can run `ferrum_config::validate_route_fragment` on every route it emits. No new
   external crate; `ferrum-config` was already linked into the controller image through the workspace.
 
+## v0.4 multi-tenancy (ferrum-tenancy)
+
+The new `ferrum-tenancy` crate adds no third-party dependencies: it depends only on `ferrum-model` and `serde` (already in the lockfile), with `serde_json` and `proptest` as dev-dependencies from the workspace. CIDR, host-claim, path-confinement and destination-policy logic is implemented in-tree on `std` (no `ipnet`, `ipnetwork` or `url` crates), and `Cargo.lock` gains only the workspace member entry. `ferrum-config`, `ferrum-admin`, `ferrum-proxy`, `ferrum-gwapi`, `ferrum-controller` and `ferrum-bin` depend on it; `ferrum-policy` and `ferrum-telemetry` deliberately do not.

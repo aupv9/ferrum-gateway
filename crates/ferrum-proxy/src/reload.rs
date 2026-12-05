@@ -70,6 +70,10 @@ impl ReloadService {
         let targets = candidate.probe_targets();
         let stores = candidate.policies.stores.clone();
         let revision = self.revisions.publish(expected, candidate)?.revision;
+        self.revisions
+            .current()
+            .value
+            .publish_tenant_metrics(&self.metrics);
         self.tls.swap(tls, &self.metrics);
         self.probe_tx.send_replace(targets);
         self.stores_tx.send_replace(stores);

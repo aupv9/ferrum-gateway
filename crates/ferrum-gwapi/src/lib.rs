@@ -2,6 +2,7 @@
 //! by the design document.
 #![forbid(unsafe_code)]
 
+mod delegated;
 mod hostname;
 mod translate;
 
@@ -58,6 +59,10 @@ pub struct Options {
     pub supported_features: Vec<String>,
     /// 0.0.0.0
     pub listen_ip: IpAddr,
+    /// Delegated multi-tenancy policy (v0.4 design section 10). `None` = the v0.3 translation,
+    /// byte for byte. `Some` activates tenant resolution, attach/host/backend/Secret checks,
+    /// destination filtering and budgets.
+    pub tenancy: Option<Arc<ferrum_model::TenancyConfig>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +79,9 @@ pub struct Dependencies {
     pub secrets: BTreeSet<ObjectKey>,
     pub grant_namespaces: BTreeSet<String>,
     pub uses_namespace_selector: bool,
+    /// Namespaces whose tenant mapping (policy plus `ferrum.io/tenant` label) was consulted;
+    /// a label change in one of them dirties this Gateway. Empty without tenancy.
+    pub tenant_namespaces: BTreeSet<String>,
 }
 
 /// Neutral status condition; the controller converts it and adds `lastTransitionTime`.
@@ -171,7 +179,17 @@ pub struct GatewayOutcome {
     /// One per attached route; all parents belonging to this gateway.
     pub routes: Vec<RouteStatusOut>,
     pub deps: Dependencies,
+    /// Delegated mode: HTTPRoutes of this Gateway refused by tenancy (reason TenantNotPermitted,
+    /// HostNotOwned, TenantQuotaExceeded or RefNotPermitted), per owning tenant. Unassigned
+    /// namespaces are counted under [`UNASSIGNED_TENANT`]. Keys are bounded by the policy.
+    pub tenant_excluded: BTreeMap<String, u64>,
 }
+
+/// Pseudo tenant label for objects of namespaces no tenant owns.
+pub const UNASSIGNED_TENANT: &str = "_unassigned";
+
+/// Namespace label naming the tenant of a namespace (honoured only for ids in the policy).
+pub const TENANT_LABEL: &str = "ferrum.io/tenant";
 
 pub fn translate_class(class: &GatewayClass, opts: &Options) -> ClassOutcome {
     let owned = class.spec.controller_name == opts.controller_name;

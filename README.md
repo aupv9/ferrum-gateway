@@ -73,6 +73,10 @@ for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smok
   python3 -B tests/integration/$t.py target/debug/ferrum
 done
 python3 -B tests/security/security_suite.py target/debug/ferrum
+# v0.4 multi-tenancy (FR-17, F-029, F-030): logical isolation inside one shared process only
+for t in tests/integration/tenant_isolation_smoke.py tests/integration/tenant_ssrf_smoke.py tests/security/tenant_security_suite.py tests/pilot/tenant_pilot.py; do
+  python3 -B $t target/debug/ferrum
+done
 cargo test -p ferrum-bin --test fr15   # WebSocket and gRPC against local servers
 ```
 

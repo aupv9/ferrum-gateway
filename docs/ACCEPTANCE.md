@@ -1,6 +1,6 @@
 # Acceptance guide
 
-Audience: product owner. Scope: PRD FR-01..FR-16 (v0.1, v0.2, v0.3). Sections 1-5 were run locally on macOS (aarch64) against
+Audience: product owner. Scope: PRD FR-01..FR-17 (v0.1, v0.2, v0.3, v0.4-alpha; FR-17 is section 7). Sections 1-5 were run locally on macOS (aarch64) against
 `target/debug/ferrum`; section 6 (FR-16) ran against a k3d cluster named `ferrum` (k3s v1.35.11 in Docker on colima,
 Ubuntu VM). Partial Linux evidence (a QEMU amd64 run at the pre-hardening commit 1b2b848) and indicative local benchmarks exist: see [release.md](release.md) and [benchmarks/local-indicative.md](benchmarks/local-indicative.md). No dedicated-host benchmark, 72 h soak or post-hardening cluster run exists yet; see "Not done" and section 3d.
 
@@ -9,14 +9,16 @@ Ubuntu VM). Partial Linux evidence (a QEMU amd64 run at the pre-hardening commit
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked          # 438 tests (354 before the hardening rounds)
+cargo test --workspace --all-features --locked          # 622 tests (438 before v0.4; 354 before the hardening rounds)
 cargo build -p ferrum-bin --locked --examples   # no-op: the pingora_spike binary comes from the workspace build
 cd tests/integration
-for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke tls_sni_smoke v03_routes_smoke; do
+for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
   python3 -B $t.py ../../target/debug/ferrum || break; done
 python3 -B helm_ack_policy.py                  # needs helm
 python3 -B pingora_smoke.py ../../target/debug/examples/pingora_spike
 cd ../security && python3 -B security_suite.py ../../target/debug/ferrum   # ALL SECURITY CASES PASSED
+python3 -B tenant_security_suite.py ../../target/debug/ferrum                # ALL TENANT SECURITY CASES PASSED (87)
+cd ../pilot && python3 -B tenant_pilot.py ../../target/debug/ferrum         # ALL TENANT PILOT CASES PASSED (33)
 ```
 
 (Run the Python scripts with `-B` and from their own directory; they import sibling modules.)
@@ -41,6 +43,7 @@ cd ../security && python3 -B security_suite.py ../../target/debug/ferrum   # ALL
 | FR-14 | Admin API, rollback, circuit breaker | Met | `cargo test -p ferrum-admin` (19); `admin_smoke.py`; breaker: `policy_smoke.py`, `balance.rs` tests |
 | FR-15 | WebSocket and gRPC | Met | `cargo test -p ferrum-bin --test fr15` (11). Not claimed: gRPC to TLS upstream, gRPC-Web, RFC 8441 |
 | FR-16 | Kubernetes Gateway API (GatewayClass, Gateway, HTTPRoute, ReferenceGrant), controller, Helm | **Met: GATEWAY-HTTP Core + 20 Extended features** (arm64 k3d evidence; open items in section 5) | Conformance v1.7.0 GATEWAY-HTTP, two consecutive full runs on the final tree: Core 40/0/0 and Extended 24/0/0, "Core tests succeeded. Extended tests succeeded." Reports `tests/conformance/reports/v1.7.0/ferrum-20261205-082342.yaml` and `ferrum-20261205-082457.yaml`; `known-failures.txt` empty. GatewayClass `status.supportedFeatures` = `features.txt` = Helm `controller.supportedFeatures`: Gateway, HTTPRoute, ReferenceGrant + HTTPRouteQueryParamMatching, HTTPRouteMethodMatching, HTTPRouteResponseHeaderModification, HTTPRouteBackendRequestHeaderModification, HTTPRoutePathRedirect, HTTPRouteSchemeRedirect, HTTPRoutePortRedirect, HTTPRouteHostRewrite, HTTPRoutePathRewrite, HTTPRoute303/307/308RedirectStatusCode, HTTPRouteRequestTimeout, HTTPRouteNamedRouteRule, HTTPRouteParentRefPort, GatewayPort8080, GatewayHTTPListenerIsolation, HTTPRouteBackendProtocolH2C, HTTPRouteBackendProtocolWebSocket, GatewayInfrastructure. Smoke `tests/k8s/run.sh` a-m 82/82. `cargo audit`: 0 vulnerabilities |
+| FR-17 | Multi-tenancy: unauthorized routes, secrets, quota and upstream references denied (v0.4-alpha) | **Met (standalone/admin and Kubernetes delegated mode; details and gaps in section 9)** | `cargo test --workspace`: `fr17_*`, `f029_*`, `f030_*` tests (counts in section 9); `tenant_isolation_smoke.py` (89 PASS), `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tenant_pilot.py` (33) against `target/debug/ferrum`; k3d `tests/k8s/run.sh` a-p `passed=126 failed=0` (n 11, o 17, p 14 checks); conformance Core 40/0/0 and Extended 24/0/0 (`tests/conformance/reports/v1.7.0/ferrum-20261205-105607.yaml`); all pre-existing suites unchanged and green |
 
 ## 3. Fixes in this round (from independent review)
 
@@ -229,7 +232,7 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 
 ## 5. Not done / out of scope
 
-- **v0.4 multi-tenancy**: tenant isolation, quotas, RBAC. Not started.
+- **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Not done: per-tenant client connection caps, tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
 - **72-hour soak**: only ~36 min partial runs (no RSS growth seen, inconclusive); the 72 h run is pending.
 - **Linux and benchmark evidence**: one Linux arm64 container run (3c); security-suite Linux flakes fixed in the test contract but not re-run on Linux; amd64 only via CI (never run). Indicative local benchmark only (`docs/benchmarks/local-indicative.md`); no dedicated-host benchmarks, no 10k-connection test.
 - **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. No fuzzing campaign (only proptests).
@@ -279,3 +282,123 @@ The review of section 7 found that a `ResponseHeaderModifier` was dropped on rul
 | Conformance run 1, all 23 features claimed | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-082342.yaml`) |
 | Conformance run 2 (consecutive) | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-082457.yaml`) |
 | GatewayClass `ferrum` `status.supportedFeatures` | 23 names, equal to `features.txt` and Helm values |
+
+## 9. FR-17 and F-029/F-030: v0.4-alpha tenant foundations
+
+Design: [v0.4-multitenancy-design.md](v0.4-multitenancy-design.md), decision [ADR-007](adr/0007-multi-tenancy.md), user docs
+[configuration.md](configuration.md#multi-tenancy-v04) and [admin-api.md](admin-api.md). Everything below ran on macOS arm64 against
+`target/debug/ferrum` on 2026-12-05. Delegated mode is off unless `tenancy` is configured; with it absent every v0.1-v0.3 path,
+test and golden is unchanged.
+
+### 9.1 Commands and exact results
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | clean |
+| Lints | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| Rust tests | `cargo test --workspace --all-features --locked` | **628 passed, 0 failed** (438 before v0.4; 622 at integration round 1, +6 net in the review-fix round, section 9.4) |
+| `ferrum-tenancy` | `cargo test -p ferrum-tenancy` | 35 (ids, CIDR, builtin deny incl. mapped/NAT64/metadata, destination verdict order, host claim algebra with proptests, `confine_path`, report types) |
+| `ferrum-model` | `cargo test -p ferrum-model` | 8 (5 named `fr17_*`/`f029_*`) |
+| `ferrum-config` tenancy | `cargo test -p ferrum-config --test tenancy` | 48: one deny assertion and one positive control for each row of the design 5.1 matrix, exclusion isolation, strict vs lenient, quota order, determinism, `verify_composed` on hand-built violations, split/compose round trip, field paths, tenant fields rejected without `tenancy`, the shipped examples. `ferrum-config` total 105 |
+| `ferrum-admin` tenants | `cargo test -p ferrum-admin --test tenants` | 22 (`ferrum-admin` total 66) |
+| `ferrum-proxy` tenant | `cargo test -p ferrum-proxy --test tenant_isolation` | 11 (18 tenancy-named tests in the crate; total 55) |
+| `ferrum-telemetry` | tenant metrics tests | 6 tenancy-named of 26 |
+| `ferrum-policy` JWKS guard | `cargo test -p ferrum-policy jwks` | 4 (`fr17_jwks_guard_*`, `fr17_jwks_fetch_is_https_only...`, `f030_jwks_resolves_once...`; total 48) |
+| `ferrum-gwapi` delegated | `cargo test -p ferrum-gwapi --test delegated` | 24; existing goldens with `tenancy: None` byte-identical (conformance 10, extended 17, rules 19 pass unmodified) |
+| `ferrum-controller` | `cargo test -p ferrum-controller` | 114 (11 tenancy-named, including policy load and no-echo of invalid documents) |
+| Existing Python suites | `standalone`, `health`, `failure`, `lifecycle`, `policy`, `admin`, `admin_hardening`, `otel`, `retry`, `tls_sni`, `v03_routes`, `helm_ack_policy`, `pingora_smoke`, `security_suite` | all rc=0 and their completion markers printed, unmodified |
+| Isolation e2e | `python3 -B tests/integration/tenant_isolation_smoke.py target/debug/ferrum` | `ALL TENANT ISOLATION CASES PASSED (89)` (84 at round 1, +5 review-fix cases) |
+| SSRF e2e | `python3 -B tests/integration/tenant_ssrf_smoke.py target/debug/ferrum` | `ALL TENANT SSRF CASES PASSED (39)` |
+| Security suite | `python3 -B tests/security/tenant_security_suite.py target/debug/ferrum` | `ALL TENANT SECURITY CASES PASSED (87)` |
+| Pilot | `python3 -B tests/pilot/tenant_pilot.py target/debug/ferrum` | `ALL TENANT PILOT CASES PASSED (33)`; noisy-neighbour step: one tenant offered roughly 110x its 100 rps budget in the recorded run (11042 rps, 43669 responses were 429), the target is at least 10x, the other tenants and the platform saw 0 errors and a bounded p99 (numbers are printed in the final table; indicative developer-machine values, not a benchmark) |
+| Kubernetes smoke | `tests/k8s/run.sh` scenarios `n`, `o`, `p` | Integration round 1, k3d `ferrum`, image rebuilt from this tree: `tests/k8s/run.sh` all scenarios a-p `passed=126 failed=0` (n 11, o 17, p 14). Scenario p was made self-contained (it deleted nothing left by n/o, so routes from n/o consumed acme's budget of 1; fixed by clearing routes first) and its body checks now retry. Conformance re-run: Core 40/0/0, Extended 24/0/0 |
+| Conformance | `tests/conformance/run.sh` | Core 40/0/0, Extended 24/0/0 on the final tree (9.5, `ferrum-20261205-112707.yaml`) |
+
+What the end-to-end scripts demonstrate (each line is a printed `PASS` case): cross-tenant route, upstream, certificate, host and
+asset references denied (422 at submit with a reason, objects excluded at compose); metadata, loopback, ULA, IPv4-mapped and NAT64
+addresses denied at submit, at connect time (`tenant_rejected_total{reason="destination"}`, 502) and at JWKS fetch (a fake endpoint
+that counts TCP accepts sees none; the opted-out control sees one); in-flight 429, aggregate pool 503 with the platform reserve
+intact, aggregate rate 429, write-rate 429, and other tenants plus the platform served throughout; one tenant's invalid or
+over-budget objects never block another; forged `X-Tenant`, `X-Forwarded-Host`, `Forwarded` headers have no effect; a tenant gets 404
+for any other or unknown tenant and 403 on platform-only endpoints; metrics and audit carry only the owning tenant, and a sentinel
+grep finds no token or key material in the audit log, process log, metrics, admin responses or asset listing; slices recover from the
+sidecar after a restart; platform rollback and platform PUT leave slices untouched; `removeTenants` guards offboarding.
+
+### 9.2 Deviations from the design (recorded, not hidden)
+
+- `compose` pins the resolved asset directory into the composed configuration's `tenancy.tenants[].asset_dir`, so the deep check and
+  `verify_composed` need no extra context. A composed config therefore differs from the platform base in that field.
+- The composed form carries no certificate id: `split_tenant_objects` recovers it from the certificate file stem and relativises file
+  paths by the asset-dir prefix, or the part after the tenant id, or the file name (best effort; the sidecar, not `split`, is the
+  source of truth in admin mode).
+- Grant matching in `verify_composed` accepts a grant `name` of `*`, the composed upstream id, or the id without its `<owner>/`
+  prefix. Kubernetes-style upstream ids that do not follow `<owner>/<name>` need `*` grants or the same shape.
+- Tenant slices may not set a route `scope` (listener isolation is a Kubernetes translator feature); `maxTimeoutMs` must be at least
+  30000 (the default route timeout); a tagged listener certificate with empty `hosts` is accepted by the pure check and verified
+  against its SAN names by the deep check.
+- A platform PUT that carries a tenant-tagged object is refused with 422, but when the tagged object also violates ownership the
+  error is the ownership error on that route (`invalid_config`, field `routes[i]...`), not `tenant_objects_not_allowed`. Reported to
+  the control-plane package; the e2e accepts either form.
+- Tenant token files are read when the admin server starts. A tenant added at runtime can be managed by the platform immediately, but
+  its own credential works only after the next start (the pilot restarts the gateway for that step and records the gap).
+
+### 9.3 Gaps and residual risk (design section 13)
+
+- Client connection caps are not attributable to a tenant before routing; there is no per-tenant connection cap. Use a dedicated
+  listener or process for a tenant that needs one. Traffic that matches no route still consumes global permits.
+- Shared process means logical isolation only: a parser, TLS or panic bug, CPU, memory and file descriptors are shared. Hostile
+  tenants belong in separate processes or Gateways.
+- Platform-provisioned asset directories are checked at publish, not continuously (time-of-check to time-of-use); symlinks created
+  later inside a directory the platform wrote are caught only at the next publish.
+- Grants are platform-authored only; there is no tenant-authored sharing and no CRD policy API; there is no tenant access-log API.
+- Every publish recompiles the whole snapshot; that CPU is shared and bounded only by `maxRoutes`, `platform.maxTenantRoutes` and the
+  per-tenant write-rate budget.
+- `redirect.hostname` on a tenant route is a client-visible open redirect (not SSRF), documented as a trait of tenant routes.
+- DNS rebinding is covered by construction (endpoints are IP literals; JWKS resolves once and connects to the checked address, unit
+  tested in `ferrum-policy`) and is not exercised end to end because that needs a controllable resolver.
+- Kubernetes smoke `n`-`p` ran in integration round 1 and was re-run by the lead on the final (post-review-fix) tree: see 9.5.
+- Because tenant `maxRoutes` values must now sum to at most the platform route pool (9.4, R1), the default `maxRoutes` of 100 allows
+  at most 100 tenants with default budgets before the platform lowers some budgets; larger fleets must set smaller budgets.
+
+### 9.4 Independent review round: findings and disposition (2026-12-05)
+
+Review found no confidentiality or privilege escalation across tenants. Six findings; five confirmed ones are fixed with regression
+tests, the sixth (plausible, low, no trigger) is rejected with reasoning.
+
+| # | Sev | Finding | Disposition | Regression test |
+|---|---|---|---|---|
+| R1 | medium | The platform route cap and the 64-certificate listener cap were allocated first-come by tenant id, so one tenant growing evicted another's live routes | **Fixed**: `validate_tenancy` rejects a platform config whose tenant `maxRoutes` sum exceeds the route pool (`min(platform.maxTenantRoutes, MAX_ROUTES - platform routes)`) and whose tenant `maxCertificates` sum on a TLS listener plus its platform certificates exceeds `MAX_LISTENER_CERTIFICATES`. Every tenant therefore owns a guaranteed share; the compose-time caps remain as defence in depth | `f029_oversubscribed_platform_route_pool_is_rejected`, `f030_a_tenant_growing_to_its_budget_never_evicts_another_tenants_routes` (the reviewer's aaa/zzz scenario), `f029_oversubscribed_listener_certificate_cap_is_rejected`; e2e `R1` cases in `tenant_isolation_smoke.py` |
+| R2 | low | `config:validate` bypassed `maxWritesPerMinute` (full compose and preflight per call) | **Fixed**: validate spends the same per-tenant write bucket (429 `write_rate_exceeded`, `Retry-After`); other tenants and platform scope unaffected | `f029_validate_spends_the_tenant_write_budget`; e2e `R2` cases |
+| R3 | low | Submit/publish reserved-address set omitted `FERRUM_METRICS_ADDR` while connect time denied it | **Fixed**: `reserved_addresses` in `ferrum-bin` takes the env value (parameterised for testing); a tenant upstream on the metrics port is now 422 at submit | `fr17_reserved_set_includes_the_metrics_address` (ferrum-bin unit); e2e `R3` case |
+| R4 | low | Built-in deny list missed `::/96`, `::ffff:0:0:0/96` (SIIT), `64:ff9b:1::/48`, `2001::/32` (Teredo), `fec0::/10` | **Fixed** in `ferrum-tenancy::net::builtin_denied` | `fr17_builtin_denies_loopback_embedding_and_translation_prefixes` |
+| R5 | low | Tenant `assetDir` values not checked for equality or nesting | **Fixed**: `validate_tenancy` rejects equal or nested `assetDir` across tenants (field `tenancy.tenants[j].assetDir`). Overlap with `persistenceDir` is not checked here (assetDir defaults beneath it by design) | `fr17_tenant_asset_dirs_must_be_disjoint` |
+| R6 | low, PLAUSIBLE | A composed-config error not attributable to a tenant index becomes a platform error that fails every publish | **Rejected, not changed**: below the fix threshold (plausible, low) and the reviewer could not build a trigger; tenant objects are appended after platform objects and host claims are pairwise disjoint, so errors land on tenant indices. The fail-closed behaviour (nothing published) is the intended safe default. Recorded as residual risk | none (no trigger) |
+
+Results after the fixes: `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+clean; `cargo test --workspace --all-features --locked` 628 passed, 0 failed; all pre-existing python suites rc=0 (standalone, health,
+failure, lifecycle, policy, admin, admin_hardening, otel, retry, tls_sni, v03_routes, helm_ack_policy, security_suite;
+pingora_smoke 7 PASS using `target/debug/examples/pingora_spike`); `tenant_isolation_smoke` 89, `tenant_ssrf_smoke` 39,
+`tenant_security_suite` 87, `tenant_pilot` 33, all passed. Kubernetes smoke and conformance were not run by the fixer (disk guard); the lead ran them afterwards (9.5).
+
+Reproduce: `cargo test --workspace --all-features --locked`, then `cargo build -p ferrum-bin && for t in tests/integration/tenant_isolation_smoke.py
+tests/integration/tenant_ssrf_smoke.py tests/security/tenant_security_suite.py tests/pilot/tenant_pilot.py; do python3 -B $t target/debug/ferrum; done`.
+
+Residual risk, stated plainly: this is **logical isolation inside one shared process only**. Tenants share the parser, TLS stack,
+CPU, memory and file descriptors; a memory-safety, panic or algorithmic-complexity bug is shared. Hostile tenants need separate
+processes or Gateways. See the list above for the other known gaps.
+
+### 9.5 Lead verification on the final tree (2026-12-05)
+
+After freeing host disk (`cargo clean` of the 7.7 GB debug target, VM `fstrim`), everything was re-run on the final tree with the compact build profile (`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`):
+
+| Check | Result |
+|---|---|
+| fmt, clippy `-D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | 628 passed, 0 failed |
+| Python suites (11 existing) + `pingora_smoke` + `helm_ack_policy` | all pass |
+| `tenant_isolation_smoke.py` / `tenant_ssrf_smoke.py` | 89 / 39 cases pass |
+| `tests/security/tenant_security_suite.py` | 87 cases pass |
+| `tests/pilot/tenant_pilot.py` | 33 cases pass |
+| `tests/security/security_suite.py` | 5/5 consecutive runs pass |
+| `tests/k8s/run.sh` a-p (rebuilt image, controllers restarted) | passed=126 failed=0 |
+| Conformance v1.7.0 GATEWAY-HTTP (23 claimed features) | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-112707.yaml`) |

@@ -27,6 +27,12 @@ pub struct AuditRecord {
     /// SHA-256 (hex) of the canonical config involved, when there is one.
     pub digest: Option<String>,
     pub result: String,
+    /// v0.4: owning tenant of the object the call concerned (tenancy mode only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// v0.4: `platform` or `tenant` scope of the caller (tenancy mode only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// Receives audit records. Implementations must not block the request path.

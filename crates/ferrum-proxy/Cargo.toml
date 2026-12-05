@@ -12,6 +12,7 @@ async-trait.workspace = true
 bytes = "1"
 ferrum-config = { path = "../ferrum-config" }
 ferrum-model = { path = "../ferrum-model" }
+ferrum-tenancy = { path = "../ferrum-tenancy" }
 ferrum-router = { path = "../ferrum-router" }
 ferrum-telemetry = { path = "../ferrum-telemetry" }
 ferrum-upstream = { path = "../ferrum-upstream" }

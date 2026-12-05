@@ -1,6 +1,7 @@
 //! Read and validate a standalone Ferrum configuration without binding sockets.
 
 mod revision;
+pub mod tenancy;
 mod v02;
 mod v03;
 
@@ -8,6 +9,7 @@ pub use revision::{
     RecoveredState, Revision, RevisionError, RevisionManager, StateStore, StoreError,
     config_digest, sha256_hex,
 };
+pub use tenancy::validate_upstream_fragment;
 pub use v02::validate_assets;
 
 use std::{
@@ -56,6 +58,11 @@ impl ConfigError {
 
     pub fn field(&self) -> &str {
         &self.field
+    }
+
+    /// The message without the field path (never contains file contents or secrets).
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -190,6 +197,16 @@ pub fn load_with_assets_limited(
                 resolve_path(base, ca_file);
             }
         }
+        if let Some(tenancy) = &mut config.tenancy {
+            for tenant in &mut tenancy.tenants {
+                if let Some(dir) = &mut tenant.asset_dir {
+                    resolve_path(base, dir);
+                }
+                if let Some(file) = &mut tenant.token_file {
+                    resolve_path(base, file);
+                }
+            }
+        }
     }
     let mut assets = TlsAssets::default();
     validate_with_assets(&config, &mut assets)?;
@@ -250,6 +267,14 @@ fn decode(bytes: &[u8]) -> Result<Config, ConfigError> {
 }
 
 fn decode_limited(bytes: &[u8], max_bytes: usize) -> Result<Config, ConfigError> {
+    decode_yaml(bytes, max_bytes)
+}
+
+/// Strict single-document YAML decode with field-path errors (JSON is a YAML subset).
+fn decode_yaml<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    max_bytes: usize,
+) -> Result<T, ConfigError> {
     if bytes.len() > max_bytes {
         return Err(ConfigError::new(
             "$",
@@ -363,6 +388,10 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
         ));
     }
     validate_limits(config)?;
+    match &config.tenancy {
+        Some(_) => tenancy::validate_tenancy(config)?,
+        None => tenancy::reject_tenant_fields(config)?,
+    }
     v02::validate_admin(config)?;
     v02::validate_telemetry(config)?;
     let listeners = validate_listeners(&config.listeners, assets)?;
@@ -393,6 +422,9 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
             error.message,
         )
     })?;
+    if config.tenancy.is_some() {
+        tenancy::verify_composed(config, &[])?;
+    }
     Ok(())
 }
 
@@ -501,64 +533,75 @@ fn validate_upstreams<'a>(
     for (index, upstream) in upstreams.iter().enumerate() {
         let base = format!("upstreams[{index}]");
         unique_id(&mut ids, &upstream.id, format!("{base}.id"))?;
-        if upstream.endpoints.is_empty() && !upstream.dynamic {
-            return Err(ConfigError::new(
-                format!("{base}.endpoints"),
-                "expected at least one endpoint unless the upstream is dynamic",
-            ));
-        }
-        let mut addresses = HashSet::new();
-        for (endpoint_index, endpoint) in upstream.endpoints.iter().enumerate() {
-            let endpoint_base = format!("{base}.endpoints[{endpoint_index}]");
-            if endpoint.address.port() == 0 || endpoint.address.ip().is_unspecified() {
-                return Err(ConfigError::new(
-                    format!("{endpoint_base}.address"),
-                    "expected a destination IP address and nonzero port",
-                ));
-            }
-            if !addresses.insert(endpoint.address) {
-                return Err(ConfigError::new(
-                    format!("{endpoint_base}.address"),
-                    "duplicate endpoint address",
-                ));
-            }
-            if endpoint.weight == 0 {
-                return Err(ConfigError::new(
-                    format!("{endpoint_base}.weight"),
-                    "expected a positive weight",
-                ));
-            }
-        }
-        validate_upstream_tls(upstream, &base, assets)?;
-        if let Some(breaker) = &upstream.circuit_breaker {
-            v02::validate_circuit_breaker(breaker, &format!("{base}.circuitBreaker"))?;
-        }
-        if let Some(health) = &upstream.health_check {
-            let base = format!("{base}.healthCheck");
-            validate_route_path(&health.path)
-                .map_err(|error| ConfigError::new(format!("{base}.path"), error))?;
-            for (field, value) in [
-                ("intervalMs", health.interval_ms),
-                ("timeoutMs", health.timeout_ms),
-                ("unhealthyThreshold", u64::from(health.unhealthy_threshold)),
-                ("healthyThreshold", u64::from(health.healthy_threshold)),
-            ] {
-                if value == 0 {
-                    return Err(ConfigError::new(
-                        format!("{base}.{field}"),
-                        "expected a positive value",
-                    ));
-                }
-            }
-            if health.timeout_ms > health.interval_ms {
-                return Err(ConfigError::new(
-                    format!("{base}.timeoutMs"),
-                    "health check timeout exceeds interval",
-                ));
-            }
-        }
+        validate_upstream_item(upstream, &base, Some(&mut *assets))?;
     }
     Ok(ids)
+}
+
+/// Every check `validate` applies to one upstream after its id. With `assets` the CA file is
+/// read and captured; without, only the shape is checked (fragments).
+fn validate_upstream_item(
+    upstream: &Upstream,
+    base: &str,
+    assets: Option<&mut TlsAssets>,
+) -> Result<(), ConfigError> {
+    if upstream.endpoints.is_empty() && !upstream.dynamic {
+        return Err(ConfigError::new(
+            format!("{base}.endpoints"),
+            "expected at least one endpoint unless the upstream is dynamic",
+        ));
+    }
+    let mut addresses = HashSet::new();
+    for (endpoint_index, endpoint) in upstream.endpoints.iter().enumerate() {
+        let endpoint_base = format!("{base}.endpoints[{endpoint_index}]");
+        if endpoint.address.port() == 0 || endpoint.address.ip().is_unspecified() {
+            return Err(ConfigError::new(
+                format!("{endpoint_base}.address"),
+                "expected a destination IP address and nonzero port",
+            ));
+        }
+        if !addresses.insert(endpoint.address) {
+            return Err(ConfigError::new(
+                format!("{endpoint_base}.address"),
+                "duplicate endpoint address",
+            ));
+        }
+        if endpoint.weight == 0 {
+            return Err(ConfigError::new(
+                format!("{endpoint_base}.weight"),
+                "expected a positive weight",
+            ));
+        }
+    }
+    validate_upstream_tls(upstream, base, assets)?;
+    if let Some(breaker) = &upstream.circuit_breaker {
+        v02::validate_circuit_breaker(breaker, &format!("{base}.circuitBreaker"))?;
+    }
+    if let Some(health) = &upstream.health_check {
+        let base = format!("{base}.healthCheck");
+        validate_route_path(&health.path)
+            .map_err(|error| ConfigError::new(format!("{base}.path"), error))?;
+        for (field, value) in [
+            ("intervalMs", health.interval_ms),
+            ("timeoutMs", health.timeout_ms),
+            ("unhealthyThreshold", u64::from(health.unhealthy_threshold)),
+            ("healthyThreshold", u64::from(health.healthy_threshold)),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::new(
+                    format!("{base}.{field}"),
+                    "expected a positive value",
+                ));
+            }
+        }
+        if health.timeout_ms > health.interval_ms {
+            return Err(ConfigError::new(
+                format!("{base}.timeoutMs"),
+                "health check timeout exceeds interval",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn unique_id<'a>(
@@ -585,7 +628,7 @@ fn unique_id<'a>(
 fn validate_upstream_tls(
     upstream: &Upstream,
     base: &str,
-    assets: &mut TlsAssets,
+    assets: Option<&mut TlsAssets>,
 ) -> Result<(), ConfigError> {
     if upstream.tls {
         if upstream.tls_name.as_deref().and_then(dns_name).is_none() {
@@ -594,7 +637,9 @@ fn validate_upstream_tls(
                 "upstream TLS requires a valid verification hostname",
             ));
         }
-        if let Some(ca_file) = &upstream.ca_file {
+        if let Some(ca_file) = &upstream.ca_file
+            && let Some(assets) = assets
+        {
             let reused = assets
                 .reuse
                 .as_ref()

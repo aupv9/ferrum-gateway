@@ -18,6 +18,7 @@ use crate::{
     budget::{Counters, Readiness},
     health::ProbeTarget,
     operations::render_metrics,
+    tenant::TenantSet,
     tls::{TlsCandidate, TlsState},
 };
 
@@ -180,16 +181,57 @@ impl ProxyPlane {
         let tls = TlsCandidate::compile(config, &assets).map_err(|e| e.to_string())?;
         let targets = candidate.probe_targets();
         let stores = candidate.policies.stores.clone();
+        let tenant_metrics = candidate.tenants.is_some();
         inner
             .revisions
             .publish_at(revision, candidate)
             .map_err(|e| e.to_string())?;
+        inner
+            .revisions
+            .current()
+            .value
+            .publish_tenant_metrics(&inner.metrics);
+        let _ = tenant_metrics;
         // Infallible swap right after the routing snapshot is published.
         inner.tls.swap(tls, &inner.metrics);
         inner.probe_tx.send_replace(targets);
         inner.stores_tx.send_replace(stores);
         inner.metrics.set_revision(revision);
         Ok(())
+    }
+
+    /// Live per-tenant admission usage (requests in flight, upgraded connections held), sorted
+    /// by tenant and bounded by the tenant count. Empty without delegated mode.
+    pub fn tenant_usage(&self) -> Vec<ferrum_tenancy::TenantRuntimeUsage> {
+        self.inner.get().map_or_else(Vec::new, |inner| {
+            inner
+                .revisions
+                .current()
+                .value
+                .tenants
+                .as_ref()
+                .map_or_else(Vec::new, TenantSet::usage)
+        })
+    }
+
+    /// Prometheus text restricted to series labelled `tenant="<tenant>"`. Unknown tenants
+    /// (and the overflow label) render nothing, so nothing of other tenants can leak.
+    pub fn render_tenant_metrics(&self, tenant: &str) -> String {
+        let Some(inner) = self.inner.get() else {
+            return String::new();
+        };
+        if let Some(tenants) = inner.revisions.current().value.tenants.as_ref() {
+            tenants.refresh_gauges(&inner.metrics);
+        }
+        inner.metrics.render_prometheus_for_tenant(tenant)
+    }
+
+    /// Report how many objects of `kind` (`route`, `upstream`, `certificate`, `slice`) the
+    /// composer left out of the tenant's configuration (`tenant_excluded_objects`).
+    pub fn record_tenant_excluded(&self, tenant: &str, kind: &str, count: u64) {
+        if let Ok(inner) = self.inner() {
+            inner.metrics.set_tenant_excluded(tenant, kind, count);
+        }
     }
 
     /// True once every listener accepts and the process is not draining.

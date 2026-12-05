@@ -1,6 +1,6 @@
 //! `/healthz`, `/readyz` and a hand-rolled text `/metrics` endpoint (design section 8).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -34,7 +34,14 @@ pub struct Metrics {
     leader: AtomicBool,
     ready: AtomicBool,
     ack_lag: Mutex<HashMap<String, u64>>,
+    tenancy_policy_invalid: AtomicU64,
+    tenancy_policy_loaded: AtomicBool,
+    /// Gateway -> tenant -> HTTPRoutes refused by tenancy (bounded by gateways x (tenants + 1)).
+    tenant_excluded: Mutex<HashMap<String, BTreeMap<String, u64>>>,
 }
+
+/// Rendered tenant series are bounded regardless of what the translator reports.
+const MAX_TENANT_SERIES: usize = 257;
 
 impl Metrics {
     pub fn observe_reconcile(&self, d: Duration, ok: bool) {
@@ -88,6 +95,28 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(gateway);
+        self.tenant_excluded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(gateway);
+    }
+    pub fn inc_tenancy_policy_invalid(&self) {
+        self.tenancy_policy_invalid.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn set_tenancy_policy_loaded(&self, v: bool) {
+        self.tenancy_policy_loaded.store(v, Ordering::Relaxed);
+    }
+    /// Records, for one Gateway, how many routes of each tenant tenancy refused.
+    pub fn set_tenant_excluded(&self, gateway: &str, per_tenant: &BTreeMap<String, u64>) {
+        let mut g = self
+            .tenant_excluded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if per_tenant.is_empty() {
+            g.remove(gateway);
+        } else {
+            g.insert(gateway.to_string(), per_tenant.clone());
+        }
     }
 
     pub fn render(&self) -> String {
@@ -180,6 +209,46 @@ impl Metrics {
             "1 when this replica holds the Lease.",
             u64::from(self.leader.load(Ordering::Relaxed)),
         );
+        if self.tenancy_policy_loaded.load(Ordering::Relaxed) {
+            g(
+                &mut s,
+                "ferrum_controller_tenancy_policy_loaded",
+                "1 when a multi-tenancy policy is active.",
+                1,
+            );
+            c(
+                &mut s,
+                "ferrum_controller_tenancy_policy_invalid_total",
+                "Policy ConfigMap updates rejected (the last good policy stays in force).",
+                self.tenancy_policy_invalid.load(Ordering::Relaxed),
+            );
+            let mut per_tenant: BTreeMap<String, u64> = BTreeMap::new();
+            for map in self
+                .tenant_excluded
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+            {
+                for (tenant, n) in map {
+                    *per_tenant.entry(tenant.clone()).or_insert(0) += n;
+                }
+            }
+            let _ = writeln!(
+                s,
+                "# HELP ferrum_controller_tenant_excluded HTTPRoutes refused by tenancy (not permitted, host not owned, quota, reference).\n# TYPE ferrum_controller_tenant_excluded gauge"
+            );
+            for (tenant, n) in per_tenant.iter().take(MAX_TENANT_SERIES) {
+                let label: String = tenant
+                    .chars()
+                    .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+                    .take(64)
+                    .collect();
+                let _ = writeln!(
+                    s,
+                    "ferrum_controller_tenant_excluded{{tenant=\"{label}\"}} {n}"
+                );
+            }
+        }
         s
     }
 }
@@ -291,5 +360,44 @@ mod tests {
         assert!(body.contains("le=\"+Inf\"} 2"));
         assert!(body.contains("ferrum_controller_ack_lag_revisions 2"));
         assert!(body.contains("ferrum_controller_leader 1"));
+    }
+
+    #[test]
+    fn f029_tenant_excluded_metric_is_off_without_policy_aggregated_and_bounded() {
+        let m = Metrics::default();
+        let one: BTreeMap<String, u64> = [("acme".to_string(), 2)].into();
+        m.set_tenant_excluded("a/g1", &one);
+        // no policy: no tenancy series at all (single-tenant output unchanged)
+        assert!(!m.render().contains("tenant"));
+        m.set_tenancy_policy_loaded(true);
+        m.set_tenant_excluded(
+            "b/g2",
+            &[("acme".to_string(), 3), ("_unassigned".to_string(), 1)].into(),
+        );
+        let body = m.render();
+        assert!(
+            body.contains("ferrum_controller_tenant_excluded{tenant=\"acme\"} 5"),
+            "{body}"
+        );
+        assert!(body.contains("ferrum_controller_tenant_excluded{tenant=\"_unassigned\"} 1"));
+        assert!(body.contains("ferrum_controller_tenancy_policy_invalid_total 0"));
+        // forgetting a Gateway removes its share
+        m.forget_gateway("b/g2");
+        assert!(
+            m.render()
+                .contains("ferrum_controller_tenant_excluded{tenant=\"acme\"} 2")
+        );
+        // series count is capped even when a bug floods the map with tenants
+        let many: BTreeMap<String, u64> = (0..1000).map(|i| (format!("t{i}"), 1)).collect();
+        m.set_tenant_excluded("c/g3", &many);
+        let series = m
+            .render()
+            .lines()
+            .filter(|l| l.starts_with("ferrum_controller_tenant_excluded{"))
+            .count();
+        assert_eq!(series, MAX_TENANT_SERIES);
+        // label values cannot break the exposition format
+        m.set_tenant_excluded("d/g4", &[("a\"b\nc".to_string(), 1)].into());
+        assert!(!m.render().contains("a\"b"));
     }
 }

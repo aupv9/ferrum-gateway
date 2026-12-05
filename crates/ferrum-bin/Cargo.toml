@@ -18,6 +18,7 @@ kubernetes = ["dep:ferrum-k8s-provider"]
 ferrum-k8s-provider = { path = "../ferrum-k8s-provider", optional = true }
 async-trait.workspace = true
 ferrum-model = { path = "../ferrum-model" }
+ferrum-tenancy = { path = "../ferrum-tenancy" }
 tokio.workspace = true
 ferrum-admin = { path = "../ferrum-admin" }
 ferrum-config = { path = "../ferrum-config" }

@@ -45,6 +45,19 @@ fn check(path: &Path, deep: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Delegated mode keeps tenant slices in the admin persistence directory.
+    if config.tenancy.is_some()
+        && config
+            .admin
+            .as_ref()
+            .is_some_and(|admin| admin.persistence_dir.is_none())
+    {
+        eprintln!(
+            "{}: admin.persistenceDir: required when a tenancy section is configured",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    }
     if deep && let Err(error) = ferrum_config::validate_assets(&config) {
         eprintln!("{}: {error}", path.display());
         return ExitCode::FAILURE;

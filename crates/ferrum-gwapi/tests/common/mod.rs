@@ -226,6 +226,7 @@ pub fn options() -> Options {
         controller_name: ferrum_k8s_contract::CONTROLLER_NAME.to_owned(),
         supported_features: vec![],
         listen_ip: "0.0.0.0".parse().unwrap(),
+        tenancy: None,
     }
 }
 

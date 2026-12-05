@@ -17,6 +17,7 @@ use crate::acks::{self, PodAck, ProgrammedInput};
 use crate::api::{ApiError, Kind, KubeApi};
 use crate::fence::Fence;
 use crate::health::Metrics;
+use crate::policy::PolicyHandle;
 use crate::provision::{self, Objects, Spec, body_hash};
 use crate::status::{self, StatusError, StatusWriter};
 use crate::stores::{
@@ -136,6 +137,8 @@ pub struct Reconciler {
     pub translate_class: ClassTranslator,
     /// Leadership fence: a reconcile is abandoned when the fence closes (`None` = unfenced).
     fence: Option<Arc<Fence>>,
+    /// Multi-tenancy policy (`None` = tenancy off, the v0.3 translation).
+    policy: Option<Arc<PolicyHandle>>,
     state: Mutex<HashMap<ObjectKey, GwState>>,
 }
 
@@ -164,7 +167,30 @@ impl Reconciler {
             translate_gateway: Arc::new(|v, k, o| ferrum_gwapi::translate_gateway(v, k, o)),
             translate_class: Arc::new(ferrum_gwapi::translate_class),
             fence: None,
+            policy: None,
             state: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Translates in delegated multi-tenant mode with the (hot-reloadable) policy.
+    pub fn with_policy(mut self, policy: Arc<PolicyHandle>) -> Self {
+        self.set_policy(policy);
+        self
+    }
+
+    pub fn set_policy(&mut self, policy: Arc<PolicyHandle>) {
+        self.policy = Some(policy);
+    }
+
+    /// Translator options with the current policy applied.
+    fn current_opts(&self) -> std::borrow::Cow<'_, Options> {
+        match &self.policy {
+            None => std::borrow::Cow::Borrowed(&self.opts),
+            Some(p) => {
+                let mut o = self.opts.clone();
+                o.tenancy = Some(p.current());
+                std::borrow::Cow::Owned(o)
+            }
         }
     }
 
@@ -252,7 +278,7 @@ impl Reconciler {
             round += 1;
             let (outcome, misses) = {
                 let view = StoreView::new(self.stores.clone(), self.secret_cache.clone());
-                let o = (self.translate_gateway)(&view, gw, &self.opts);
+                let o = (self.translate_gateway)(&view, gw, &self.current_opts());
                 (o, view.take_misses())
             };
             if misses.is_empty() || round >= MAX_TRANSLATE_ROUNDS {
@@ -307,6 +333,10 @@ impl Reconciler {
             return self.release(gw).await;
         }
         self.index.set_deps(gw, outcome.deps.clone());
+        self.metrics.set_tenant_excluded(
+            &format!("{}/{}", gw.namespace, gw.name),
+            &outcome.tenant_excluded,
+        );
         self.sweep_secrets();
 
         let Provisioned {
@@ -863,8 +893,8 @@ fn filter_invalid_routes(
         };
         let before = cfg.routes.len();
         for key in &inv.routes {
-            let prefix = format!("{}/{}/", key.namespace, key.name);
-            cfg.routes.retain(|r| !r.id.starts_with(&prefix));
+            cfg.routes
+                .retain(|r| validate::route_key(r).as_ref() != Some(key));
             excluded.insert(key.clone(), sanitize_message(&inv.message, 256));
         }
         if cfg.routes.len() == before {
@@ -973,6 +1003,7 @@ mod tests {
             limits: Default::default(),
             admin: None,
             telemetry: None,
+            tenancy: None,
         }
     }
 
@@ -1062,6 +1093,7 @@ mod tests {
             },
             config,
             assets,
+            tenant_excluded: Default::default(),
         }
     }
 
@@ -1093,6 +1125,7 @@ mod tests {
                 controller_name: CONTROLLER.into(),
                 supported_features: vec![],
                 listen_ip: std::net::IpAddr::from([0, 0, 0, 0]),
+                tenancy: None,
             },
             Settings {
                 image: "ferrum:test".into(),
@@ -1651,6 +1684,86 @@ mod tests {
             .peek(Kind::HttpRoute, Some(NS), "r1")
             .unwrap_or_default();
         assert_eq!(r["status"]["parents"], json!([foreign]));
+    }
+
+    fn test_policy(max_routes: usize) -> ferrum_model::TenancyConfig {
+        serde_json::from_value(json!({
+            "tenants": [{"id": "acme", "hosts": ["acme.example.com"],
+                         "gateways": ["apps/web"],
+                         "budgets": {"maxRoutes": max_routes}}],
+            "platformNamespaces": ["apps"]
+        }))
+        .expect("policy")
+    }
+
+    #[tokio::test]
+    async fn fr17_policy_reaches_the_translator_and_follows_hot_reloads() {
+        let mut h = start();
+        let seen: Arc<Mutex<Vec<Option<usize>>>> = Arc::default();
+        let (seen2, plan) = (seen.clone(), h.plan.clone());
+        h.rec.translate_gateway = Arc::new(move |view, _k, o| {
+            seen2
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(o.tenancy.as_ref().map(|t| t.tenants[0].budgets.max_routes));
+            let p = plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            outcome_for(&p, view)
+        });
+        // without a policy handle the translator sees tenancy: None (v0.3)
+        h.rec.reconcile_gateway(&gw_key()).await.expect("first");
+        assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), vec![None]);
+        // with a policy handle every translation sees the current policy
+        let handle = Arc::new(crate::policy::PolicyHandle::new(
+            test_policy(7),
+            h.rec.metrics.clone(),
+        ));
+        h.rec.set_policy(handle.clone());
+        h.rec.reconcile_gateway(&gw_key()).await.expect("second");
+        let cm: k8s_openapi::api::core::v1::ConfigMap = serde_json::from_value(json!({
+            "metadata": {"name": "p", "namespace": "ferrum-system"},
+            "data": {"tenancy.yaml": "tenants: [{id: acme, hosts: [acme.example.com], gateways: ['apps/web'], budgets: {maxRoutes: 9}}]\nplatformNamespaces: [apps]\n"}
+        }))
+        .expect("cm");
+        assert!(handle.apply(&cm, false));
+        h.rec.reconcile_gateway(&gw_key()).await.expect("third");
+        let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(seen, vec![None, Some(7), Some(9)]);
+    }
+
+    #[tokio::test]
+    async fn fr17_tenancy_reasons_are_written_to_route_status_and_counted() {
+        let mut h = start();
+        seed_route(&mut h, "r1", json!([]));
+        let plan = h.plan.clone();
+        set_plan(&h, |p| p.routes = vec!["r1".into()]);
+        h.rec.translate_gateway = Arc::new(move |view, _k, _o| {
+            let p = plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut out = outcome_for(&p, view);
+            for r in &mut out.routes {
+                r.parents[0].conditions[0] = cond("Accepted", false, "TenantQuotaExceeded");
+                r.parents[0].conditions[1] = cond("ResolvedRefs", false, "RefNotPermitted");
+            }
+            out.tenant_excluded.insert("acme".into(), 1);
+            out
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        let r = h
+            .api
+            .peek(Kind::HttpRoute, Some(NS), "r1")
+            .unwrap_or_default();
+        let conds = &r["status"]["parents"][0]["conditions"];
+        assert_eq!(conds[0]["reason"], "TenantQuotaExceeded");
+        assert_eq!(conds[0]["status"], "False");
+        assert_eq!(conds[1]["reason"], "RefNotPermitted");
+        let rendered = h.rec.metrics.render();
+        // metrics are only rendered while a policy is active
+        assert!(!rendered.contains("ferrum_controller_tenant_excluded"));
+        h.rec.metrics.set_tenancy_policy_loaded(true);
+        let rendered = h.rec.metrics.render();
+        assert!(
+            rendered.contains("ferrum_controller_tenant_excluded{tenant=\"acme\"} 1"),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]
