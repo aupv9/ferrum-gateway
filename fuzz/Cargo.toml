@@ -1,0 +1,91 @@
+[package]
+name = "ferrum-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a member of the root workspace: own Cargo.lock, built only by `cargo +nightly fuzz` (see
+# docs/fuzzing.md and tests/fuzz/run.sh).
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+base64 = "0.22"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+http = "1"
+openssl = "0.10"
+serde_json = "1"
+ferrum-admin = { path = "../crates/ferrum-admin" }
+ferrum-config = { path = "../crates/ferrum-config" }
+ferrum-gwapi = { path = "../crates/ferrum-gwapi" }
+ferrum-k8s-contract = { path = "../crates/ferrum-k8s-contract" }
+ferrum-model = { path = "../crates/ferrum-model" }
+ferrum-policy = { path = "../crates/ferrum-policy" }
+ferrum-router = { path = "../crates/ferrum-router" }
+ferrum-tenancy = { path = "../crates/ferrum-tenancy" }
+
+[profile.release]
+debug = 0
+# Keep arithmetic overflow checks and debug assertions: they are bugs worth finding.
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "config_parse"
+path = "fuzz_targets/config_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tenant_slice"
+path = "fuzz_targets/tenant_slice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "router_match"
+path = "fuzz_targets/router_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "host_authority"
+path = "fuzz_targets/host_authority.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gwapi_translate"
+path = "fuzz_targets/gwapi_translate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "k8s_contract"
+path = "fuzz_targets/k8s_contract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_verify"
+path = "fuzz_targets/jwt_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "admin_body"
+path = "fuzz_targets/admin_body.rs"
+test = false
+doc = false
+bench = false

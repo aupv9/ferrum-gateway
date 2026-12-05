@@ -907,6 +907,7 @@ dependencies = [
  "ferrum-upstream",
  "h2",
  "http",
+ "openssl",
  "pingora",
  "proptest",
  "socket2",

@@ -132,6 +132,8 @@ def config(http_port, https_port, up, bad=None, ca=None, cert=None, key=None, li
         {"id": "slow", "pathPrefix": "/slow", "upstream": "up", "timeoutMs": 500},
         {"id": "dribble", "pathPrefix": "/dribble", "upstream": "up", "timeoutMs": 1000},
         {"id": "big", "pathPrefix": "/big", "upstream": "up", "timeoutMs": 1000},
+        {"id": "perip", "pathPrefix": "/perip", "upstream": "up",
+         "rateLimit": {"requestsPerSecond": 1, "burst": 2, "key": "clientIp"}},
     ]
     upstreams = [{"id": "up", "endpoints": [{"address": f"{HOST}:{up}", "weight": 1}]}]
     if bad:
@@ -348,6 +350,8 @@ def main(binary):
                 limits(up, http_port)
                 upstream_tls(bad, http_port)
                 slowloris(http_port, metrics)
+                f031_keepalive_survives_header_budget(http_port, metrics)
+                f031_client_ip_is_per_connection(http_port)
                 deadlines(up, http_port, https_port, ca, metrics)
                 unrouted_accounting(http_port, metrics)
 
@@ -598,6 +602,70 @@ def unrouted_accounting(port, metrics):
     text = fetch(metrics, "/metrics")
     assert 'route="<unmatched>",method_class="read",status_class="4xx"' in text, text
     print("PASS unrouted request accounted in metrics")
+
+
+def f031_keepalive_survives_header_budget(port, metrics):
+    """F-031: a connection that keeps sending requests must outlive FERRUM_HEADER_TIMEOUT_MS (700 ms here).
+
+    Regression: the accept loop never recorded the peer, so the per-connection monitor never saw a
+    request and closed every connection at the header budget.
+    """
+    before = counter(metrics, "header_timeouts_total")
+    request = b"GET /echo HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    started = monotonic()
+    served = 0
+    with socket.create_connection((HOST, port), timeout=3) as connection:
+        while monotonic() - started < 2.4:
+            connection.sendall(request)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = connection.recv(65536)
+                assert chunk, f"keep-alive connection closed after {monotonic() - started:.2f}s, {served} requests"
+                data += chunk
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = next(int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length"))
+            while len(body) < length:
+                body += connection.recv(65536)
+            assert head.startswith(b"HTTP/1.1 200"), head
+            served += 1
+            sleep(0.3)
+    assert served >= 6
+    assert counter(metrics, "header_timeouts_total") == before, "active connection counted as a header timeout"
+    print(f"PASS f031 keep-alive connection served {served} requests across 3x the header budget")
+
+
+def f031_client_ip_is_per_connection(port):
+    """F-031: key=clientIp must bucket by the real peer, not share one bucket (client_addr() was None)."""
+    try:
+        sources = []
+        for address in ("127.0.0.1", "127.0.0.2"):
+            probe = socket.socket()
+            probe.bind((address, 0))
+            probe.close()
+            sources.append(address)
+    except OSError:
+        print("SKIP f031 clientIp two-source check (no second loopback address on this host)")
+        return
+
+    def burst(source, count):
+        codes = []
+        for _ in range(count):
+            with socket.socket() as connection:
+                connection.bind((source, 0))
+                connection.settimeout(3)
+                connection.connect((HOST, port))
+                connection.sendall(b"GET /perip HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                data = b""
+                while chunk := connection.recv(65536):
+                    data += chunk
+            codes.append(int(data[9:12]))
+        return codes
+
+    first = burst(sources[0], 3)
+    second = burst(sources[1], 2)
+    assert first[:2] == [200, 200] and first[2] == 429, first
+    assert second == [200, 200], f"second client shared the first client's bucket: {second}"
+    print("PASS f031 clientIp rate limit buckets each source address separately")
 
 
 if __name__ == "__main__":

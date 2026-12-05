@@ -1,0 +1,1 @@
+Bearer a.b.c{"alg":"HS512","kid":"k"}{"iss":"iss","aud":["aud","x"],"sub":"u","exp":1800000001,"nbf":1799999990}{"keys":[]}

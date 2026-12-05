@@ -1,0 +1,1 @@
+eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3MifQ.AAAA{"alg":"HS256","typ":"JWT"}{"iss":"iss","aud":"aud","sub":"u","exp":1900000000}{"keys":[{"kty":"oct","kid":"1","k":"AAAA"}]}

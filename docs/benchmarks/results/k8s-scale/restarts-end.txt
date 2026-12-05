@@ -1,0 +1,3 @@
+ferrum-controller-66cd8b7b95-cnb57 restarts=4
+ferrum-controller-66cd8b7b95-nvjx2 restarts=4
+fg-scale-d1b60a5c-79985bbd57-txr7q restarts=0

@@ -2,14 +2,14 @@
 
 Audience: product owner. Scope: PRD FR-01..FR-17 (v0.1, v0.2, v0.3, v0.4-alpha; FR-17 is section 7). Sections 1-5 were run locally on macOS (aarch64) against
 `target/debug/ferrum`; section 6 (FR-16) ran against a k3d cluster named `ferrum` (k3s v1.35.11 in Docker on colima,
-Ubuntu VM). Partial Linux evidence (a QEMU amd64 run at the pre-hardening commit 1b2b848) and indicative local benchmarks exist: see [release.md](release.md) and [benchmarks/local-indicative.md](benchmarks/local-indicative.md). No dedicated-host benchmark, 72 h soak or post-hardening cluster run exists yet; see "Not done" and section 3d.
+Ubuntu VM). Partial Linux evidence (a QEMU amd64 run at the pre-hardening commit 1b2b848) and indicative local benchmarks exist: see [release.md](release.md) and [benchmarks/local-indicative.md](benchmarks/local-indicative.md). Single-host indicative scale, fuzzing and churn-soak evidence is in section 13 ([benchmarks/local-scale.md](benchmarks/local-scale.md), [benchmarks/k8s-scale.md](benchmarks/k8s-scale.md), [fuzzing.md](fuzzing.md)). No dedicated-host benchmark or 72 h soak exists yet; see "Not done" and sections 3d and 13.
 
 ## 1. One-shot gate
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked          # 689 tests (682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
+cargo test --workspace --all-features --locked          # 704 tests on the final tree of section 13 (689 before the F-031 tests; 682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
 cargo build -p ferrum-bin --locked --examples   # no-op: the pingora_spike binary comes from the workspace build
 cd tests/integration
 for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
@@ -33,7 +33,7 @@ cd ../pilot && python3 -B tenant_pilot.py ../../target/debug/ferrum         # AL
 | FR-04 | TLS and SNI | Met | Upstream verify (untrusted CA, wrong host rejected): `pingora_smoke.py`, `security_suite.py`. SNI selection (exact, wildcard, default, no SNI, `strictSni`), h2 via ALPN on selected contexts, in-place certificate rotation by SIGHUP and by admin PUT/rollback with an established connection surviving, rejected invalid replacement with old certs kept: `tls_sni_smoke.py`. Unit: `ferrum-config` `tls_certificates` (14), `ferrum-proxy` `tls::tests` (4). Rollback restores the retained validated certificates and refuses ones that expired meanwhile (`fr04_review_rollback_*`). Admin mTLS exists (section 3c/3d); rotation of the admin mTLS listener certificate is not hot. Gaps: no post-hardening Linux run |
 | FR-05 | Weighted RR and least-active balancing | Met | `ferrum-upstream` tests (`distributes_ten_thousand_requests_one_to_three`, `select_excluding_finds_low_weight_endpoint`); `standalone_smoke.py`; `policy_smoke.py` |
 | FR-06 | Active/passive health checks | Met | `health_smoke.py` |
-| FR-07 | Timeouts, slowloris, connection/handshake budgets | Met locally | `security_suite.py`, `failure_smoke.py` (connection cap), `ferrum-proxy` budget tests. Linux / 10k-connection evidence missing |
+| FR-07 | Timeouts, slowloris, connection/handshake budgets | Met locally | `security_suite.py`, `failure_smoke.py` (connection cap), `ferrum-proxy` budget tests. Linux arm64 evidence (12.6) and indicative 10k/20k/50k/100k held-connection runs (section 13, with the pre-F-031 timeout workaround for the connection runs); no dedicated-host evidence |
 | FR-08 | Safe retry with budget | Met (this round) | `retry_smoke.py`: GET retried past a refused endpoint, POST never replayed, `budgetPercent` bounds retries; unit `retry_budget_follows_budget_percent`. PUT/DELETE with an empty body are also replayed (RFC 9110 idempotent). Round 3 (section 12): retry floor buckets per distinct rate, budget carried across reloads, no budget spent on a retry that cannot fit the deadline; units `fr08_retry_floor_buckets_are_independent_per_rate`, `fr08_retry_budget_survives_a_pool_recompile`, `fr08_backoff_longer_than_deadline_does_not_spend_budget`; `retry_smoke.py` (6 PASS), `v03_routes_smoke.py` (accounting) |
 | FR-09 | Atomic reload, last-known-good | Met | `ferrum-config` revision tests; `failure_smoke.py`; `admin_smoke.py` |
 | FR-10 | Graceful drain | Met | `lifecycle_smoke.py` check_shutdown; `failure_smoke.py` SIGTERM case |
@@ -149,7 +149,7 @@ Previously open items (3, 3b, 3c, 5), status now:
 | Intermittent `security_suite` `connection_budget`/`limits` on Linux; `fr15` under QEMU amd64 | **Remaining** (test-assumption issues, documented) |
 | Reload/TLS publish-swap window | Documented residual (microseconds, under the writer mutex) |
 | Extended features (19), `GatewayInfrastructure` | Closed: implemented and claimed (section 8) |
-| 72 h soak, dedicated-host benchmarks ([benchmarks/local-indicative.md](benchmarks/local-indicative.md) is indicative only) | **Remaining** |
+| 72 h soak, dedicated-host benchmarks ([benchmarks/local-indicative.md](benchmarks/local-indicative.md) is indicative only) | **Remaining**. Indicative single-host evidence now exists (section 13): 1 h k8s churn soak, local scale runs |
 | Multi-arch image, cosign sign/verify, image SBOM, registry publishing ([release.md](release.md)) | **Remaining** (scripts and CI written, not executed) |
 
 ## 4. Quick-start demo (5 minutes)
@@ -233,9 +233,9 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 ## 5. Not done / out of scope
 
 - **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Per-tenant connection caps exist for tenant-dedicated listeners (per listener and, since section 12, a tenant-wide `budgets.maxConnections` across all of a tenant's dedicated listeners; CLOSED for standalone dedicated listeners). Still not done: a connection bound for Kubernetes delegated tenants on shared listeners (a connection cannot be attributed to a tenant before routing), tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
-- **72-hour soak**: only ~36 min partial runs (no RSS growth seen, inconclusive); the 72 h run is pending.
-- **Linux and benchmark evidence**: Linux arm64 (native container) full gate `GATE-OK` on the round-3 tree, with the tenant, security and `failure_smoke` suites passing 3x there (section 12.6); amd64 only via CI (never run). Indicative local benchmark only (`docs/benchmarks/local-indicative.md`); no dedicated-host benchmarks, no 10k-connection test.
-- **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. No fuzzing campaign (only proptests).
+- **72-hour soak**: NOT done. Evidence so far is ~36 min partial runs plus a 1 h endpoint-churn soak on k3d at 1100 routes (section 13.3; controller and data-plane memory flat, but it started at the high-water mark and the traffic was 4.85 req/s, so it is control-plane stability evidence only). The 72 h run on a dedicated host is pending.
+- **Linux and benchmark evidence**: Linux arm64 (native container) full gate `GATE-OK` on the round-4 tree (704 tests), with the tenant, security and `failure_smoke` suites passing 3x there and the F-031 clientIp case passing (section 13.8; round 3 in section 12.6); amd64 only via CI (never run). No dedicated-host benchmarks and no NGINX-relative measurement. 10k / 20k / 50k / 100k concurrent connections were held 3 of 3 times on one laptop-plus-VM host (indicative, `docs/benchmarks/local-scale.md`, section 13.2); idle RSS, 1k-route apply, error rate and a rate sweep are measured on that host only. The PRD NGINX-relative targets and anything needing dedicated hosts remain NOT MEASURED.
+- **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. Fuzzing (F-015): 8 cargo-fuzz targets, 10 min each, about 26.6M executions from seed corpora, zero product findings; single run, unpinned runner toolchain, no dictionaries, harness not mutation tested (section 13.1, `docs/fuzzing.md`). It does not establish absence of bugs. Header handling and admin HTTP framing are not fuzz-reachable (only proptests and smoke suites).
 - **Admin**: done (see 3c).
 - **Policy**: no distributed rate limiting (local only).
 - **Protocols**: no gRPC to TLS upstream, no gRPC-Web, no RFC 8441, no HTTP/3.
@@ -246,7 +246,7 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
     RetryCodes, RetryConnectionError, BackendTimeout and GRPCRoute are CLAIMED (31 names, see the FR-16 row and the
     round-1 evidence below). Mirror drop/failure counters are not exported as Prometheus metrics.
   - Config reload counter, whole-config validation and fencing: done in code (3c, 3d); k8s smoke and Core 40/40 re-run green (3e).
-  - 1k-route / 1k-Gateway soak and any multi-node or multi-arch run (only arm64 k3d was used).
+  - 1k-Gateway soak and any multi-node or multi-arch run (only arm64 k3d was used). The 1k-route case is partly evidenced (section 13.3: 1000 and 5000 HTTPRoutes applied, 1100-route churn soak for 1 h); the PRD's 1 s config-apply target is NOT demonstrated end to end on Kubernetes (21 s for 1000 routes, API-server dominated), only locally (section 13.2).
   - Multi-arch image publishing and a real registry: the image is built locally (native arch) and imported into k3d.
   - Real cloud load-balancer addresses: Gateway `status.addresses` is the Service ClusterIP only.
   - TLSRoute/TCPRoute, GAMMA/mesh profile, several GatewayClasses per controller.
@@ -550,3 +550,104 @@ Reports `123920` (the pre-claim 24-feature baseline) and `125041`/`125216` (roun
 | Conformance, two more consecutive full runs | GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0; GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0 (`ferrum-20261205-151104.yaml`, `ferrum-20261205-151240.yaml`) |
 | Linux arm64 gate on this working tree (`tests/linux/run.sh gate arm64`, kernel 6.8.0-117, rustc 1.98.1) | `GATE-OK`: fmt, clippy, `cargo test` 702 passed / 0 failed, build, the gate's python suites, security_suite, pingora, v03_routes |
 | Linux arm64, extra suites via `tests/linux/run.sh exec` | failure_smoke 6 PASS x3, tenant_listener_smoke 35 PASS x3, security_suite 18 PASS x3, tenant_isolation 90, tenant_ssrf 40, tenant_security 97, tenant_pilot, admin_hardening 8, retry 6: all rc=0; volumes/images removed afterwards (`run.sh clean`) |
+
+## 13. Round 4: fuzzing campaign, local and Kubernetes scale evidence, F-031, review fixes (2026-12-05)
+
+Everything in this section is single-host and INDICATIVE: a macOS laptop (Apple M4, 10 cores, 24 GiB) with a colima Linux VM (6 vCPU, 11.7 GiB, native arm64). The load generator,
+gateway and upstream share that machine. These are not dedicated-host benchmarks, are not comparable with production, and no NGINX comparison was measured (NGINX was only the fixture upstream).
+
+### 13.1 Fuzzing campaign (F-015, `docs/fuzzing.md`)
+
+cargo-fuzz, libFuzzer with AddressSanitizer, 10 min per target (`-timeout=10`, 2048 MB rss limit), seeds in `fuzz/corpus/`, runner `tests/fuzz/run.sh`, native arm64 Linux container, nightly rustc 1.102.0 (2026-12-04).
+
+| Target | Executions | Duration | Crashes / findings | Fixes |
+|---|---:|---|---|---|
+| `admin_body` | 1,038,897 | 600 s target (wall about 949-1044 s, see note) | 0 | none needed |
+| `config_parse` | 329,392 | same | 0 | none needed |
+| `gwapi_translate` | 182,349 | same | 0 | none needed |
+| `host_authority` | 16,225,630 | 601 s | 0 | none needed |
+| `jwt_verify` | 3,435,311 | 601 s | 0 | none needed (an earlier crash was a harness bug, fixed before the campaign) |
+| `k8s_contract` | 1,961,380 | 601 s | 0 | none needed |
+| `router_match` | 3,257,440 | 601 s | 0 | none needed |
+| `tenant_slice` | 126,466 | 601 s | 0 | none needed |
+| total | 26,556,865 | | 0 | no `f015_*` regression tests (nothing to reproduce) |
+
+Caveats: zero findings means only about 10 minutes per target from seeds. The three slow-unit runs (`Slowest unit: 900 s`) are an unexplained anomaly (probably a VM clock stall, UNVERIFIED because `-timeout=10` should have flagged a real 900 s unit). The runner image is not pinned (floating base, nightly and cargo-fuzz), so the exact toolchain cannot be rebuilt; no dictionaries; the grown corpus is discarded; the harness was not mutation tested. Header handling and admin HTTP framing are not fuzz-reachable. Not run again after the F-031 change because transport.rs is not reachable from any target.
+
+### 13.2 Local scale results versus each PRD target (`docs/benchmarks/local-scale.md`, commit 6fe9a74 plus F-031 for the re-measurement)
+
+| PRD target | Result (indicative, 2 gateway cores) | Verdict | Caveats |
+|---|---|---|---|
+| 10k concurrent connections | 10,000 of 10,000 alive x3, 0 errors, RSS peak 244-245 MiB | MET (indicative) | ran with `FERRUM_HEADER_TIMEOUT_MS=120000` (pre-F-031 workaround) and was NOT re-run after the fix |
+| 100k concurrent connections (stretch) | 100,000 of 100,000 held x3, 0 errors, RSS 2.2 GiB, about 200k gateway fds; 20k and 50k also held | MET (indicative), ceiling not found | same workaround, not re-run; needs ulimit above about 200k and one listener port per 30k connections; not tested above 100k |
+| Idle RSS <= 50 MiB | 22.4 MiB minimal (26.2 MiB with 1000 routes), 3 starts | MET | after 33 applies of 1000 routes RSS was 57-78 MiB: retention versus leak is undetermined |
+| Config apply p99 <= 1 s at 1k routes | admin PUT p99 (= max, n=30) 28.7-32.1 ms; file rename + SIGHUP 29.9-31.5 ms; 180 applies, 0 failures | MET (indicative) | standalone only, excludes distribution; on Kubernetes the end-to-end figure is 21 s and the data-plane share is not separable (13.3) |
+| Error rate < 0.1% | PRE-FIX: 0.0105-0.0134% in the plain 300 s runs but 0.11-0.25% in the TLS sweep (target not met at default config). POST-FIX (3 x 300 s, 2000 rps, 200 conns, default timeouts): 0 lost requests of 600,779 each; sweep 0 errors in all 10 steps | MET (indicative) after F-031 | the earlier MET claim excluded about 6k idle gateway closes per run; those were part of bug F-031. About 579 per run of deliberate recycling after 1000 requests per connection remain (not errors, no request lost). Sweep post-fix is 1 repetition |
+| p99 <= 1.10x NGINX, throughput >= 0.90x, CPU/req <= 1.10x | not measured | NOT MEASURED | no identically configured NGINX proxy was run |
+| 72 h soak, no monotonic memory growth | not run | NOT MEASURED | needs a dedicated host and 72 h |
+| Dedicated Linux hosts | laptop plus VM | NOT MEASURED | generator, gateway and upstream share one machine |
+
+Latency: the reported p50/p99 (about 2 ms p99 at every level) sit on the load generator's own timer floor (dispatch-lag p99 about 1.5 ms), so they do not describe gateway latency and level-to-level differences are not interpretable.
+The TLS "saturates between 24k and 32k" statement in the first write-up was withdrawn: those steps were flagged generator-limited. Rate sweep (post-fix, 1 run, 30 s steps): offered 1k-12k rps all achieved within 0.1%, 0 errors; gateway CPU about 183 down to 50 us/req (TLS off) and 215 down to 54 us/req (TLS on). Commands and raw JSON: `docs/benchmarks/local-scale.md`, `docs/benchmarks/results/local-scale/` (pre-fix) and `results/local-scale-postfix/`.
+
+### 13.3 Kubernetes scale and churn soak (`docs/benchmarks/k8s-scale.md`, k3d 1 server + 2 agents in colima)
+
+| Item | Result | Caveat |
+|---|---|---|
+| 1000 HTTPRoutes (2000 compiled routes) | `kubectl apply` 19.3 s, all Accepted+ResolvedRefs 21.1 s, last route serving 21.5 s; 4000 routes: 42 s | API-server dominated; the 1 s apply target is NOT demonstrated end to end; 24 of 26 controller reconciles in the burst were <= 1 s, 2 were 1-5 s |
+| Route cap | 5000 HTTPRoutes (10,000 compiled) Programmed; 5001 NACKed ("expected at most 10000 routes"), last good revision kept, self-recovered about 35 s after removal | the cap NACKs the whole Gateway, so one extra route from any namespace freezes all other updates until removed; the Secret byte cap (1,000,000 B) was not reached for this route shape and was not exercised for heavier shapes |
+| Memory | data plane 68 Mi at 1000 routes, 248 Mi at 5000; controller leader 142 Mi at 5000, 230 Mi retained at 1100 after shrinking | not released after shrink; root cause not investigated |
+| Controller OOM | both replicas OOMKilled at the old 256Mi limit during the 5k-8k phases | mitigated by raising the chart default to request 128Mi / limit 1Gi; the 1Gi figure is a guess not validated at the 10,000-route cap |
+| 1 h churn soak (10 changes/s, 36,001 changes, 1100 routes) | 0 API errors, 9509 reconciles with 0 errors, 7562 Secret revisions, 0 NACKs, 0 restarts; 17,751 OK and 4 x 503 (harness warm-up artifact, first 3 s); controller 230-231 Mi flat, data plane VmRSS flat after the first 12 min | control-plane stability only: the endpoint set can never contain a dead address by construction, traffic is one sequential curl loop at about 4.85 req/s that only checks for 200, convergence delay was not measured, the soak began at the memory high-water mark, and the reload counter (8302) is cumulative since pod start |
+
+### 13.4 F-031 (found by the scale lane)
+
+The custom accept loop (`crates/ferrum-proxy/src/transport.rs`) never set Pingora's socket digest, so `Session::client_addr()` was `None` on the real data path. Effects: every keep-alive connection was closed at `FERRUM_HEADER_TIMEOUT_MS`
+(per-connection accounting never saw a request), and `clientIp` rate limiting and any per-IP policy shared one bucket across all clients. Fix: the digest is set with the accepted peer before the TLS handshake. Evidence after the fix: the 3 x 300 s error runs above, plus `security_suite.py` `f031_keepalive_survives_header_budget`.
+
+### 13.5 Review-fix table (independent review of the round-4 tree)
+
+| Finding | Severity | Disposition |
+|---|---|---|
+| TLS saturation conclusion rested on generator-limited steps | medium | Fixed (docs): conclusion withdrawn, flags quoted, only "0 errors up to 24k/32k offered" kept |
+| Error-rate MET verdict unsupported by its own data; idle drops excluded and unexplained | medium | Fixed: error and sweep runs RE-MEASURED after F-031 (0 errors, default timeouts, 3 x 300 s plus a sweep); verdict split into pre-fix NOT MET and post-fix MET (indicative); the residual idle drops are explained by `keepalive_request_limit = 1000` (`crates/ferrum-proxy/src/lib.rs:1665`) |
+| Latencies dominated by generator dispatch lag | low | Fixed (docs): generator floor section added; gateway-added latency stated only as the difference against the direct baseline, with the caveat |
+| ACCEPTANCE stale (10k, fuzzing, links), k8s-scale says no product edits | low | Fixed: sections 5, 2 (FR-07), the header and this section updated; k8s-scale.md now records the chart change |
+| F-031 had no Rust test; clientIp test SKIPs on macOS; TLS path not covered | medium | Fixed: `transport::tests::f031_plain_accept_records_peer_in_socket_digest` and `f031_tls_accept_records_peer_in_socket_digest` (real accept loop, real TLS handshake with a self-signed certificate, assert the application sees the client address). Verified to FAIL when the `set_socket_digest` call is removed. These run in `cargo test` on macOS. The Python clientIp case still SKIPs on macOS (needs 127.0.0.2) and has not been run on Linux in this round |
+| Churn soak cannot detect stale endpoints; closed-loop 5 req/s; reload counter cumulative | medium | Fixed (docs): limits stated in k8s-scale.md and 13.3; the 7562 soak revisions are separated from the cumulative counter. No change to the soak itself (a correctness-checking churn soak is listed under not done) |
+| "1 MiB Secret limit not binding" claim is shape-specific; real cap is 1,000,000 B; cap blast radius | low | Fixed (docs): claim restated, blast radius documented |
+| Fuzz reproducibility and the slow-unit stall | low (PLAUSIBLE) | Partly accepted: both limits documented in `docs/fuzzing.md`. Not changed: pinning the runner needs a toolchain digest that cannot be verified retroactively, and a 10-minute-per-target campaign is by nature not exhaustive; a claim is not made beyond that |
+| Controller 1Gi limit not derived or validated at the cap | low | Accepted as a documented mitigation; not validated at 10,000 routes (needs a long cluster run), see not done |
+
+### 13.6 Results on the final tree
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | 704 passed, 0 failed, 53 suites (702 plus the two F-031 tests) |
+| Python suites against `target/debug/ferrum` | all rc=0: standalone 3, health 9, failure 6, lifecycle 4, policy 10, admin 14, admin_hardening 8, otel 7, retry 6, tls_sni 13, v03_routes 24, tenant_isolation 90, tenant_ssrf 40, tenant_listener 35, helm_ack_policy, security_suite 19 PASS + 1 SKIP (clientIp, macOS), tenant_security 97, tenant_pilot 37 |
+| Product binary | unchanged by this round (the F-031 fix was already in the image built before; this round adds only `#[cfg(test)]` code and a dev-dependency), so the image was not rebuilt, and k8s smoke a-q (136/0 on the F-031 image) and the two conformance runs (HTTP Core 40/0/0 + Extended 33/0/0, GRPC Core 17/0/0 + Extended 2/0/0; reports `ferrum-20261205-212300.yaml`, `ferrum-20261205-212435.yaml`) from the previous round stand |
+| Post-fix scale re-measurement | 3 x 300 s errors and 1 sweep, image `ferrum-gateway:dev` (sha256 `06f7f1c0...`), binary `b64943c4...`; resources removed afterwards |
+
+### 13.7 Not done (carried forward)
+
+- 72 h soak, dedicated-host runs, NGINX-relative measurements, amd64 runs.
+- Connection levels were not re-run after F-031 (they used the timeout workaround); no connection ceiling above 100k; per-client idle upstream connection pairing (2 fds per client connection) and the upstream pool bound are not investigated.
+- RSS after repeated applies (57-78 MiB versus 26 MiB idle): retention or leak undetermined. Controller and data-plane memory at 5k+ routes not profiled; the 1Gi chart limit is unvalidated at the 10,000-route cap.
+- A churn soak that verifies endpoint correctness and convergence time under concurrent load; a Secret-size-bound test with a heavy route shape; the route-cap blast radius (one extra route NACKs the Gateway) is documented, not changed.
+- fd exhaustion reaching clients as HTTP 400 (observation, not re-verified). The Python `f031_client_ip_is_per_connection` now passes on Linux (13.8) but was not run against the pre-fix binary there (the Rust F-031 tests were).
+- Fuzzing: longer runs (hours per target), dictionaries, pinned runner toolchain, mutation testing of the harness.
+- The sweep re-measurement was one repetition, 30 s steps, not the TDD section 16 protocol (60 s warmup, 180 s windows, 5 repetitions).
+
+### 13.8 Lead verification (re-run by the lead on the final tree, 2026-12-05)
+
+| Check | Result |
+|---|---|
+| Host gate | `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` clean; `cargo test --workspace --all-features --locked` 704 passed, 0 failed (53 suites) |
+| F-031 Rust tests mutation check | with `stream.set_socket_digest(digest)` replaced by a no-op, both `transport::tests::f031_*` FAIL (2 failed); restored, both pass |
+| Python suites (macOS, `target/debug/ferrum`) | all rc=0: standalone, health, failure, lifecycle, policy, retry, admin, admin_hardening, otel, tls_sni, v03_routes, tenant_isolation (89), tenant_ssrf (39), tenant_listener (34), pingora_smoke, helm_ack_policy, security_suite (f031 keep-alive PASS, clientIp SKIP: no 127.0.0.2 on macOS), tenant_security (96), tenant_pilot (37) |
+| Image | `tests/conformance/build-images.sh --only ferrum` rebuilt from the final tree: the release `ferrum` and `ferrum-controller` layers were byte-identical (cached) to the F-031 image, image `sha256:44ee28b9...` (manifest-list id; the post-fix benchmark quoted the `06f7f1c0...` id of the same 21:15 build). Its `/usr/local/bin/ferrum` sha256 is `b64943c4...`, the binary the post-fix scale runs in 13.2 measured. This confirms the Fix round changed only test code |
+| Kubernetes | `tests/conformance/install.sh` (controller now request 128Mi / limit 1Gi), controllers rolled, `tests/k8s/run.sh` a-q `passed=136 failed=0` |
+| Conformance | two consecutive full runs, both rc 0: GATEWAY-HTTP Core 40/0/0, Extended 33/0/0; GATEWAY-GRPC Core 17/0/0, Extended 2/0/0 (`ferrum-20261205-220707.yaml`, `ferrum-20261205-220838.yaml`) |
+| Linux arm64 (native container) | first gate run failed once in `failure_smoke.py` `check_connection_limit` ("the held request never acquired the connection slot"); 6 of 6 standalone re-runs passed. Cause: a test race, not a product defect. `wait_for_listener` opens and closes a probe connection, and with `maxConnections: 1` that probe holds the only slot until the gateway sees the close. A held request sent in that window is correctly refused. The test now retries the held request (only on a refusal: ConnectionError or 503) for up to 5 s before asserting. The cap assertion (an extra connection is refused while the slot is held) and the slot-release assertion are unchanged. After the fix: full gate `GATE-OK`, 704 passed, 0 failed, including `PASS f031 clientIp rate limit buckets each source address separately` (first run of that case anywhere); then failure_smoke, tenant_isolation (89), tenant_ssrf (39), tenant_listener (34), security_suite and tenant_security (96) 3 of 3 runs each, tenant_pilot (37) once |
+| Repository hygiene | the Integrate step had deleted 26 committed conformance reports that ACCEPTANCE, ROADMAP and `features*.txt` still cite as evidence; they were restored. The four new reports of this round (`212300`, `212435` from the Integrate step, `220707`, `220838` from this verification) are added. `.cargo/config.toml` unchanged |

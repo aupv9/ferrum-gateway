@@ -182,9 +182,22 @@ def check_connection_limit(binary, config_path):
         value["limits"] = {"maxConnections": 1}
         replace_config(config_path, value)
         with gateway(binary, config_path, port), ThreadPoolExecutor(max_workers=1) as worker:
-            in_flight = worker.submit(get, port, "/echo/hold", 8)
+            # wait_for_listener's probe connection holds the only slot until the gateway sees it
+            # close (released asynchronously), so a held request sent too early is refused: retry it.
+            deadline = time.time() + 5
+            while True:
+                in_flight = worker.submit(get, port, "/echo/hold", 8)
+                while not backend.entered.is_set() and not in_flight.done() and time.time() < deadline:
+                    backend.entered.wait(timeout=0.05)
+                if backend.entered.is_set():
+                    break
+                assert time.time() < deadline, "the held request never acquired the connection slot"
+                refused = in_flight.exception()
+                assert isinstance(refused, ConnectionError) or (refused is None and in_flight.result()[0] == 503), (
+                    refused or in_flight.result()
+                )
+                time.sleep(0.05)
             try:
-                assert backend.entered.wait(timeout=3), "the held request never acquired the connection slot"
                 assert rejects_new_work(port), "an extra connection was serviced above maxConnections"
             finally:
                 backend.release.set()

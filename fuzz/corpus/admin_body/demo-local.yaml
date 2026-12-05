@@ -1,0 +1,38 @@
+# Local acceptance demo (HS256 JWT, rate limit, admin API). See docs/ACCEPTANCE.md.
+# Run from the repo root; secrets live in /tmp/ferrum-demo (created by the doc's steps).
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public
+    bind: '127.0.0.1:8080'
+    protocol: http
+routes:
+  - id: open
+    listener: public
+    host: localhost
+    pathPrefix: /open
+    upstream: backend
+    rateLimit:
+      requestsPerSecond: 1
+      burst: 3
+      key: route
+  - id: secure
+    listener: public
+    host: localhost
+    pathPrefix: /secure
+    upstream: backend
+    auth:
+      jwt:
+        issuers: ['demo-issuer']
+        audiences: ['demo-api']
+        algorithms: [HS256]
+        hmacSecretFile: /tmp/ferrum-demo/hmac.secret
+upstreams:
+  - id: backend
+    endpoints:
+      - address: '127.0.0.1:9001'
+        weight: 1
+admin:
+  bind: '127.0.0.1:9901'
+  authTokenFile: /tmp/ferrum-demo/admin.token
+  persistenceDir: /tmp/ferrum-demo/state
+  historySize: 10

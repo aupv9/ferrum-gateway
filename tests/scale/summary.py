@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Render a markdown summary table from a directory of scale-harness JSON results.
+
+  python3 tests/scale/summary.py target/scale-results/<run> [--out FILE]
+Every table is prefixed with the INDICATIVE label carried in the JSON.
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+
+
+def f(v, nd=2):
+    return "n/a" if v is None else (f"{v:.{nd}f}" if isinstance(v, float) else str(v))
+
+
+def conns(r):
+    rows = ["| level | established | alive at end | held | gw RSS peak MiB | gw fds | req err rate | p99 ms | achieved rps | generator flags |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    for l in r["levels"]:
+        lg = l["loadgen"]
+        c, q = lg.get("connections", {}), lg.get("requests", {})
+        samples = l.get("gateway_samples", []) + [l.get("gateway_after", {})]
+        peak = max([s.get("rss_kib", 0) for s in samples] + [0]) / 1024
+        fds = max([s.get("fds", 0) or 0 for s in samples] + [0])
+        rows.append(f"| {l['level']} | {c.get('established')} | {c.get('alive_at_end')} | {l['held']} | {peak:.0f} | {fds} | "
+                    f"{f(q.get('error_rate'), 5)} | {f(lg.get('latency_ms', {}).get('p99'))} | {q.get('achieved_ok_rps')} | "
+                    f"{', '.join(l.get('generator_flags', [])) or '-'} |")
+    if r.get("limit"):
+        rows.append(f"\nFirst level not held: **{r['limit']['first_level_not_held']}**; connect failures "
+                    f"`{r['limit']['connect_failures']}`, dropped while open `{r['limit']['dropped_while_open']}`.")
+    return "\n".join(rows)
+
+
+def rss(r):
+    rows = ["| case | routes | starts | RSS MiB median | RSS MiB max | target MiB |", "|---|---|---|---|---|---|"]
+    for c in r["cases"]:
+        rows.append(f"| {c['label']} | {c['routes']} | {len(c['samples'])} | {c['rss_mib_median']} | {c['rss_mib_max']} | {c['target_mib'] or '-'} |")
+    return "\n".join(rows)
+
+
+def apply(r):
+    rows = ["| mode | routes | applies | failures | p50 ms | p95 ms | p99 ms | max ms | target p99 ms |", "|---|---|---|---|---|---|---|---|---|"]
+    for mode, a in r.items():
+        s = a["serving_ms"]
+        rows.append(f"| {mode} | {a['routes']} | {a['applies']} | {a['failures']} | {f(s['p50'])} | {f(s['p95'])} | {f(s['p99'])} | {f(s['max'])} | {a['target_p99_ms']} |")
+    return "\n".join(rows)
+
+
+def errors(r):
+    v, d = r["via_gateway"], r["direct_to_upstream_baseline"]
+    q = v.get("requests", {})
+    return "\n".join([
+        "| offered rps | duration s | requests | errors | client error rate | upstream-direct error rate | gateway 5xx metric delta | within <0.1% |",
+        "|---|---|---|---|---|---|---|---|",
+        f"| {r['offered_rps']} | {r['duration_s']} | {r['requests_total_via_gateway']} | {q.get('errors')} | "
+        f"{f(r['client_observed_error_rate'], 6)} | {f((d.get('requests') or {}).get('error_rate'), 6)} | "
+        f"{r['gateway_metric_5xx_delta']} | {r['within_target']} |",
+        f"\nerror kinds: `{q.get('error_kinds')}` statuses: `{q.get('error_status')}` generator flags: `{r['generator_flags'] or '-'}`"])
+
+
+def sweep(r):
+    rows = ["| TLS | offered rps | achieved ok rps | p50 ms | p95 ms | p99 ms | error rate | gw CPU us/req (approx) | generator flags |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    for x in r["rows"]:
+        lg = x["loadgen"]
+        q, l = lg.get("requests", {}), lg.get("latency_ms", {})
+        rows.append(f"| {x['tls']} | {x['offered_rps']:g} | {q.get('achieved_ok_rps')} | {f(l.get('p50'))} | {f(l.get('p95'))} | "
+                    f"{f(l.get('p99'))} | {f(q.get('error_rate'), 5)} | {x['gateway_cpu_us_per_ok_request_approx']} | "
+                    f"{', '.join(x['generator_flags']) or '-'} |")
+    return "\n".join(rows)
+
+
+RENDER = {"conns": conns, "rss": rss, "apply": apply, "errors": errors, "sweep": sweep}
+TITLE = {"conns": "Connection scale (PRD: 10k MVP, 100k stretch)", "rss": "Idle RSS (PRD: <= 50 MiB minimal config)",
+         "apply": "Config apply time (PRD: p99 <= 1 s for 1k routes)", "errors": "Gateway-caused error rate (PRD: < 0.1%)",
+         "sweep": "Throughput / latency sweep (indicative)"}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dir")
+    ap.add_argument("--out")
+    a = ap.parse_args()
+    out = []
+    for name in RENDER:
+        path = os.path.join(a.dir, f"{name}.json")
+        if not os.path.exists(path):
+            continue
+        doc = json.load(open(path))
+        out.append(f"### {TITLE[name]}\n\n> {doc['label']}\n> run {doc['meta']['utc']}, binary {doc['meta']['binary_sha256'][:12]}, "
+                   f"{doc['meta']['build_info']}\n\n{RENDER[name](doc['result'])}\n")
+    text = "\n".join(out)
+    if a.out:
+        open(a.out, "w").write(text)
+    sys.stdout.write(text)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,102 @@
+# v0.2 reference: JWT auth, rate limiting, header transforms, circuit breaker,
+# least-active-requests balancing, retry policy, WebSocket opt-in, admin API and OTLP export.
+# File references resolve relative to this file. `ferrum check` does not read the secrets;
+# the runtime checks them (see ferrum_config::validate_assets).
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public
+    bind: '0.0.0.0:8080'
+    protocol: http
+routes:
+  - id: orders
+    listener: public
+    host: api.example.com
+    pathPrefix: /orders
+    upstream: order-service
+    timeoutMs: 30000
+    auth:
+      jwt:
+        issuers: ['https://issuer.example.com/']
+        audiences: ['orders-api']
+        algorithms: [RS256, ES256, EdDSA]
+        jwks:
+          file: jwks.json
+          url: https://issuer.example.com/.well-known/jwks.json
+          refreshIntervalSecs: 300
+          fetchTimeoutMs: 2000
+          maxKeys: 32
+          maxBytes: 262144
+        clockSkewSecs: 60
+        requiredClaims: [sub, scope]
+        tokenSource:
+          header: authorization
+          prefix: Bearer
+    rateLimit:
+      requestsPerSecond: 100
+      burst: 200
+      key: clientIp
+      maxKeys: 10000
+    headers:
+      request:
+        set:
+          - name: x-gateway
+            value: ferrum
+        add:
+          - name: x-forwarded-by
+            value: ferrum
+        remove: [x-internal-debug]
+      response:
+        set:
+          - name: strict-transport-security
+            value: max-age=31536000
+        remove: [server]
+    retry:
+      maxExtraAttempts: 1
+      budgetPercent: 20
+  - id: events
+    listener: public
+    host: api.example.com
+    path: /events
+    upstream: order-service
+    websocket: true
+    rateLimit:
+      requestsPerSecond: 10
+      burst: 20
+      key: header
+      header: x-api-key
+upstreams:
+  - id: order-service
+    endpoints:
+      - address: '127.0.0.1:9001'
+        weight: 1
+      - address: '127.0.0.1:9002'
+        weight: 3
+    tls: false
+    loadBalancing: leastActiveRequests
+    circuitBreaker:
+      failureThreshold: 5
+      openDurationMs: 30000
+      halfOpenMaxProbes: 2
+    healthCheck:
+      path: /health
+      intervalMs: 5000
+      timeoutMs: 1000
+      unhealthyThreshold: 3
+      healthyThreshold: 2
+limits:
+  maxHeaderBytes: 32768
+  maxBodyBytes: 10485760
+  maxInFlight: 10000
+admin:
+  bind: '127.0.0.1:9901'
+  authTokenFile: /etc/ferrum/admin.token
+  persistenceDir: /var/lib/ferrum
+  historySize: 20
+  maxBodyBytes: 1048576
+telemetry:
+  otel:
+    enabled: false
+    endpoint: http://127.0.0.1:4318/v1/traces
+    samplingRatio: 0.05
+    queueSize: 2048
+    timeoutMs: 3000

@@ -1,0 +1,30 @@
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public
+    bind: '0.0.0.0:8080'
+    protocol: http
+routes:
+  - id: orders
+    listener: public
+    host: api.example.com
+    pathPrefix: /orders
+    upstream: order-service
+    timeoutMs: 30000
+upstreams:
+  - id: order-service
+    endpoints:
+      - address: '127.0.0.1:9001'
+        weight: 1
+      - address: '127.0.0.1:9002'
+        weight: 3
+    tls: false
+    healthCheck:
+      path: /health
+      intervalMs: 5000
+      timeoutMs: 1000
+      unhealthyThreshold: 3
+      healthyThreshold: 2
+limits:
+  maxHeaderBytes: 32768
+  maxBodyBytes: 10485760
+  maxInFlight: 10000

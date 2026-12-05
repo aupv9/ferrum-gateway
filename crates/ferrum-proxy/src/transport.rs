@@ -1,9 +1,9 @@
-use std::{future::pending, net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::pending, net::SocketAddr, os::fd::AsRawFd, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use pingora::{
     apps::ServerApp,
-    protocols::{Stream, l4::stream::Stream as TcpStream, tls},
+    protocols::{GetSocketDigest, SocketDigest, Stream, l4::stream::Stream as TcpStream, tls},
     server::{ListenFds, ShutdownWatch},
     services::{ServiceReadyNotifier, ServiceWithDependents, listening::Service},
     tls::ssl::SslAcceptor,
@@ -158,7 +158,13 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
                         guards.counters.clone(),
                     )));
                 }
-                let stream = TcpStream::from(tcp);
+                let mut stream = TcpStream::from(tcp);
+                // The accept loop is ours, so record the peer the way Pingora's own listener
+                // does; without it `Session::client_addr()` is None and per-connection
+                // accounting and per-client policy never see the connection (F-031).
+                let digest = SocketDigest::from_raw_fd(stream.as_raw_fd());
+                let _ = digest.peer_addr.set(Some(peer.into()));
+                stream.set_socket_digest(digest);
                 let handshake_timeout = guards.as_ref().map_or(Duration::from_secs(5), |guards| {
                     guards.options.handshake_timeout
                 });
@@ -204,5 +210,146 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
 
     fn listen_addresses(&self) -> Option<Vec<String>> {
         Some(vec![self.local.to_string()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpStream as StdStream,
+        sync::Mutex,
+    };
+
+    use openssl::{
+        asn1::Asn1Time,
+        bn::BigNum,
+        hash::MessageDigest,
+        pkey::PKey,
+        rsa::Rsa,
+        ssl::{SslConnector, SslMethod, SslVerifyMode},
+        x509::{X509, X509NameBuilder},
+    };
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    /// Records the peer address that Pingora's socket digest reports for each connection.
+    struct Probe {
+        seen: Mutex<Option<oneshot::Sender<Option<SocketAddr>>>>,
+    }
+
+    #[async_trait]
+    impl ServerApp for Probe {
+        async fn process_new(
+            self: &Arc<Self>,
+            mut session: Stream,
+            _shutdown: &ShutdownWatch,
+        ) -> Option<Stream> {
+            let peer = session
+                .get_socket_digest()
+                .and_then(|digest| digest.peer_addr().cloned())
+                .and_then(|addr| addr.as_inet().copied());
+            if let Some(sender) = self.seen.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = sender.send(peer);
+            }
+            let mut byte = [0_u8; 1];
+            let _ = tokio::io::AsyncReadExt::read(&mut session, &mut byte).await;
+            None
+        }
+    }
+
+    fn self_signed() -> SslAcceptor {
+        let key = PKey::from_rsa(Rsa::generate(2048).expect("rsa")).expect("pkey");
+        let mut name = X509NameBuilder::new().expect("name");
+        name.append_entry_by_text("CN", "localhost").expect("cn");
+        let name = name.build();
+        let mut builder = X509::builder().expect("x509");
+        builder.set_version(2).expect("version");
+        let serial = BigNum::from_u32(1)
+            .and_then(|n| n.to_asn1_integer())
+            .expect("serial");
+        builder.set_serial_number(&serial).expect("serial");
+        builder.set_subject_name(&name).expect("subject");
+        builder.set_issuer_name(&name).expect("issuer");
+        builder.set_pubkey(&key).expect("pubkey");
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).expect("t"))
+            .expect("nb");
+        builder
+            .set_not_after(&Asn1Time::days_from_now(1).expect("t"))
+            .expect("na");
+        builder.sign(&key, MessageDigest::sha256()).expect("sign");
+        let cert = builder.build();
+        let mut acceptor =
+            SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("acceptor");
+        acceptor.set_private_key(&key).expect("key");
+        acceptor.set_certificate(&cert).expect("cert");
+        acceptor.build()
+    }
+
+    async fn peer_seen_by_application(
+        tls: Option<SslAcceptor>,
+    ) -> (Option<SocketAddr>, SocketAddr) {
+        let (sender, receiver) = oneshot::channel();
+        let app = Probe {
+            seen: Mutex::new(Some(sender)),
+        };
+        let admission = ListenerAdmission::global_only(Arc::new(Semaphore::new(8)));
+        let local: SocketAddr = "127.0.0.1:0".parse().expect("addr");
+        let mut bound = BoundListener::bind("f031".into(), local, app, tls, admission, None, None)
+            .expect("bind");
+        let tls_on = bound.tls.is_some();
+        let addr = bound
+            .listener
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
+            .expect("local addr");
+        let (stop, shutdown) = watch::channel(false);
+        let (ready_tx, _ready_rx) = watch::channel(false);
+        let service = tokio::spawn(async move {
+            bound
+                .start_service(None, shutdown, 1, ServiceReadyNotifier::new(ready_tx))
+                .await;
+        });
+        let client = tokio::task::spawn_blocking(move || {
+            let tcp = StdStream::connect(addr).expect("connect");
+            let local = tcp.local_addr().expect("client addr");
+            if tls_on {
+                let mut connector = SslConnector::builder(SslMethod::tls()).expect("connector");
+                connector.set_verify(SslVerifyMode::NONE);
+                let mut secured = connector
+                    .build()
+                    .connect("localhost", tcp)
+                    .expect("handshake");
+                secured.write_all(b"x").expect("write");
+                let _ = secured.read(&mut [0_u8; 1]);
+            } else {
+                let mut tcp = tcp;
+                tcp.write_all(b"x").expect("write");
+                let _ = tcp.read(&mut [0_u8; 1]);
+            }
+            local
+        });
+        let peer = tokio::time::timeout(Duration::from_secs(5), receiver)
+            .await
+            .expect("application saw the connection")
+            .expect("probe reported");
+        let client_local = client.await.expect("client");
+        let _ = stop.send(true);
+        service.abort();
+        (peer, client_local)
+    }
+
+    #[tokio::test]
+    async fn f031_plain_accept_records_peer_in_socket_digest() {
+        let (peer, client) = peer_seen_by_application(None).await;
+        assert_eq!(peer, Some(client), "plain listener lost the client address");
+    }
+
+    #[tokio::test]
+    async fn f031_tls_accept_records_peer_in_socket_digest() {
+        let (peer, client) = peer_seen_by_application(Some(self_signed())).await;
+        assert_eq!(peer, Some(client), "TLS listener lost the client address");
     }
 }

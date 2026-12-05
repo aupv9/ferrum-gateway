@@ -1,0 +1,2 @@
+[20:07:19] churn start: leader=ferrum-controller-66cd8b7b95-cnb57 dp=fg-scale-d1b60a5c-79985bbd57-txr7q ips=10.42.1.114,10.42.0.33,10.42.3.238 minutes=60
+[21:08:20] churn done; results in /private/tmp/ferrum-k8s-scale/churn

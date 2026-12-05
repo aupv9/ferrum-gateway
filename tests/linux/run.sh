@@ -6,6 +6,7 @@
 #   tests/linux/run.sh release-build          release build into the arm64 target volume
 #   tests/linux/run.sh soak SECONDS [RELOAD_SECONDS] [LABEL]
 #   tests/linux/run.sh exec ARCH 'command'    run a command in the synced tree
+#   tests/linux/run.sh scale up|down|clean|status|sync|run ...   scale/perf harness (tests/scale/, docs/benchmarks/local-scale.md)
 #   tests/linux/run.sh clean                  remove the volumes and image created here
 #
 # The source is streamed into a named volume (never bind-mounted, so the macOS
@@ -31,7 +32,7 @@ check_disk() {
     exit 3
   fi
 }
-case "${1:-}" in clean) ;; amd64-test) check_disk amd64 ;; gate) check_disk "${2:-arm64}" ;; *) check_disk ;; esac
+case "${1:-}" in clean) ;; scale) case "${2:-}" in down|clean|status|sync|run) ;; *) check_disk ;; esac ;; amd64-test) check_disk amd64 ;; gate) check_disk "${2:-arm64}" ;; *) check_disk ;; esac
 
 arch_of() { case "${1:-arm64}" in arm64|amd64) echo "$1" ;; *) echo "bad arch" >&2; exit 2 ;; esac; }
 
@@ -124,6 +125,95 @@ exec_cmd() {
   run_in "$arch" "$IMAGE-$arch" bash -euo pipefail -c "$*"
 }
 
+# ---------------------------------------------------------------------------------------------
+# Scale harness: three native-arm64 containers on a private docker network, CPU-pinned apart.
+#   ferrum-scale-up  nginx fixture upstream (1 KiB body, keep-alive)
+#   ferrum-scale-gw  the release ferrum binary (from the ferrum-scale-bin volume)
+#   ferrum-scale-lg  load generator / driver target (tests/scale/loadgen.py)
+# Knobs (environment): SCALE_CPUS_LG=0,1 SCALE_CPUS_GW=2,3 SCALE_CPUS_UP=4,5 SCALE_NOFILE=1048576
+#   SCALE_SYSCTLS="net.core.somaxconn=65535 ..." (extra, applied to gw and lg) SCALE_MEM_GW=4g
+#   SCALE_MEM_LG=6g SCALE_MEM_UP=1g SCALE_BINARY_IMAGE=<image whose /usr/local/bin/ferrum to use
+#   instead of building the tree> SCALE_LG_NETNS=bridge|gw (gw: loadgen joins the gateway's network
+#   namespace, bypassing veth/conntrack for >60k-connection runs; CPU pinning stays separate).
+# ---------------------------------------------------------------------------------------------
+SCALE_IMAGE=ferrum-scale:local
+SCALE_NET=ferrum-scale-net
+SCALE_BIN_VOL=ferrum-scale-bin
+SC_GW=ferrum-scale-gw; SC_LG=ferrum-scale-lg; SC_UP=ferrum-scale-up
+scale_ctr_exists() { docker inspect "$1" >/dev/null 2>&1; }
+
+scale_sync() {
+  for c in "$SC_GW" "$SC_LG"; do
+    scale_ctr_exists "$c" || continue
+    COPYFILE_DISABLE=1 tar -c -C "$ROOT/tests/scale" --exclude=__pycache__ --exclude=results . |
+      docker exec -i "$c" sh -c 'mkdir -p /scale && tar -x -C /scale 2>/dev/null'
+  done
+}
+
+scale_up() {
+  local nofile="${SCALE_NOFILE:-1048576}" lgnet extra=() s
+  for s in ${SCALE_SYSCTLS:-}; do extra+=(--sysctl "$s"); done
+  docker build -q --platform linux/arm64 -t "$SCALE_IMAGE" -f "$ROOT/tests/scale/Dockerfile" "$ROOT/tests/scale" >/dev/null
+  docker volume create "$SCALE_BIN_VOL" >/dev/null
+  local info
+  if [ -n "${SCALE_BINARY_IMAGE:-}" ]; then
+    docker run --rm --user 0 --platform linux/arm64 -v "$SCALE_BIN_VOL:/opt/ferrum" --entrypoint cp "$SCALE_BINARY_IMAGE" /usr/local/bin/ferrum /opt/ferrum/ferrum
+    info="binary from image $SCALE_BINARY_IMAGE ($(docker image inspect "$SCALE_BINARY_IMAGE" --format '{{.Id}}')); source commit NOT implied"
+  else
+    release_build
+    docker run --rm --platform linux/arm64 -v ferrum-linux-target-arm64:/t:ro -v "$SCALE_BIN_VOL:/opt/ferrum" "$IMAGE-arm64" cp /t/release/ferrum /opt/ferrum/ferrum
+    info="release build of the working tree at $(git -C "$ROOT" rev-parse HEAD)$(git -C "$ROOT" diff --quiet HEAD -- crates Cargo.toml Cargo.lock 2>/dev/null || echo ' (+uncommitted product changes)')"
+  fi
+  scale_down_containers
+  docker network create "$SCALE_NET" >/dev/null 2>&1 || true
+  local common=(--platform linux/arm64 --ulimit "nofile=$nofile:$nofile" --sysctl "net.ipv4.ip_local_port_range=1024 65535" --sysctl net.core.somaxconn=65535)
+  docker run -d --name "$SC_GW" --network "$SCALE_NET" "${common[@]}" "${extra[@]}" \
+    --cpuset-cpus "${SCALE_CPUS_GW:-2,3}" --memory "${SCALE_MEM_GW:-4g}" -v "$SCALE_BIN_VOL:/opt/ferrum:ro" \
+    --label scale.cpus="${SCALE_CPUS_GW:-2,3}" "$SCALE_IMAGE" sleep infinity >/dev/null
+  lgnet="bridge"
+  if [ "${SCALE_LG_NETNS:-bridge}" = gw ]; then
+    # network namespace shared with the gateway: sysctls/ulimit come from the gw container
+    docker run -d --name "$SC_LG" --network "container:$SC_GW" --platform linux/arm64 --ulimit "nofile=$nofile:$nofile" \
+      --cpuset-cpus "${SCALE_CPUS_LG:-0,1}" --memory "${SCALE_MEM_LG:-6g}" --label scale.lg_netns=gw \
+      --label scale.cpus="${SCALE_CPUS_LG:-0,1}" "$SCALE_IMAGE" sleep infinity >/dev/null
+    lgnet=gw
+  else
+    docker run -d --name "$SC_LG" --network "$SCALE_NET" "${common[@]}" "${extra[@]}" \
+      --cpuset-cpus "${SCALE_CPUS_LG:-0,1}" --memory "${SCALE_MEM_LG:-6g}" --label scale.lg_netns=bridge \
+      --label scale.cpus="${SCALE_CPUS_LG:-0,1}" "$SCALE_IMAGE" sleep infinity >/dev/null
+  fi
+  local workers; workers=$(echo "${SCALE_CPUS_UP:-4,5}" | awk -F, '{print NF}')
+  docker create --name "$SC_UP" --network "$SCALE_NET" --platform linux/arm64 --ulimit "nofile=$nofile:$nofile" \
+    --cpuset-cpus "${SCALE_CPUS_UP:-4,5}" --memory "${SCALE_MEM_UP:-1g}" --label scale.cpus="${SCALE_CPUS_UP:-4,5}" \
+    nginx:1.27-alpine nginx -c /etc/nginx/ferrum-scale.conf -g 'daemon off;' >/dev/null
+  python3 "$ROOT/tests/scale/common.py" nginx-conf "$workers" > "$LOGS/.scale-nginx.conf"
+  docker cp "$LOGS/.scale-nginx.conf" "$SC_UP:/etc/nginx/ferrum-scale.conf"
+  docker start "$SC_UP" >/dev/null
+  scale_sync
+  echo "$info" | docker exec -i "$SC_GW" sh -c 'cat > /scale/BUILD_INFO'
+  echo "scale up: gw=$(docker inspect -f '{{index .Config.Labels "scale.cpus"}}' $SC_GW) lg=${SCALE_CPUS_LG:-0,1} up=${SCALE_CPUS_UP:-4,5} lg_netns=$lgnet nofile=$nofile"
+  echo "$info"
+}
+
+scale_down_containers() { docker rm -f "$SC_GW" "$SC_LG" "$SC_UP" >/dev/null 2>&1 || true; }
+scale_down() { scale_down_containers; docker network rm "$SCALE_NET" >/dev/null 2>&1 || true; }
+scale_clean() { scale_down; docker volume rm -f "$SCALE_BIN_VOL" >/dev/null 2>&1 || true; docker rmi -f "$SCALE_IMAGE" >/dev/null 2>&1 || true; }
+scale_status() { docker ps -a --filter name=ferrum-scale --format '{{.Names}} {{.Status}} cpus={{.Label "scale.cpus"}}'; }
+
+scale_cmd() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    up) scale_up ;;
+    down) scale_down ;;
+    clean) scale_clean ;;
+    status) scale_status ;;
+    sync) scale_sync ;;
+    run) scale_sync; python3 "$ROOT/tests/scale/scale.py" "$@" ;;
+    summary) python3 "$ROOT/tests/scale/summary.py" "$@" ;;
+    *) echo "usage: run.sh scale up|down|clean|status|sync|run <scenario>|summary <dir>" >&2; exit 2 ;;
+  esac
+}
+
 clean() {
   for a in arm64 amd64; do
     docker volume rm -f "ferrum-linux-src-$a" "ferrum-linux-target-$a" "ferrum-linux-cargo-$a" >/dev/null 2>&1 || true
@@ -137,6 +227,7 @@ case "${1:-}" in
   release-build) release_build ;;
   soak) shift; soak "$@" ;;
   exec) shift; exec_cmd "$@" ;;
+  scale) shift; scale_cmd "$@" ;;
   clean) clean ;;
   *) sed -n 2,12p "$0"; exit 2 ;;
 esac

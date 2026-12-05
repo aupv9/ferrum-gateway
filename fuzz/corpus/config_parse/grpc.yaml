@@ -1,0 +1,42 @@
+# gRPC and WebSocket (FR-15). Qualified by crates/ferrum-bin/tests/fr15.rs.
+#
+# gRPC needs HTTP/2 end to end:
+#   - downstream: plain listeners accept prior-knowledge h2 (h2c); TLS listeners negotiate
+#     h2 by ALPN.
+#   - upstream: set `protocol: http2` (h2c for tls: false, ALPN h2 for tls: true).
+# `timeoutMs` bounds the whole call (including streams), so size it for the longest stream.
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public
+    bind: '0.0.0.0:8080'
+    protocol: http
+routes:
+  - id: greeter
+    listener: public
+    host: grpc.example.com
+    pathPrefix: /helloworld.Greeter
+    upstream: greeter
+    timeoutMs: 60000
+  # WebSocket is opt-in per route. timeoutMs bounds the handshake and each idle gap of the
+  # upgraded connection (not its total lifetime).
+  - id: chat
+    listener: public
+    host: ws.example.com
+    path: /chat
+    upstream: chat
+    websocket: true
+    timeoutMs: 60000
+upstreams:
+  - id: greeter
+    protocol: http2
+    endpoints:
+      - address: '127.0.0.1:50051'
+        weight: 1
+  - id: chat
+    endpoints:
+      - address: '127.0.0.1:9100'
+        weight: 1
+limits:
+  maxHeaderBytes: 32768
+  maxBodyBytes: 10485760
+  maxInFlight: 10000

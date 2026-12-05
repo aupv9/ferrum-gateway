@@ -30,9 +30,9 @@ Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks cont
 | F-011 atomic config and rollback | 4 | F-004,F-005 | FR-09 |
 | F-012 graceful drain | 2 | F-006 | FR-10 |
 | F-013 metrics and logs | 3 | F-006 | FR-11 |
-| F-014 chaos, soak and regression | 6 | F-009–013 | published failure matrix |
-| F-015 security review and fuzz | 5 | F-006,F-010 | no critical findings |
-| F-016 performance tuning | 5 | F-003,F-013 | target comparison documented |
+| F-014 chaos, soak and regression | 6 | F-009–013 | published failure matrix. Partial: failure matrix and ~36 min soaks; 1 h k3d churn soak at 1100 routes (indicative, ACCEPTANCE 13.3); 72 h soak NOT done |
+| F-015 security review and fuzz | 5 | F-006,F-010 | no critical findings; fuzz campaign done (8 targets x 10 min, 26.6M execs, 0 findings, `docs/fuzzing.md`; limited by 10 min/target, unpinned runner, no dictionaries). The scale lane found and fixed F-031 (accept loop never recorded the peer; keep-alive killed at the header timeout, shared clientIp bucket), regression tests in `cargo test` and `security_suite.py` |
+| F-016 performance tuning | 5 | F-003,F-013 | target comparison documented. Partial: indicative single-host results vs each PRD target in ACCEPTANCE 13.2 (`docs/benchmarks/local-scale.md`); NGINX-relative and dedicated-host targets NOT measured; no tuning or CPU profile done |
 | F-017 release docs and pilot | 6 | F-014–016 | v0.1 gate |
 | F-018 JWT/JWKS | 5 | F-017 | FR-12 |
 | F-019 local quota | 4 | F-017 | FR-13 |

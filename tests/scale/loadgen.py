@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Open-loop (constant-rate) HTTP/1.1 load generator with optional connection holding.
+
+Why open loop: requests are scheduled at fixed intended times t_i = start + i/rate and the
+latency of each response is measured from its INTENDED send time, not from when the client got
+around to sending it. A slow server therefore cannot hide its queueing delay by slowing the
+client (coordinated omission, docs/TDD.md section 16). If no idle connection is available when a
+request is due it waits in a queue and its latency keeps growing; if the queue overflows the
+request is counted as `skipped` (a generator-saturation signal, reported).
+
+Connections: --conns persistent keep-alive connections are opened (ramped), each primed with one
+request (the gateway closes connections that send no request header within its header timeout),
+then requests rotate FIFO across all idle connections so every connection is used.
+
+Stdlib only (asyncio Protocol, one event loop per process, --procs processes sharded evenly).
+Output: one JSON document on stdout (progress goes to stderr).
+"""
+import argparse
+import asyncio
+import json
+import multiprocessing as mp
+import os
+import resource
+import ssl
+import sys
+import time
+from array import array
+from collections import Counter, deque
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--target", required=True, help="host:port[,port2,...] (connections spread round-robin)")
+    p.add_argument("--host-header", default="localhost")
+    p.add_argument("--paths", default="/", help="comma separated request paths, rotated")
+    p.add_argument("--conns", type=int, default=100)
+    p.add_argument("--rate", type=float, default=0, help="total offered requests/s (0 = hold only)")
+    p.add_argument("--duration", type=float, default=30, help="measurement seconds after connect ramp")
+    p.add_argument("--warmup", type=float, default=0, help="leading seconds excluded from stats")
+    p.add_argument("--procs", type=int, default=0, help="worker processes (0 = CPUs in affinity set)")
+    p.add_argument("--tls", action="store_true", help="https, certificate not verified")
+    p.add_argument("--reconnect", action="store_true", help="reopen dropped connections")
+    p.add_argument("--ramp-rate", type=float, default=4000, help="total new connections/s")
+    p.add_argument("--connect-concurrency", type=int, default=512, help="parallel connects per process")
+    p.add_argument("--request-timeout", type=float, default=10)
+    p.add_argument("--max-queue", type=int, default=50000, help="pending requests per process before skipping")
+    p.add_argument("--connect-timeout", type=float, default=30)
+    p.add_argument("--hold-after", type=float, default=0,
+                   help="extra seconds to keep connections open (with traffic if rate>0) after the window")
+    return p.parse_args(argv)
+
+
+class Conn(asyncio.Protocol):
+    def __init__(self, w, prime=False):
+        self.w = w
+        self.tr = None
+        self.buf = b""
+        self.body_left = -1
+        self.status = 0
+        self.intended = None
+        self.sent = 0.0
+        self.prime = prime
+        self.dead = False
+        self.closing = False
+
+    def connection_made(self, tr):
+        self.tr = tr
+
+    def data_received(self, data):
+        if self.intended is None:
+            return  # unsolicited bytes; ignore
+        if self.body_left < 0:
+            self.buf += data
+            i = self.buf.find(b"\r\n\r\n")
+            if i < 0:
+                if len(self.buf) > 65536:
+                    self.w.fail(self, "header_too_large")
+                return
+            head = self.buf[:i].lower()
+            try:
+                self.status = int(head[9:12])
+            except ValueError:
+                self.w.fail(self, "bad_status_line")
+                return
+            if b"connection: close" in head:
+                self.closing = True
+            j = head.find(b"content-length:")
+            if j < 0:
+                self.w.fail(self, "no_content_length")
+                return
+            k = head.find(b"\r\n", j)
+            cl = int(head[j + 15:k if k >= 0 else len(head)])
+            self.body_left = cl - (len(self.buf) - i - 4)
+            self.buf = b""
+        else:
+            self.body_left -= len(data)
+        if self.body_left <= 0:
+            self.w.done(self)
+
+    def connection_lost(self, exc):
+        self.dead = True
+        self.w.lost(self, exc)
+
+
+class Worker:
+    def __init__(self, a, idx, share, rate, ports, host):
+        self.a, self.idx, self.share, self.rate = a, idx, share, rate
+        self.ports, self.host = ports, host
+        self.loop = None
+        self.idle = deque()
+        self.pending = deque()
+        self.busy = set()
+        self.conns = set()
+        self.lat = array("I")       # microseconds, intended-send to full response
+        self.lag = array("I")       # microseconds, intended-send to actual send
+        self.prime_lat = array("I")
+        self.ok = Counter()         # per second index
+        self.err = Counter()
+        self.status = Counter()
+        self.kinds = Counter()
+        self.connect_fail = Counter()
+        self.connect_ms = array("f")
+        self.sent = self.skipped = self.drops = self.reconnects = 0
+        self.stopping = False
+        self.measuring = False
+        self.t_start = 0.0
+        self.paths = [f"GET {p} HTTP/1.1\r\nHost: {a.host_header}\r\nUser-Agent: ferrum-scale-loadgen\r\n\r\n".encode()
+                      for p in a.paths.split(",")]
+        self.path_i = idx
+        self.ctx = None
+        if a.tls:
+            self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            self.ctx.check_hostname = False
+            self.ctx.verify_mode = ssl.CERT_NONE
+
+    # request plumbing ------------------------------------------------------------------
+    def send(self, conn, intended):
+        now = self.loop.time()
+        conn.intended, conn.sent, conn.body_left, conn.buf = intended, now, -1, b""
+        self.path_i += 1
+        if not conn.prime:
+            self.lag.append(min(int((now - intended) * 1e6), 4_000_000_000))
+        self.busy.add(conn)
+        self.sent += 1
+        conn.tr.write(self.paths[self.path_i % len(self.paths)])
+
+    def second(self, t):
+        return int(t - self.t_start)
+
+    def done(self, conn):
+        now = self.loop.time()
+        self.busy.discard(conn)
+        lat_us = min(int((now - conn.intended) * 1e6), 4_000_000_000)
+        if conn.prime:
+            self.prime_lat.append(lat_us)
+            conn.prime = False
+            if not (200 <= conn.status < 400):
+                self.kinds[f"prime_status_{conn.status}"] += 1
+        elif self.measuring and conn.intended >= self.t_start + self.a.warmup:
+            if 200 <= conn.status < 400:
+                self.lat.append(lat_us)
+                self.ok[self.second(conn.intended)] += 1
+            else:
+                self.status[conn.status] += 1
+                self.err[self.second(conn.intended)] += 1
+        conn.intended = None
+        if conn.closing:
+            conn.tr.close()
+            return
+        if self.pending:
+            self.send(conn, self.pending.popleft())
+        else:
+            self.idle.append(conn)
+
+    def fail(self, conn, kind):
+        self.kinds[kind] += 1
+        self.err[self.second(self.loop.time())] += 1
+        self.busy.discard(conn)
+        conn.intended = None
+        conn.tr.abort()
+
+    def lost(self, conn, exc):
+        self.conns.discard(conn)
+        if self.stopping:
+            return
+        self.drops += 1
+        if conn in self.busy:
+            self.busy.discard(conn)
+            if self.measuring and not conn.prime and conn.intended is not None \
+                    and conn.intended >= self.t_start + self.a.warmup:
+                self.kinds["conn_lost_midrequest"] += 1
+                self.err[self.second(self.loop.time())] += 1
+        else:
+            self.kinds["conn_dropped_idle"] += 1
+        if self.a.reconnect:
+            self.loop.create_task(self.connect_one(self.drops % len(self.ports), count=False))
+
+    # connections -----------------------------------------------------------------------
+    async def connect_one(self, port_i, count=True):
+        t0 = self.loop.time()
+        port = self.ports[port_i % len(self.ports)]
+        try:
+            _, conn = await asyncio.wait_for(
+                self.loop.create_connection(lambda: Conn(self, prime=True), self.host, port,
+                                            ssl=self.ctx, server_hostname=None),
+                self.a.connect_timeout)
+        except Exception as e:  # noqa: BLE001 - classify any connect failure
+            key = type(e).__name__ + (f":{e.errno}" if getattr(e, "errno", None) else "")
+            self.connect_fail[key] += 1
+            return
+        self.connect_ms.append((self.loop.time() - t0) * 1000)
+        self.conns.add(conn)
+        if not count:
+            self.reconnects += 1
+        self.send(conn, self.loop.time())  # prime request
+
+    async def connect_all(self):
+        sem = asyncio.Semaphore(self.a.connect_concurrency)
+        per_proc_ramp = max(1.0, self.a.ramp_rate / self.a.procs)
+
+        async def one(i):
+            async with sem:
+                await self.connect_one(i)
+        tasks, t0 = [], self.loop.time()
+        for i in range(self.share):
+            tasks.append(self.loop.create_task(one(self.idx + i)))
+            if i % 100 == 99:
+                # hold the ramp to ~per_proc_ramp connections per second
+                lag = t0 + (i + 1) / per_proc_ramp - self.loop.time()
+                if lag > 0:
+                    await asyncio.sleep(lag)
+        await asyncio.gather(*tasks)
+        # let prime responses land
+        deadline = self.loop.time() + self.a.request_timeout + 1
+        while any(c.prime for c in self.conns) and self.loop.time() < deadline:
+            await asyncio.sleep(0.05)
+
+    # main loop -------------------------------------------------------------------------
+    async def pacer(self, end):
+        if self.rate <= 0:
+            return
+        interval = 1.0 / self.rate
+        nxt = self.t_start
+        while True:
+            now = self.loop.time()
+            if now >= end:
+                break
+            while nxt <= now and nxt < end:
+                conn = None
+                while self.idle:
+                    c = self.idle.popleft()
+                    if not c.dead:
+                        conn = c
+                        break
+                if conn is not None:
+                    self.send(conn, nxt)
+                elif len(self.pending) < self.a.max_queue:
+                    self.pending.append(nxt)
+                else:
+                    self.skipped += 1
+                nxt += interval
+            await asyncio.sleep(max(0.0, min(nxt - self.loop.time(), 0.002)))
+
+    async def sweeper(self, end):
+        while self.loop.time() < end + self.a.request_timeout:
+            await asyncio.sleep(0.5)
+            now = self.loop.time()
+            for c in [c for c in self.busy if now - c.sent > self.a.request_timeout]:
+                self.kinds["timeout"] += 1
+                self.err[self.second(now)] += 1 if self.measuring else 0
+                self.busy.discard(c)
+                c.intended = None
+                c.tr.abort()
+
+    async def run(self, barrier):
+        self.loop = asyncio.get_running_loop()
+        t_connect = self.loop.time()
+        await self.connect_all()
+        connect_s = self.loop.time() - t_connect
+        established = len(self.conns)
+        # synchronise the measurement window across processes
+        await self.loop.run_in_executor(None, barrier_wait, barrier, self.a.connect_timeout + 120)
+        self.t_start = self.loop.time()
+        self.measuring = True
+        end = self.t_start + self.a.duration
+        cpu0 = time.process_time()
+        sweep = self.loop.create_task(self.sweeper(end + self.a.hold_after))
+        await self.pacer(end)
+        # window over: drain in flight, optionally keep holding
+        self.measuring_end = self.loop.time()
+        drain_until = self.loop.time() + min(self.a.request_timeout, 5)
+        while (self.busy or self.pending) and self.loop.time() < drain_until:
+            await asyncio.sleep(0.05)
+        self.measuring = False
+        held_end = self.measuring_end + self.a.hold_after
+        if self.a.hold_after > 0:
+            while self.loop.time() < held_end:
+                await asyncio.sleep(0.25)
+        alive_at_end = len([c for c in self.conns if not c.dead])
+        self.stopping = True
+        for c in list(self.conns):
+            if c.tr:
+                c.tr.abort()
+        sweep.cancel()
+        # requests still pending at the end of the window never got a connection
+        unserved = len(self.pending)
+        return {
+            "established": established, "alive_at_end": alive_at_end, "connect_s": connect_s,
+            "connect_fail": dict(self.connect_fail), "connect_ms": self.connect_ms,
+            "sent": self.sent, "skipped": self.skipped, "unserved": unserved,
+            "drops": self.drops, "reconnects": self.reconnects,
+            "lat": self.lat, "lag": self.lag, "prime_lat": self.prime_lat,
+            "ok": dict(self.ok), "err": dict(self.err), "status": dict(self.status),
+            "kinds": dict(self.kinds), "cpu_s": time.process_time(), "cpu_window_start": cpu0,
+        }
+
+
+def barrier_wait(barrier, timeout):
+    try:
+        barrier.wait(timeout)
+    except Exception:  # noqa: BLE001 - broken barrier: continue unsynchronised
+        pass
+
+
+def worker_main(a, idx, share, rate, ports, host, barrier, conn):
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except (ValueError, OSError):
+        pass
+    result = asyncio.run(Worker(a, idx, share, rate, ports, host).run(barrier))
+    conn.send(result)
+    conn.close()
+
+
+def pct(sorted_vals, p):
+    if not len(sorted_vals):
+        return None
+    k = min(len(sorted_vals) - 1, max(0, int(p / 100.0 * len(sorted_vals) + 0.5) - 1))
+    return sorted_vals[k]
+
+
+def lat_stats(arr_us):
+    s = sorted(arr_us)
+    if not s:
+        return {"n": 0}
+    f = lambda v: round(v / 1000.0, 3)  # noqa: E731
+    return {"n": len(s), "p50": f(pct(s, 50)), "p90": f(pct(s, 90)), "p95": f(pct(s, 95)),
+            "p99": f(pct(s, 99)), "p999": f(pct(s, 99.9)), "max": f(s[-1]),
+            "mean": round(sum(s) / len(s) / 1000.0, 3)}
+
+
+def main():
+    a = parse_args()
+    host_part = a.target.split(",")[0].rsplit(":", 1)[0]
+    ports = [int(t.rsplit(":", 1)[1]) for t in a.target.split(",")]
+    a.procs = a.procs or max(1, len(os.sched_getaffinity(0)))
+    a.procs = max(1, min(a.procs, a.conns))
+    shares = [a.conns // a.procs + (1 if i < a.conns % a.procs else 0) for i in range(a.procs)]
+    ctx = mp.get_context("fork")
+    barrier = ctx.Barrier(a.procs)
+    pipes, procs = [], []
+    t_wall = time.time()
+    off = 0
+    for i, share in enumerate(shares):
+        parent, child = ctx.Pipe(duplex=False)
+        proc = ctx.Process(target=worker_main,
+                           args=(a, off, share, a.rate / a.procs, ports, host_part, barrier, child))
+        proc.start()
+        child.close()
+        pipes.append(parent)
+        procs.append(proc)
+        off += share
+    results = []
+    for parent, proc in zip(pipes, procs):
+        results.append(parent.recv())
+        proc.join()
+    wall = time.time() - t_wall
+
+    lat, lag, prime, cms = array("I"), array("I"), array("I"), array("f")
+    ok, err = Counter(), Counter()
+    status, kinds, cfail = Counter(), Counter(), Counter()
+    tot = Counter()
+    cpu = 0.0
+    for r in results:
+        lat.extend(r["lat"]); lag.extend(r["lag"]); prime.extend(r["prime_lat"]); cms.extend(r["connect_ms"])
+        ok.update(r["ok"]); err.update(r["err"]); status.update(r["status"])
+        kinds.update(r["kinds"]); cfail.update(r["connect_fail"])
+        for k in ("established", "alive_at_end", "sent", "skipped", "unserved", "drops", "reconnects"):
+            tot[k] += r[k]
+        cpu += r["cpu_s"]
+    window = max(0.001, a.duration - a.warmup)
+    n_ok, n_err = len(lat), sum(err.values())
+    seconds = max(list(ok) + list(err) + [-1]) + 1
+    series = [{"t": s, "ok": ok.get(s, 0), "err": err.get(s, 0)} for s in range(int(a.warmup), seconds)]
+    n_cores = len(os.sched_getaffinity(0))
+    out = {
+        "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+        "params": {k: getattr(a, k) for k in ("target", "paths", "conns", "rate", "duration", "warmup",
+                                                "procs", "tls", "reconnect", "hold_after", "host_header")},
+        "connections": {
+            "target": a.conns, "established": tot["established"], "alive_at_end": tot["alive_at_end"],
+            "connect_failures": dict(cfail), "dropped_while_open": tot["drops"],
+            "connect_wall_s_max": round(max(r["connect_s"] for r in results), 2),
+            "connect_ms": lat_stats(array("I", [int(x * 1000) for x in cms])),
+            "prime_latency_ms": lat_stats(prime),
+        },
+        "requests": {
+            "offered_rps": a.rate, "window_s": window, "sent_total": tot["sent"],
+            "ok": n_ok, "errors": n_err, "error_rate": (n_err / (n_ok + n_err)) if (n_ok + n_err) else None,
+            "achieved_ok_rps": round(n_ok / window, 1),
+            "error_status": {str(k): v for k, v in status.items()}, "error_kinds": dict(kinds),
+            "skipped_generator_queue_full": tot["skipped"], "unserved_at_end": tot["unserved"],
+        },
+        "latency_ms": lat_stats(lat),
+        "generator": {
+            "dispatch_lag_ms": lat_stats(lag),
+            "cpu_seconds_total": round(cpu, 2), "cores_available": n_cores, "wall_s": round(wall, 2),
+            "cpu_utilisation_of_cores": round(cpu / wall / n_cores, 3) if wall else None,
+            "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting",
+        },
+        "per_second": series,
+    }
+    json.dump(out, sys.stdout)
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()

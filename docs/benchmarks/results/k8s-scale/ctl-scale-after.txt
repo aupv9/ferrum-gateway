@@ -1,0 +1,36 @@
+# HELP ferrum_controller_reconcile_total Reconciles run.
+# TYPE ferrum_controller_reconcile_total counter
+ferrum_controller_reconcile_total 986
+# HELP ferrum_controller_reconcile_errors_total Reconciles that returned an error.
+# TYPE ferrum_controller_reconcile_errors_total counter
+ferrum_controller_reconcile_errors_total 9
+# HELP ferrum_controller_reconcile_duration_seconds Reconcile duration.
+# TYPE ferrum_controller_reconcile_duration_seconds histogram
+ferrum_controller_reconcile_duration_seconds_bucket{le="0.01"} 635
+ferrum_controller_reconcile_duration_seconds_bucket{le="0.05"} 842
+ferrum_controller_reconcile_duration_seconds_bucket{le="0.1"} 869
+ferrum_controller_reconcile_duration_seconds_bucket{le="0.5"} 948
+ferrum_controller_reconcile_duration_seconds_bucket{le="1"} 981
+ferrum_controller_reconcile_duration_seconds_bucket{le="5"} 986
+ferrum_controller_reconcile_duration_seconds_bucket{le="30"} 986
+ferrum_controller_reconcile_duration_seconds_bucket{le="+Inf"} 986
+ferrum_controller_reconcile_duration_seconds_sum 55.148988
+ferrum_controller_reconcile_duration_seconds_count 986
+# HELP ferrum_controller_queue_depth Dirty keys waiting.
+# TYPE ferrum_controller_queue_depth gauge
+ferrum_controller_queue_depth 0
+# HELP ferrum_controller_config_revisions_written_total Config Secret revisions written.
+# TYPE ferrum_controller_config_revisions_written_total counter
+ferrum_controller_config_revisions_written_total 251
+# HELP ferrum_controller_status_conflicts_total Status writes rejected with 409.
+# TYPE ferrum_controller_status_conflicts_total counter
+ferrum_controller_status_conflicts_total 0
+# HELP ferrum_controller_status_writes_total Status patches sent.
+# TYPE ferrum_controller_status_writes_total counter
+ferrum_controller_status_writes_total 1697
+# HELP ferrum_controller_ack_lag_revisions Largest desired-minus-applied revision across Gateways.
+# TYPE ferrum_controller_ack_lag_revisions gauge
+ferrum_controller_ack_lag_revisions 0
+# HELP ferrum_controller_leader 1 when this replica holds the Lease.
+# TYPE ferrum_controller_leader gauge
+ferrum_controller_leader 1

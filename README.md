@@ -95,7 +95,7 @@ cargo test --workspace --all-features --locked
 
 - [crates](crates) contains the CLI and library boundaries from the TDD. `ferrum-controller`, `ferrum-gwapi`, `ferrum-k8s-contract` and `ferrum-k8s-provider` implement the v0.3 Kubernetes integration.
 - [config/examples](config/examples) contains the proposed YAML contract. The [standalone HTTP example](config/examples/standalone-http.yaml) is a design example until F-004 adds validation.
-- [tests/integration](tests/integration) contains the protocol smoke test. `benchmarks/` and `deploy/` reserve paths for the Linux benchmark harness and deployment assets.
+- [tests/integration](tests/integration) contains the protocol smoke test. `benchmarks/` and `deploy/` reserve paths for the Linux benchmark harness and deployment assets. Indicative single-host scale, fuzzing and churn-soak evidence (not dedicated-host benchmarks, no NGINX comparison): [docs/benchmarks/local-scale.md](docs/benchmarks/local-scale.md), [docs/benchmarks/k8s-scale.md](docs/benchmarks/k8s-scale.md), [docs/fuzzing.md](docs/fuzzing.md), summarized in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) section 13.
 
 ## Project documents
 

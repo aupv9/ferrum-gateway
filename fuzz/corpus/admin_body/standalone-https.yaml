@@ -1,0 +1,32 @@
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public-https
+    bind: '0.0.0.0:8443'
+    protocol: https
+    tls:
+      # Legacy single certificate (the default certificate): PEM chain and private key.
+      certFile: server-chain.pem
+      keyFile: server-key.pem
+      # Optional SNI certificates. Hosts default to each certificate's SAN DNS names;
+      # an explicit list must be covered by the SANs. `*.example.com` matches one label.
+      # Rotating these files in place and sending SIGHUP (or PUT /v1/config) swaps them
+      # without restarting the listener.
+      # certificates:
+      #   - certFile: admin-chain.pem
+      #     keyFile: admin-key.pem
+      #     hosts: [admin.example.com]
+      #   - certFile: wildcard-chain.pem
+      #     keyFile: wildcard-key.pem
+      # strictSni: true   # abort the handshake for an unmatched SNI name
+routes:
+  - id: orders
+    listener: public-https
+    host: api.example.com
+    pathPrefix: /orders
+    upstream: order-service
+    timeoutMs: 30000
+upstreams:
+  - id: order-service
+    endpoints:
+      - address: '127.0.0.1:9001'
+        weight: 1

@@ -1,0 +1,37 @@
+# Slice of tenant `acme` (body of PUT /v1/tenants/acme/config, If-Match = tenant revision).
+# Ids are slice-local (composed as acme/<id>). References are local ids, `<tenant>/<id>` for
+# another tenant's upstream, or `platform/<id>`; cross-owner references need a platform grant.
+# File references are RELATIVE names of assets uploaded with PUT /v1/tenants/acme/assets/{name}.
+apiVersion: ferrum.io/v1alpha1
+upstreams:
+  - id: orders
+    endpoints:
+      - {address: '10.20.1.10:8080', weight: 1}
+      - {address: '10.20.1.11:8080', weight: 1}
+    healthCheck: {path: /healthz, intervalMs: 2000, timeoutMs: 500, unhealthyThreshold: 3, healthyThreshold: 2}
+routes:
+  - {id: orders, listener: public, host: acme.example.com, pathPrefix: /orders, upstream: orders, timeoutMs: 10000}
+  - id: auth
+    listener: public
+    host: api.acme.example.com
+    pathPrefix: /
+    upstream: platform/auth-backend       # allowed by the platform grant in tenancy.yaml
+    rateLimit: {requestsPerSecond: 100, burst: 200, key: clientIp, maxKeys: 5000}# Slice of tenant `acme` (body of PUT /v1/tenants/acme/config, If-Match = tenant revision).
+# Ids are slice-local (composed as acme/<id>). References are local ids, `<tenant>/<id>` for
+# another tenant's upstream, or `platform/<id>`; cross-owner references need a platform grant.
+# File references are RELATIVE names of assets uploaded with PUT /v1/tenants/acme/assets/{name}.
+apiVersion: ferrum.io/v1alpha1
+upstreams:
+  - id: orders
+    endpoints:
+      - {address: '10.20.1.10:8080', weight: 1}
+      - {address: '10.20.1.11:8080', weight: 1}
+    healthCheck: {path: /healthz, intervalMs: 2000, timeoutMs: 500, unhealthyThreshold: 3, healthyThreshold: 2}
+routes:
+  - {id: orders, listener: public, host: acme.example.com, pathPrefix: /orders, upstream: orders, timeoutMs: 10000}
+  - id: auth
+    listener: public
+    host: api.acme.example.com
+    pathPrefix: /
+    upstream: platform/auth-backend       # allowed by the platform grant in tenancy.yaml
+    rateLimit: {requestsPerSecond: 100, burst: 200, key: clientIp, maxKeys: 5000}

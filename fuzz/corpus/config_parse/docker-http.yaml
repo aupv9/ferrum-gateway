@@ -1,0 +1,18 @@
+apiVersion: ferrum.io/v1alpha1
+listeners:
+  - name: public
+    bind: '0.0.0.0:8080'
+    protocol: http
+routes:
+  - id: echo
+    listener: public
+    host: '*'
+    pathPrefix: /echo
+    upstream: echo
+    timeoutMs: 5000
+upstreams:
+  - id: echo
+    endpoints:
+      # Use the upstream IP reachable from the gateway container.
+      - address: '127.0.0.1:9000'
+        weight: 1

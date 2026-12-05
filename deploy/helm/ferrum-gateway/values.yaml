@@ -49,8 +49,9 @@ controller:
     - GatewayInfrastructure
   logLevel: info
   resources:
-    requests: {cpu: 50m, memory: 64Mi}
-    limits: {memory: 256Mi}
+    requests: {cpu: 50m, memory: 128Mi}
+    # 256Mi was OOMKilled at 5k-8k HTTPRoutes and sat at 230Mi at 1.1k (docs/benchmarks/k8s-scale.md).
+    limits: {memory: 1Gi}
   extraArgs: []
 
 dataPlane:
