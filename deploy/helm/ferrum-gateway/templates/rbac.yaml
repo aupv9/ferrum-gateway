@@ -9,10 +9,10 @@ rules:
   # Informer-only resources need list+watch and nothing else; `get` is kept only where the controller (or the Roles it
   # creates) really issues a GET. Status goes through the /status subresource with merge patches only.
   - apiGroups: [gateway.networking.k8s.io]
-    resources: [gatewayclasses, gateways, httproutes, referencegrants]
+    resources: [gatewayclasses, gateways, httproutes, grpcroutes, referencegrants]
     verbs: [list, watch]
   - apiGroups: [gateway.networking.k8s.io]
-    resources: [gatewayclasses/status, gateways/status, httproutes/status]
+    resources: [gatewayclasses/status, gateways/status, httproutes/status, grpcroutes/status]
     verbs: [patch]
   # Needed for ownerReferences with blockOwnerDeletion on the objects the controller creates (OwnerReferencesPermissionEnforcement).
   - apiGroups: [gateway.networking.k8s.io]

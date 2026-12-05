@@ -1,0 +1,30 @@
+# Shape of upstream grpc-listener-hostname-matching.yaml (authored, see grpc-infra.yaml).
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: foo-route
+  namespace: gateway-conformance-infra
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  parentRefs:
+  - name: grpc-gw-hostname
+  rules:
+  - backendRefs:
+    - name: grpc-infra-backend-v1
+      port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: wrong-host-route
+  namespace: gateway-conformance-infra
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  parentRefs:
+  - name: grpc-gw-hostname
+  hostnames:
+  - bar.example.com
+  rules:
+  - backendRefs:
+    - name: grpc-infra-backend-v2
+      port: 8080

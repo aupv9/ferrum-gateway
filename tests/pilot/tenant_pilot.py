@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "integration"))
 
 from tenant_common import (  # noqa: E402
     PLATFORM_TOKEN, TENANT_TOKENS, Report, api, eventually, http, platform_config, reasons,
-    revision_of, route, slice_for, stack, tenant_entry, upstream, write_config,
+    revision_of, route, slice_for, stack, tenant_entry, upstream, write_secret,
 )
 
 NOISY_RATE = 100          # acme's aggregate budget (requests per second, burst equal)
@@ -71,17 +71,25 @@ def main(binary):
         ]
         s.platform(base)
         s.config = base
-        # Tenant token files are read when the admin server starts, so a new tenant's own
-        # credential becomes usable after a restart (the platform can already manage its slice).
-        write_config(s.path, base)
+        # Token hot reload: the new tenants' own credentials work immediately, no restart.
         status, _, _ = s.api("GET", "/v1/tenants/globex/config", token=TENANT_TOKENS["globex"])
-        r.check(status in (401, 403), "1 onboard: a new tenant's token is not live before the restart (documented gap)", status)
-        s.stop()
-        s.start()
+        r.check(status == 200, "1 onboard: a new tenant's own token works at once (hot reload, no restart)", status)
+        status, _, _ = s.api("GET", "/v1/tenants/initech/config", token=TENANT_TOKENS["initech"])
+        r.check(status == 200, "1 onboard: the second new tenant's token works at once", status)
+        # Rotation: rewrite globex's token file; the old token dies, the new one works.
+        rotated = "G" * 52
+        write_secret(extra / "globex.token", rotated)
+        status, _, _ = s.api("GET", "/v1/tenants/globex/config", token=TENANT_TOKENS["globex"])
+        r.check(status == 403, "1 onboard: after a token file rotation the old token is rejected", status)
+        status, _, _ = s.api("GET", "/v1/tenants/globex/config", token=rotated)
+        r.check(status == 200, "1 onboard: after a token file rotation the new token works", status)
+        write_secret(extra / "globex.token", TENANT_TOKENS["globex"])
+        status, _, _ = s.api("GET", "/v1/tenants/globex/config", token=TENANT_TOKENS["globex"])
+        r.check(status == 200, "1 onboard: the token file is restored (later steps use the original token)", status)
         status, listing, _ = s.api("GET", "/v1/tenants")
         r.check(status == 200 and {t["id"] for t in listing} == {"acme", "globex", "initech"},
                 "1 onboard: platform adds globex and initech to the running gateway")
-        record("1 onboard", "PASS", "tenants added live; their own tokens activate on the next start (gap)")
+        record("1 onboard", "PASS", "tenants added live; their tokens work at once and follow file rotation")
 
         # 2. Self-service publish with tenant credentials only.
         slices = {
@@ -214,8 +222,8 @@ def main(binary):
         r.check(s.serve("initech.test", "/x")[0] == 404 and s.serve("acme.test", "/web")[:2] == (200, "one")
                 and s.serve("globex.test", "/x")[:2] == (200, "two") and s.serve("platform.test", "/plat")[0] == 200,
                 "7 offboard: initech is gone, everyone else keeps serving")
-        r.check(s.api("GET", "/v1/tenants/initech/config", token=TENANT_TOKENS["initech"])[0] in (401, 403, 404),
-                "7 offboard: initech's token no longer works")
+        r.check(s.api("GET", "/v1/tenants/initech/config", token=TENANT_TOKENS["initech"])[0] == 403,
+                "7 offboard: initech's token stops working immediately (403)")
         record("7 offboarding", "PASS", "removeTenants guard + removal, others unaffected")
 
     width = max(len(row[0]) for row in TABLE)

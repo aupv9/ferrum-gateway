@@ -157,3 +157,129 @@ fn fr16_identical_matchers_conflict_but_different_ones_coexist() {
     );
     assert_eq!(yaml_field(&ok), None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Foundation fields for mirrors, CORS, retry codes and backend timeouts (FR-16 extended)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn fr16_ext_valid_mirror_cors_retry_timeout_routes() {
+    for extra in [
+        "upstream: u, mirrors: [{upstream: u}]",
+        "upstream: u, mirrors: [{upstream: u, percent: 0}, {upstream: d, fraction: {numerator: 1, denominator: 3}}]",
+        "upstream: u, mirrors: [{upstream: u, fraction: {numerator: 5}}]",
+        "backends: [{upstream: u}], mirrors: [{upstream: u, percent: 100}]",
+        "upstream: u, cors: {allowOrigins: ['https://*.example.com', 'http://localhost:3000'], allowMethods: [GET, POST], allowHeaders: [X-A], exposeHeaders: ['*'], maxAge: 600, allowCredentials: true}",
+        "upstream: u, cors: {allowOrigins: ['*'], allowMethods: ['*']}",
+        "upstream: u, timeoutMs: 5000, backendTimeoutMs: 5000",
+        "upstream: u, backendTimeoutMs: 100",
+        "upstream: u, retry: {maxExtraAttempts: 3, codes: [502, 503, 504], backoffMs: 25}",
+        "upstream: u, retry: {maxExtraAttempts: 1, backoffMs: 5000}",
+    ] {
+        assert_eq!(field(extra), None, "{extra}");
+    }
+}
+
+#[test]
+fn fr16_ext_invalid_mirror_cors_retry_timeout_routes_name_the_field() {
+    for (extra, expected) in [
+        (
+            "upstream: u, mirrors: [{upstream: nope}]",
+            "routes[0].mirrors[0].upstream",
+        ),
+        (
+            "upstream: u, mirrors: [{upstream: u, percent: 101}]",
+            "routes[0].mirrors[0].percent",
+        ),
+        (
+            "upstream: u, mirrors: [{upstream: u, percent: 5, fraction: {numerator: 1}}]",
+            "routes[0].mirrors[0]",
+        ),
+        (
+            "upstream: u, mirrors: [{upstream: u, fraction: {numerator: 4, denominator: 3}}]",
+            "routes[0].mirrors[0].fraction.numerator",
+        ),
+        (
+            "upstream: u, mirrors: [{upstream: u, fraction: {numerator: 0, denominator: 0}}]",
+            "routes[0].mirrors[0].fraction.denominator",
+        ),
+        (
+            "redirect: {scheme: https}, mirrors: [{upstream: u}]",
+            "routes[0].mirrors",
+        ),
+        ("upstream: u, cors: {}", "routes[0].cors.allowOrigins"),
+        (
+            "upstream: u, cors: {allowOrigins: ['example.com']}",
+            "routes[0].cors.allowOrigins[0]",
+        ),
+        (
+            "upstream: u, cors: {allowOrigins: ['*'], allowMethods: [get]}",
+            "routes[0].cors.allowMethods[0]",
+        ),
+        (
+            "upstream: u, cors: {allowOrigins: ['*'], allowMethods: ['*', GET]}",
+            "routes[0].cors.allowMethods",
+        ),
+        (
+            "upstream: u, cors: {allowOrigins: ['*'], allowHeaders: ['bad header']}",
+            "routes[0].cors.allowHeaders[0]",
+        ),
+        (
+            "upstream: u, cors: {allowOrigins: ['*'], exposeHeaders: ['*', X-A]}",
+            "routes[0].cors.exposeHeaders",
+        ),
+        (
+            "upstream: u, cors: {allowOrigins: ['*'], maxAge: 0}",
+            "routes[0].cors.maxAge",
+        ),
+        (
+            "upstream: u, backendTimeoutMs: 0",
+            "routes[0].backendTimeoutMs",
+        ),
+        (
+            "upstream: u, timeoutMs: 1000, backendTimeoutMs: 1001",
+            "routes[0].backendTimeoutMs",
+        ),
+        (
+            "upstream: u, retry: {maxExtraAttempts: 2}",
+            "routes[0].retry.maxExtraAttempts",
+        ),
+        (
+            "upstream: u, retry: {maxExtraAttempts: 4, codes: [502]}",
+            "routes[0].retry.maxExtraAttempts",
+        ),
+        (
+            "upstream: u, retry: {codes: [200]}",
+            "routes[0].retry.codes[0]",
+        ),
+        (
+            "upstream: u, retry: {codes: [502, 502]}",
+            "routes[0].retry.codes[1]",
+        ),
+        (
+            "upstream: u, retry: {backoffMs: 0}",
+            "routes[0].retry.backoffMs",
+        ),
+        (
+            "upstream: u, retry: {backoffMs: 5001}",
+            "routes[0].retry.backoffMs",
+        ),
+        ("upstream: u, mirror: []", "routes[0]"),
+    ] {
+        let got = field(extra);
+        assert!(
+            got.as_deref()
+                .is_some_and(|f| f == expected || f.starts_with(expected)),
+            "{extra}: {got:?}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn fr16_ext_new_fields_are_absent_from_existing_serialisation() {
+    let config = parse(config("upstream: u", "").as_bytes()).unwrap();
+    let json = serde_json::to_string(&config).unwrap();
+    for key in ["mirrors", "cors", "backendTimeoutMs", "codes", "backoffMs"] {
+        assert!(!json.contains(key), "{key} leaked into {json}");
+    }
+}

@@ -7,7 +7,8 @@ use std::{collections::HashSet, net::SocketAddr, path::Path};
 
 use ferrum_model::{
     AdminConfig, AdminIdentity, CircuitBreaker, Config, HeaderRules, HeaderTransforms, JwksConfig,
-    JwtAuth, OtelConfig, RateLimit, RateLimitKey, RetryPolicy, Route, dns_name,
+    JwtAuth, MAX_RETRY_ATTEMPTS, MAX_RETRY_BACKOFF_MS, MAX_RETRY_CODES, OtelConfig, RateLimit,
+    RateLimitKey, RetryPolicy, Route, dns_name,
 };
 
 use crate::{ConfigError, MAX_PEM_BYTES, read_certificates, read_credentials, read_limited};
@@ -379,12 +380,40 @@ pub(crate) fn validate_header_value(value: &str, field: &str) -> Result<()> {
 }
 
 fn validate_retry(retry: &RetryPolicy, base: &str) -> Result<()> {
+    // Without `codes` the FR-08 limit of one extra attempt stands; `codes` opts in to more.
+    let max_attempts = if retry.codes.is_empty() {
+        1
+    } else {
+        u64::from(MAX_RETRY_ATTEMPTS)
+    };
     range(
         u64::from(retry.max_extra_attempts),
         0,
-        1,
+        max_attempts,
         &format!("{base}.maxExtraAttempts"),
     )?;
+    if retry.codes.len() > MAX_RETRY_CODES {
+        return err(
+            format!("{base}.codes"),
+            format!("expected at most {MAX_RETRY_CODES} codes"),
+        );
+    }
+    for (index, code) in retry.codes.iter().enumerate() {
+        if !(400..=599).contains(code) || retry.codes[..index].contains(code) {
+            return err(
+                format!("{base}.codes[{index}]"),
+                "expected a unique status code between 400 and 599",
+            );
+        }
+    }
+    if let Some(backoff) = retry.backoff_ms {
+        range(
+            backoff,
+            1,
+            MAX_RETRY_BACKOFF_MS,
+            &format!("{base}.backoffMs"),
+        )?;
+    }
     range(
         u64::from(retry.budget_percent),
         1,

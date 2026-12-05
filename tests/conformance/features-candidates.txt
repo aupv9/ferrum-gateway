@@ -1,17 +1,12 @@
 # Extended features that are candidates but not yet claimed: none.
-# All 20 former candidates are CLAIMED in features.txt after two consecutive full-profile passes
-# (reports ferrum-20261205-082342.yaml and ferrum-20261205-082457.yaml). features.txt is authoritative;
-# a name moves there (and to Helm controller.supportedFeatures) only after two consecutive full runs pass.
-
-# Not a candidate (reason):
-# GatewayInfrastructure is a candidate since the controller copies Gateway.spec.infrastructure labels/annotations
-#   to every provisioned object except the config Secret (TLS keys) and to the pod template, drops reserved keys
-#   (ferrum.io/*, gateway.networking.k8s.io/*, app.kubernetes.io/managed-by) and answers any parametersRef with
-#   Accepted=False/InvalidParameters. Evidence: cargo test -p ferrum-gwapi --test infrastructure,
-#   cargo test -p ferrum-controller --lib fr16_infra. Needs a cluster run before claiming.
-# HTTPRouteBackendTimeout, HTTPRouteRetryCodes, HTTPRouteRetryConnectionError: backendRequest timeout and
-#   rule retry are answered with a 500 rule (unsupported), see docs/ACCEPTANCE.md section 5.
-# HTTPRouteRequestMirror, HTTPRouteRequestMultipleMirrors, HTTPRouteRequestPercentageMirror, HTTPRouteCORS,
-#   HTTPRouteBackendURLRewrite, HTTPRouteDestinationPortMatching: not implemented.
-# HTTPRouteBackendProtocolH2C / WebSocket and GatewayPort8080 need a real cluster run before claiming:
-#   the h2c test uses an HTTP/2 prior-knowledge client, the websocket test a real ws echo backend.
+# All former candidates are CLAIMED in features.txt (and Helm controller.supportedFeatures) after two consecutive full
+# runs of GATEWAY-HTTP + GATEWAY-GRPC with everything claimed (reports ferrum-20261205-125041.yaml and
+# ferrum-20261205-125216.yaml: HTTP Core 40/0/0 Extended 33/0/0, GRPC Core 17/0/0 Extended 2/0/0).
+# features.txt is authoritative; a new name moves there only after two consecutive full runs pass.
+#
+# Not claimed (reason):
+# GRPCRouteNamedRule: no such feature name exposed by the pinned suite run (adding it changed nothing).
+# GRPC RegularExpression method/header matches, method-only Exact matches, ExtensionRef filters: answered
+#   Accepted=False/UnsupportedValue.
+# HTTPRouteBackendURLRewrite, HTTPRouteDestinationPortMatching: not implemented.
+# BackendTLSPolicy, ListenerSet, ClusterTrustBundle: out of scope.

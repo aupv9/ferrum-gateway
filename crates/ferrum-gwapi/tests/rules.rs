@@ -175,20 +175,13 @@ fn fr16_unsupported_regex_match_rejects_route() {
 
 #[test]
 fn fr16_unsupported_filters_answer_500() {
-    for filter in [
-        "{type: RequestMirror, requestMirror: {backendRef: {name: svc, port: 80}}}",
-        "{type: ExtensionRef, extensionRef: {group: example.com, kind: Foo, name: x}}",
-    ] {
-        let o = run(&rules(&format!(
-            "  - filters: [{filter}]\n    backendRefs: [{{name: svc, port: 80}}]"
-        )));
-        assert_eq!(o.config.routes[0].backends[0].upstream, None, "{filter}");
-        assert!(o.config.routes[0].upstream.is_empty());
-    }
-    let o = run(&rules(
-        "  - timeouts: {backendRequest: 1s}\n    backendRefs: [{name: svc, port: 80}]",
-    ));
-    assert_eq!(o.config.routes[0].backends[0].upstream, None);
+    // RequestMirror, CORS, retry and backendRequest are implemented (see tests/extended.rs).
+    let filter = "{type: ExtensionRef, extensionRef: {group: example.com, kind: Foo, name: x}}";
+    let o = run(&rules(&format!(
+        "  - filters: [{filter}]\n    backendRefs: [{{name: svc, port: 80}}]"
+    )));
+    assert_eq!(o.config.routes[0].backends[0].upstream, None, "{filter}");
+    assert!(o.config.routes[0].upstream.is_empty());
 }
 
 #[test]

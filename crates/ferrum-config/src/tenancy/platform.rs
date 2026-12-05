@@ -418,7 +418,66 @@ fn validate_grants(tenancy: &TenancyConfig) -> Result<()> {
     Ok(())
 }
 
+/// Dedicated listeners (`listeners[].tenant`) and their connection caps.
+fn validate_dedicated_listeners(config: &Config, tenancy: &TenancyConfig) -> Result<()> {
+    let mut capped: BTreeSet<&str> = BTreeSet::new();
+    for (i, listener) in config.listeners.iter().enumerate() {
+        let base = format!("listeners[{i}]");
+        let Some(owner) = listener.tenant.as_deref() else {
+            if listener.max_connections.is_some() {
+                return err(
+                    format!("{base}.maxConnections"),
+                    "maxConnections requires a dedicated listener (tenant)",
+                );
+            }
+            continue;
+        };
+        let Some(tenant) = tenancy.tenants.iter().find(|t| t.id == owner) else {
+            return err(format!("{base}.tenant"), "unknown tenant");
+        };
+        let k8s_style = tenant.listeners.is_empty() && !tenant.gateways.is_empty();
+        if !k8s_style && !tenant.listeners.contains(&listener.name) {
+            return err(
+                format!("{base}.tenant"),
+                "the tenant must list its dedicated listener in tenancy.tenants[].listeners",
+            );
+        }
+        if let Some(other) = tenancy
+            .tenants
+            .iter()
+            .find(|t| t.id != owner && t.listeners.contains(&listener.name))
+        {
+            return err(
+                format!("{base}.tenant"),
+                format!(
+                    "listener is dedicated to {owner} but also listed by tenant {}",
+                    other.id
+                ),
+            );
+        }
+        if let Some(max) = listener.max_connections {
+            if !(1..=config.limits.max_connections).contains(&max) {
+                return err(
+                    format!("{base}.maxConnections"),
+                    format!(
+                        "expected between 1 and limits.maxConnections ({})",
+                        config.limits.max_connections
+                    ),
+                );
+            }
+            if !capped.insert(owner) {
+                return err(
+                    format!("{base}.maxConnections"),
+                    "a tenant may cap only one dedicated listener",
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_platform_objects(config: &Config, tenancy: &TenancyConfig) -> Result<()> {
+    validate_dedicated_listeners(config, tenancy)?;
     let mut claims = ClaimIndex::default();
     for tenant in &tenancy.tenants {
         for host in &tenant.hosts {
@@ -432,6 +491,16 @@ fn validate_platform_objects(config: &Config, tenancy: &TenancyConfig) -> Result
     for (i, route) in config.routes.iter().enumerate() {
         if route.tenant.is_some() {
             continue;
+        }
+        if config
+            .listeners
+            .iter()
+            .any(|l| l.name == route.listener && l.tenant.is_some())
+        {
+            return err(
+                format!("routes[{i}].listener"),
+                "platform routes cannot attach to a tenant-dedicated listener",
+            );
         }
         if owned_prefix(&route.id) {
             return err(

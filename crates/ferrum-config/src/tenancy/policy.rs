@@ -43,7 +43,7 @@ pub(crate) fn listener_permitted(tenant: &Tenant, listener: &str) -> bool {
     tenant.listeners.iter().any(|l| l == listener)
 }
 
-/// Upstream ids referenced by a route (single upstream and weighted backends).
+/// Upstream ids referenced by a route (single upstream, weighted backends and mirrors).
 pub(crate) fn route_refs(route: &Route) -> impl Iterator<Item = (String, &str)> {
     let single =
         (!route.upstream.is_empty()).then(|| ("upstream".to_owned(), route.upstream.as_str()));
@@ -52,7 +52,12 @@ pub(crate) fn route_refs(route: &Route) -> impl Iterator<Item = (String, &str)> 
             .as_deref()
             .map(|u| (format!("backends[{i}].upstream"), u))
     });
-    single.into_iter().chain(backends)
+    let mirrors = route
+        .mirrors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (format!("mirrors[{i}].upstream"), m.upstream.as_str()));
+    single.into_iter().chain(backends).chain(mirrors)
 }
 
 /// Sum of `rateLimit.maxKeys` and `preAuthRateLimit.maxKeys`.
@@ -144,6 +149,25 @@ pub(crate) fn route_policy_violation(
             "timeout exceeds the tenant's maxTimeoutMs",
         ));
     }
+    if let Some(ms) = route.backend_timeout_ms
+        && ms > tenant.budgets.max_timeout_ms
+    {
+        return Some(viol(
+            ExclusionReason::QuotaExceeded,
+            "backendTimeoutMs",
+            "timeout exceeds the tenant's maxTimeoutMs",
+        ));
+    }
+    if let Some(cors) = &route.cors
+        && cors.allow_credentials
+        && cors.allow_origins.iter().any(|o| o == "*")
+    {
+        return Some(viol(
+            ExclusionReason::FeatureNotPermitted,
+            "cors.allowCredentials",
+            "allowOrigins * cannot be combined with allowCredentials for a tenant route",
+        ));
+    }
     if route.websocket && tenant.budgets.max_websocket_connections == 0 {
         return Some(viol(
             ExclusionReason::FeatureNotPermitted,
@@ -203,3 +227,21 @@ pub(crate) fn compile_destination(
 }
 
 pub(crate) const PLATFORM: &str = PLATFORM_OWNER;
+
+/// Dedicated-listener rule: a listener owned by tenant `T` accepts only routes tagged `T`.
+/// `route_tenant` is `None` for platform routes. Returns false when the route may not attach.
+pub(crate) fn listener_dedication_allows(
+    config: &Config,
+    listener: &str,
+    route_tenant: Option<&str>,
+) -> bool {
+    match config
+        .listeners
+        .iter()
+        .find(|l| l.name == listener)
+        .and_then(|l| l.tenant.as_deref())
+    {
+        None => true,
+        Some(owner) => route_tenant == Some(owner),
+    }
+}

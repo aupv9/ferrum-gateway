@@ -228,9 +228,7 @@ impl Delegation {
         // Upstreams newly referenced by this route are charged to their owners.
         let mut fresh: BTreeSet<&str> = BTreeSet::new();
         for route in probe {
-            for id in std::iter::once(route.upstream.as_str())
-                .chain(route.backends.iter().filter_map(|b| b.upstream.as_deref()))
-            {
+            for id in crate::translate::route_upstream_ids(route) {
                 if !id.is_empty() && !self.counted_upstreams.contains(id) {
                     fresh.insert(id);
                 }
@@ -324,9 +322,7 @@ impl Delegation {
             let Some(to) = route.tenant.as_deref() else {
                 continue;
             };
-            for id in std::iter::once(route.upstream.as_str())
-                .chain(route.backends.iter().filter_map(|b| b.upstream.as_deref()))
-            {
+            for id in crate::translate::route_upstream_ids(route) {
                 match owner_of.get(id) {
                     None => {}
                     Some(Some(owner)) if *owner == to => {}

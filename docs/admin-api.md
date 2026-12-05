@@ -102,8 +102,17 @@ The scope of a request is derived from the authenticated credential, never from 
 
 - The platform token and every tenant token must all differ and each be 32..=4096 bytes, owner-only
   (same rules as the admin token; `ferrum check --deep` verifies them). Tokens are compared by
-  SHA-256 digest in constant time. Tenant token files are read at start-up; changing one needs a
-  restart (like `admin.authTokenFile` and `admin.mtls`).
+  SHA-256 digest in constant time. Tenant tokens **hot reload**: a tenant added, changed or removed by
+  a platform write (`PUT /v1/config`, SIGHUP) or a rotated `tokenFile` takes effect on the next
+  request, without restarting the admin server (the platform token `admin.authTokenFile` and
+  `admin.mtls` are still read at start-up). A removed tenant's token, and the previous token after a
+  rotation, are rejected with 403 at once. Token files are re-read only when their identity (device,
+  inode, size, mtime) changes, with the same bounds as the admin token (regular file, 32..=4096
+  bytes, owner-only); a file that becomes unusable (missing, too short, group-readable, equal to
+  another admin token) disables that tenant's token until it is fixed (fail closed). Each change is
+  audited as `tenant:token:loaded|rotated|removed|rejected` by actor `system:tenant-token-reload`
+  (tenant and a reason only, never a token or digest). A tenant token that was valid at start-up
+  must still be readable then: an unusable file at start-up is a start-up error.
 - With mTLS the certificate gives scope and role, and the bearer token must belong to the same scope:
   a tenant certificate with the platform token (or another tenant's token), or a platform certificate
   with a tenant token, is 403 (audit result `denied_scope`). A certificate that matches identity
@@ -191,8 +200,9 @@ platform records carry composed revisions as before. No bodies, no secrets.
 - `composedRevision` is visible to tenants (design) and moves on every tenant's write: a coarse
   activity counter of the whole gateway. Dedicated process or Gateway for tenants that must not
   learn that.
-- Tenant tokens and mTLS identities are fixed at start-up; adding a tenant with a `tokenFile` at
-  runtime needs a restart before that token works.
+- mTLS identities (`admin.mtls`) are fixed at start-up; tenant bearer tokens are not (see above).
+  Each unknown token presented triggers a re-check of at most one `stat` per tenant token file; the
+  failed-attempt throttle bounds that work.
 - Asset directories provisioned by the platform (`Tenant.assetDir`) are written by the same process:
   there is a time-of-check/time-of-use window between confinement and use that only matters if the
   platform lets something else write into those directories.

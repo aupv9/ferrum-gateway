@@ -1,0 +1,38 @@
+# Shape of upstream grpc-exact-method-matching.yaml (authored, see grpc-infra.yaml).
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: exact-matching
+  namespace: gateway-conformance-infra
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  parentRefs:
+  - name: grpc-gw
+  rules:
+  - matches:
+    - method:
+        service: gateway_api_conformance.echo_basic.grpcecho.GrpcEcho
+        method: Echo
+    backendRefs:
+    - name: grpc-infra-backend-v1
+      port: 8080
+  - matches:
+    - method:
+        service: gateway_api_conformance.echo_basic.grpcecho.GrpcEcho
+        method: EchoTwo
+    backendRefs:
+    - name: grpc-infra-backend-v2
+      port: 8080
+  - matches:
+    - method:
+        service: gateway_api_conformance.echo_basic.grpcecho.GrpcEcho
+        method: EchoThree
+    backendRefs:
+    - name: grpc-infra-backend-v1
+      port: 8080
+  - matches:
+    - method:
+        service: gateway_api_conformance.echo_basic.grpcecho.OtherService
+    backendRefs:
+    - name: grpc-infra-backend-v2
+      port: 8080

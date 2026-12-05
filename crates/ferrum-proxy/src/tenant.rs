@@ -35,6 +35,9 @@ pub(crate) struct TenantRuntime {
     pub in_flight: Arc<Semaphore>,
     /// Upgraded connections held for their lifetime (`maxWebsocketConnections`), 429.
     pub websockets: Arc<Semaphore>,
+    /// Mirrored copies in flight for this tenant's routes (`MAX_TENANT_MIRRORS`); a copy over
+    /// the budget is dropped. Mirrors are fire-and-forget, so they never use `in_flight`.
+    pub mirrors: Arc<Semaphore>,
     /// Aggregate requests-per-second bucket over all of the tenant's routes.
     pub rate: Option<Arc<RateLimiter>>,
     pub dest: Arc<CompiledDestination>,
@@ -45,6 +48,17 @@ pub(crate) struct TenantRuntime {
 }
 
 impl TenantRuntime {
+    /// A runtime with default budgets and an empty destination policy (tests).
+    #[cfg(test)]
+    pub(crate) fn for_test(id: &str) -> Arc<Self> {
+        let spec = DestinationSpec {
+            policy: DestinationPolicy::default(),
+            platform: PlatformPolicy::default(),
+            reserved: Vec::new(),
+        };
+        Self::compile(id, &TenantBudgets::default(), spec, None).expect("test tenant")
+    }
+
     fn compile(
         id: &str,
         budgets: &TenantBudgets,
@@ -68,6 +82,10 @@ impl TenantRuntime {
                 || Arc::new(Semaphore::new(websocket_cap)),
                 |old| old.websockets.clone(),
             );
+        let mirrors = old.map_or_else(
+            || Arc::new(Semaphore::new(crate::mirror::MAX_TENANT_MIRRORS)),
+            |old| old.mirrors.clone(),
+        );
         let rate = budgets.rate.as_ref().map(|rate| {
             old.filter(|old| old.rate_config.as_ref() == Some(rate))
                 .and_then(|old| old.rate.clone())
@@ -93,6 +111,7 @@ impl TenantRuntime {
             id: id.to_owned(),
             in_flight,
             websockets,
+            mirrors,
             rate,
             dest,
             in_flight_cap,

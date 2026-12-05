@@ -2,13 +2,16 @@
 
 mod balance;
 mod budget;
+mod cors;
 mod health;
+mod mirror;
 mod operations;
 mod plane;
 mod policy;
 mod reload;
 mod route;
 mod tenant;
+mod tenant_listener;
 mod tls;
 mod transport;
 
@@ -53,7 +56,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use balance::{Pick, PickError, Selector};
 use budget::{AbortOnDrop, ConnRequest, Counters, Options, Readiness, Registry, watchdog};
+use cors::Cors;
 use health::{HealthService, ProbeTarget};
+use mirror::{MirrorHub, MirrorTarget, Pending};
 use operations::{DrainSignal, Operations, metrics_address};
 pub use plane::{Extension, Extras, ProxyPlane, ReloadHook};
 use plane::{ExtensionService, Immutables, PlaneInner};
@@ -288,7 +293,7 @@ impl UpstreamPool {
     /// Each first attempt earns `percent` credits (FR-08 route.retry.budgetPercent); a retry
     /// costs `RETRY_COST`, so retries stay below `percent`% of requests. Bounded at 10 retries.
     fn credit_request(&self, percent: u32) {
-        let percent = percent.clamp(1, 100) as usize;
+        let percent = percent.clamp(1, 100 * ferrum_model::MAX_RETRY_ATTEMPTS) as usize;
         let _ = self
             .retry_credits
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |credits| {
@@ -344,6 +349,7 @@ struct Gateway {
     counters: Arc<Counters>,
     options: Options,
     tracer: Tracer,
+    mirrors: Arc<MirrorHub>,
 }
 
 struct RequestContext {
@@ -364,6 +370,14 @@ struct RequestContext {
     body_bytes: u64,
     conn: Option<ConnRequest>,
     watchdog: Option<AbortOnDrop>,
+    /// Copy of the request waiting for its bounded body (`route.mirrors`).
+    mirror: Option<Pending>,
+    /// CORS response headers (possibly empty: only `Vary`) for a request with an `Origin`.
+    cors_headers: Option<Vec<(&'static str, http::HeaderValue)>>,
+    /// The last upstream response was turned into a retry (`route.retry.codes`).
+    retry_status: bool,
+    /// End of the current attempt when `route.backendTimeoutMs` is set.
+    attempt_deadline: Option<Instant>,
     policy: Option<Arc<RoutePolicy>>,
     pick: Option<Pick>,
     trace: Option<RequestTrace>,
@@ -400,6 +414,10 @@ impl RequestContext {
             body_bytes: 0,
             conn: None,
             watchdog: None,
+            mirror: None,
+            cors_headers: None,
+            retry_status: false,
+            attempt_deadline: None,
             policy: None,
             pick: None,
             trace: None,
@@ -431,14 +449,20 @@ impl RequestContext {
             .ok_or_else(|| Error::explain(HTTPStatus(504), "route deadline elapsed"))
     }
 
+    /// Extra attempts the route allows after the first (default one, `route.retry` raises it).
+    fn extra_attempts(&self) -> u32 {
+        self.policy
+            .as_ref()
+            .and_then(|policy| policy.max_extra_attempts)
+            .unwrap_or(1)
+    }
+
+    /// FR-08: only replayable requests (idempotent, no body) are ever retried, within the route's
+    /// attempt bound, the route deadline and before any response byte was written.
     fn can_retry(&self, session: &Session) -> bool {
         self.replayable
-            && self.attempts == 1
-            && self
-                .policy
-                .as_ref()
-                .and_then(|policy| policy.max_extra_attempts)
-                .is_none_or(|extra| extra > 0)
+            && self.attempts >= 1
+            && u32::from(self.attempts) <= self.extra_attempts()
             && session.response_written().is_none()
             && self.remaining().is_ok()
     }
@@ -463,6 +487,14 @@ impl Gateway {
         if let Some(pick) = ctx.pick.take() {
             pick.failure();
         }
+        if let Some(upstream) = ctx.upstream() {
+            self.publish_breaker(&upstream.settings.id, &upstream.selector);
+        }
+    }
+
+    /// Release the pick of a retried attempt that was not a health signal (e.g. a 4xx code).
+    fn release_pick(&self, ctx: &mut RequestContext) {
+        drop(ctx.pick.take());
         if let Some(upstream) = ctx.upstream() {
             self.publish_breaker(&upstream.settings.id, &upstream.selector);
         }
@@ -642,6 +674,22 @@ impl ProxyHttp for Gateway {
             .as_downstream_mut()
             .set_write_timeout(Some(remaining));
 
+        // CORS (FR-16 HTTPRouteCORS): a preflight is answered here, before authentication (a
+        // browser sends no credentials with it) and never reaches the backend.
+        if let Some(cors) = &runtime.cors {
+            let request = session.req_header();
+            let origin = Cors::origin(&request.headers);
+            if Cors::is_preflight(&request.method, &request.headers) {
+                let headers = origin
+                    .map(|origin| cors.preflight_headers(origin, &request.headers))
+                    .unwrap_or_default();
+                return respond_preflight(session, headers).await;
+            }
+            if let Some(origin) = origin {
+                ctx.cors_headers = Some(cors.response_headers(origin));
+            }
+        }
+
         // Policy phases (TDD section 10): authentication, then rate limiting.
         if let Some(policy) = snapshot.value.policies.routes.get(&route.id).cloned() {
             ctx.policy = Some(policy.clone());
@@ -717,6 +765,24 @@ impl ProxyHttp for Gateway {
             // Dynamic upstream without ready endpoints.
             return reject(session, 503).await;
         }
+        // RequestMirror: sample once per request and mirror. Upgrades are never mirrored.
+        if !runtime.mirrors.is_empty() && !ctx.websocket {
+            let targets: Vec<MirrorTarget> = runtime
+                .mirrors
+                .iter()
+                .filter(|mirror| mirror.sample())
+                .filter_map(|mirror| snapshot.value.upstreams.get(&mirror.upstream))
+                .filter(|pool| !pool.settings.endpoints.is_empty())
+                .map(|pool| MirrorTarget {
+                    owner: snapshot.value.owner_of(pool).cloned(),
+                    charge: ctx.tenant.clone(),
+                    pool: pool.clone(),
+                })
+                .collect();
+            if !targets.is_empty() {
+                ctx.mirror = Some(Pending::new(targets, !session.is_body_empty()));
+            }
+        }
         Ok(false)
     }
 
@@ -724,9 +790,21 @@ impl ProxyHttp for Gateway {
         &self,
         session: &mut Session,
         body: &mut Option<Bytes>,
-        _end_of_stream: bool,
+        end_of_stream: bool,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
+        if let Some(pending) = ctx.mirror.as_mut() {
+            if let Some(chunk) = body {
+                pending.push_body(chunk, end_of_stream);
+            } else if end_of_stream {
+                pending.push_body(&Bytes::new(), true);
+            }
+            if pending.ready()
+                && let Some(pending) = ctx.mirror.take()
+            {
+                self.mirrors.dispatch(pending);
+            }
+        }
         if let Some(chunk) = body {
             ctx.body_bytes = ctx.body_bytes.saturating_add(chunk.len() as u64);
             if !ctx.websocket && ctx.body_bytes > ctx.snapshot.value.limits.max_body_bytes {
@@ -744,16 +822,42 @@ impl ProxyHttp for Gateway {
         _session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
+        // Backoff before a retry (`route.retry.backoffMs`): exponential from the base, jittered
+        // down by up to a quarter, never longer than the time the route deadline has left.
+        if ctx.attempts > 0
+            && let Some(delay) = ctx
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.retry_backoff)
+                .map(|base| backoff_delay(base, ctx.attempts, ctx.id))
+        {
+            if delay >= ctx.remaining()? {
+                return Err(Error::explain(
+                    HTTPStatus(504),
+                    "route deadline elapsed during retry backoff",
+                ));
+            }
+            tokio::time::sleep(delay).await;
+        }
         let upstream = ctx
             .upstream()
             .ok_or_else(|| Error::explain(InternalError, "upstream missing from route snapshot"))?;
-        let timeout = ctx.remaining()?;
+        let route_remaining = ctx.remaining()?;
+        // `backendTimeoutMs` bounds each attempt, inside the route deadline.
+        let backend_timeout = ctx
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.backend_timeout);
+        let timeout = backend_timeout.map_or(route_remaining, |bound| bound.min(route_remaining));
         if ctx.attempts == 0 {
+            // The budget scales with the attempts the route allows, so `budgetPercent: 100`
+            // lets every request use all of its retries.
             upstream.credit_request(
                 ctx.policy
                     .as_ref()
                     .and_then(|policy| policy.budget_percent)
-                    .unwrap_or(DEFAULT_RETRY_BUDGET_PERCENT),
+                    .unwrap_or(DEFAULT_RETRY_BUDGET_PERCENT)
+                    .saturating_mul(ctx.extra_attempts().max(1)),
             );
         }
         let picked = upstream.selector.pick(&upstream.endpoints);
@@ -784,6 +888,7 @@ impl ProxyHttp for Gateway {
         ctx.pick = Some(pick);
         let now = Instant::now();
         ctx.upstream_started.get_or_insert(now);
+        ctx.attempt_deadline = backend_timeout.and_then(|bound| now.checked_add(bound));
         ctx.connect_started = Some(now);
         ctx.endpoint = Some(address);
         ctx.attempts += 1;
@@ -826,6 +931,37 @@ impl ProxyHttp for Gateway {
             request.remove_header("tracestate");
             request.insert_header("traceparent", trace.traceparent())?;
         }
+        // The mirror copy is taken last: it carries what the primary backend receives.
+        if let Some(pending) = ctx.mirror.as_mut() {
+            pending.set_header(request);
+            if pending.ready()
+                && let Some(pending) = ctx.mirror.take()
+            {
+                self.mirrors.dispatch(pending);
+            }
+        }
+        Ok(())
+    }
+
+    async fn upstream_response_filter(
+        &self,
+        session: &mut Session,
+        response: &mut ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        // `route.retry.codes` (HTTPRouteRetryCodes): the response is discarded and the request
+        // retried only when the retry is certain (replayable, within attempts, deadline and
+        // budget); otherwise the upstream's own answer goes through unchanged.
+        let status = response.status.as_u16();
+        let wanted = ctx
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.retry_codes.contains(&status));
+        if wanted && ctx.can_retry(session) && ctx.upstream().is_some_and(UpstreamPool::spend_retry)
+        {
+            ctx.retry_status = true;
+            return Err(Error::explain(HTTPStatus(status), "retryable upstream status").into_up());
+        }
         Ok(())
     }
 
@@ -861,6 +997,12 @@ impl ProxyHttp for Gateway {
         if let Some(policy) = &ctx.policy {
             policy.response.apply_response(response);
         }
+        if let Some(headers) = ctx.cors_headers.take() {
+            for (name, value) in headers {
+                let _ = response.insert_header(name, value);
+            }
+            let _ = response.append_header("vary", "Origin");
+        }
         if ctx.websocket && response.status.as_u16() == 101 {
             ctx.ws_idle = ctx.remaining().ok();
             ctx.deadline = None;
@@ -879,6 +1021,16 @@ impl ProxyHttp for Gateway {
         _end_of_stream: bool,
         ctx: &mut Self::CTX,
     ) -> Result<Option<Duration>> {
+        // `backendTimeoutMs` covers the full response of the attempt.
+        if ctx
+            .attempt_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(Error::explain(
+                HTTPStatus(504),
+                "backend request timeout elapsed",
+            ));
+        }
         session
             .as_downstream_mut()
             .set_write_timeout(Some(ctx.remaining()?));
@@ -917,6 +1069,17 @@ impl ProxyHttp for Gateway {
         ctx: &mut Self::CTX,
         client_reused: bool,
     ) -> Box<Error> {
+        if std::mem::take(&mut ctx.retry_status) {
+            // Decided (and budgeted) in `upstream_response_filter`. Server errors count against
+            // the endpoint; other codes are not a health signal.
+            if matches!(error.etype(), HTTPStatus(500..=599)) {
+                self.fail_pick(ctx);
+            } else {
+                self.release_pick(ctx);
+            }
+            error.set_retry(true);
+            return error;
+        }
         let retry = client_reused
             && matches!(error.esource(), ErrorSource::Upstream)
             && matches!(error.etype(), ReadError | WriteError | ConnectionClosed)
@@ -1144,6 +1307,41 @@ async fn respond_redirect(
     Ok(true)
 }
 
+/// Answer a CORS preflight locally: 204, no body, `Vary` on the request headers that decide
+/// the answer. A disallowed origin gets the same answer without any `Access-Control-*` header.
+async fn respond_preflight(
+    session: &mut Session,
+    headers: Vec<(&'static str, http::HeaderValue)>,
+) -> Result<bool> {
+    let mut response = ResponseHeader::build(204, Some(8))?;
+    for (name, value) in headers {
+        response.insert_header(name, value)?;
+    }
+    response.insert_header(
+        "vary",
+        "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+    )?;
+    response.insert_header("content-length", "0")?;
+    if !session.is_body_empty() {
+        session.set_keepalive(None);
+    }
+    session
+        .as_downstream_mut()
+        .write_error_response(response, Bytes::new())
+        .await?;
+    Ok(true)
+}
+
+/// Delay before retry number `attempts` (1-based): `base` doubled per earlier retry, capped at
+/// `MAX_RETRY_BACKOFF_MS`, reduced by a request-specific jitter of up to 25 percent.
+fn backoff_delay(base: Duration, attempts: u8, seed: u64) -> Duration {
+    let cap = Duration::from_millis(ferrum_model::MAX_RETRY_BACKOFF_MS);
+    let shift = u32::from(attempts.saturating_sub(1)).min(6);
+    let delay = base.saturating_mul(1 << shift).min(cap);
+    let jitter_permille = (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) % 250;
+    delay - delay.mul_f64(jitter_permille as f64 / 1000.0)
+}
+
 /// Apply `URLRewrite`: upstream Host and/or path; the query string is preserved.
 fn rewrite_request(
     request: &mut RequestHeader,
@@ -1251,6 +1449,9 @@ pub fn run(
     let (stop_accepting, drain) = watch::channel(false);
     let permits = Arc::new(Semaphore::new(config.limits.max_in_flight));
     let connections = Arc::new(Semaphore::new(config.limits.max_connections));
+    let dedicated = Arc::new(tenant_listener::TenantListeners::from_listeners(
+        &config.listeners,
+    ));
     let metrics = Metrics::new(extras.plane.start_revision());
     snapshot.publish_tenant_metrics(&metrics);
     let tracer = match config.telemetry.as_ref().and_then(|t| t.otel.as_ref()) {
@@ -1280,10 +1481,13 @@ pub fn run(
     ));
     tls_state.record_expiry(&metrics);
     let access_logger = AccessLogger::stderr(&metrics)?;
+    let mirrors = MirrorHub::new();
     let mut server = Server::new_with_opt_and_conf(
         None,
         ServerConf {
-            max_retries: 2,
+            // First attempt plus `MAX_RETRY_ATTEMPTS` retries; each route's own bound is enforced
+            // in `RequestContext::can_retry`.
+            max_retries: 1 + ferrum_model::MAX_RETRY_ATTEMPTS as usize,
             grace_period_seconds: Some(0),
             graceful_shutdown_timeout_seconds: Some(0),
             ..ServerConf::default()
@@ -1312,6 +1516,7 @@ pub fn run(
         readiness: readiness.clone(),
         counters: counters.clone(),
         tls: tls_state.clone(),
+        dedicated: dedicated.clone(),
     });
     for (name, extension) in extensions {
         server.add_service(background_service(
@@ -1363,7 +1568,9 @@ pub fn run(
             counters: counters.clone(),
             options,
             tracer: tracer.clone(),
+            mirrors: mirrors.clone(),
         };
+        let name_for_admission = gateway.listener.clone();
         let name = format!("ferrum-{}", gateway.listener);
         let mut server_options = HttpServerOptions::default();
         server_options.keepalive_request_limit = Some(1_000);
@@ -1378,7 +1585,7 @@ pub fn run(
             listener.bind,
             proxy,
             tls,
-            connections.clone(),
+            dedicated.admission(&name_for_admission, connections.clone()),
             Some(drain.clone()),
             Some(Guards {
                 registry,
@@ -1400,9 +1607,10 @@ pub fn run(
                 permits: permits.clone(),
                 readiness: readiness.clone(),
                 counters: counters.clone(),
+                dedicated: dedicated.clone(),
             },
             None,
-            Arc::new(Semaphore::new(16)),
+            tenant_listener::ListenerAdmission::global_only(Arc::new(Semaphore::new(16))),
             None,
             None,
         )?;
@@ -1446,6 +1654,85 @@ mod tests {
         assert_eq!(breaker_verdict(None, Some(503)), Verdict::Failure);
         assert_eq!(breaker_verdict(None, Some(200)), Verdict::Success);
         assert_eq!(breaker_verdict(None, None), Verdict::Neutral);
+    }
+
+    fn mirror_target() -> MirrorTarget {
+        let upstream = Upstream {
+            id: "m".into(),
+            endpoints: vec![ferrum_model::Endpoint {
+                address: "127.0.0.1:9".parse().unwrap(),
+                weight: 1,
+            }],
+            ..Default::default()
+        };
+        MirrorTarget {
+            pool: UpstreamPool::compile(&upstream, &TlsAssets::default(), None).unwrap(),
+            owner: None,
+            charge: None,
+        }
+    }
+
+    // FR-16 RequestMirror: copies are dropped (never queued, never blocking) when the in-flight
+    // bound is reached, and bodies over the bound are not mirrored.
+    #[test]
+    fn fr16_ext_mirror_dispatch_is_bounded_and_never_blocks() {
+        let header = RequestHeader::build("GET", b"/m", None).unwrap();
+        let hub = MirrorHub::with_limit(0);
+        let mut pending = Pending::new(vec![mirror_target(), mirror_target()], false);
+        pending.set_header(&header);
+        assert!(pending.ready());
+        hub.dispatch(pending);
+        assert_eq!(hub.counts(), (0, 2));
+
+        let hub = MirrorHub::with_limit(8);
+        let mut big = Pending::new(vec![mirror_target()], true);
+        big.set_header(&header);
+        big.push_body(&Bytes::from(vec![0u8; mirror::MAX_MIRROR_BODY + 1]), false);
+        hub.dispatch(big);
+        assert_eq!(hub.counts(), (0, 1));
+    }
+
+    // FR-17 review fix: mirrored copies are charged to the primary route's tenant, so one tenant
+    // cannot take the shared pool; platform routes (no tenant) only use the shared pool.
+    #[tokio::test]
+    async fn fr17_mirror_copies_are_budgeted_per_tenant() {
+        let header = RequestHeader::build("GET", b"/m", None).unwrap();
+        let hub = MirrorHub::with_limit(1000);
+        let acme = TenantRuntime::for_test("acme");
+        let globex = TenantRuntime::for_test("globex");
+        let over = mirror::MAX_TENANT_MIRRORS + 5;
+        let targets = |tenant: &Arc<TenantRuntime>| -> Vec<MirrorTarget> {
+            (0..over)
+                .map(|_| MirrorTarget {
+                    charge: Some(tenant.clone()),
+                    ..mirror_target()
+                })
+                .collect()
+        };
+        let mut a = Pending::new(targets(&acme), false);
+        a.set_header(&header);
+        hub.dispatch(a);
+        // Exactly the tenant budget was started; the excess was dropped, never queued.
+        assert_eq!(hub.counts(), (mirror::MAX_TENANT_MIRRORS as u64, 5));
+        // Another tenant still has its own budget.
+        let mut g = Pending::new(targets(&globex), false);
+        g.set_header(&header);
+        hub.dispatch(g);
+        assert_eq!(hub.counts().0, 2 * mirror::MAX_TENANT_MIRRORS as u64);
+    }
+
+    // FR-08: retry backoff doubles per retry, is jittered down and capped.
+    #[test]
+    fn fr08_backoff_grows_and_is_bounded() {
+        let base = Duration::from_millis(100);
+        for seed in [0u64, 1, 7, u64::MAX] {
+            let first = backoff_delay(base, 1, seed);
+            assert!(first <= base && first >= base.mul_f64(0.75), "{first:?}");
+            let third = backoff_delay(base, 3, seed);
+            assert!(third <= base * 4 && third >= base * 3, "{third:?}");
+            let huge = backoff_delay(Duration::from_secs(5), 3, seed);
+            assert!(huge <= Duration::from_millis(ferrum_model::MAX_RETRY_BACKOFF_MS));
+        }
     }
 
     // FR-08: route.retry.budgetPercent controls how many retries the credit budget allows.

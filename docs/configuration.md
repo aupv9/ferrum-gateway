@@ -53,6 +53,11 @@ written by `ferrum-controller` (contract: `docs/v0.3-kubernetes-design.md` secti
   512 bytes). Written on every apply or reject, re-sent every 30 s, and coalesced to at most one write per second.
 - The standalone loader limit of 1 MiB for the decompressed config applies in this mode as well.
 
+GRPCRoute (when `GRPCRoute` is in `controller.supportedFeatures`) is lowered by the controller to an internal
+HTTPRoute keyed `<namespace>/grpcroute_<name>`; the `_` is not valid in a Kubernetes object name, so a user
+HTTPRoute can neither collide with a lowered key nor be mistaken for one (a copied `ferrum.io/lowered-from`
+annotation is ignored). Lowered routes force h2c to their backends.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `FERRUM_POD_NAME`, `FERRUM_POD_NAMESPACE`, `FERRUM_POD_UID` | required with `--kubernetes-status` | pod identity from the downward API |
@@ -64,8 +69,9 @@ The Kubernetes client uses the in-cluster service account; outside a cluster it 
 ## Top level
 
 `listeners`, `routes`, `upstreams`, `limits`, and the optional `admin` and `telemetry`
-sections. Changing the listener set, a listener's `name`, `bind` or `protocol`, `limits.maxInFlight`
-or `limits.maxConnections` needs a restart. Listener TLS material does not (see below).
+sections. Changing the listener set, a listener's `name`, `bind`, `protocol`, `tenant` or `maxConnections`,
+`limits.maxInFlight` or `limits.maxConnections` needs a restart (a reload that changes them is refused: the
+per-listener admission caps are built once at startup). Listener TLS material does not (see below).
 
 ## HTTPS listeners and certificates (FR-04)
 
@@ -145,6 +151,41 @@ plus optional policies applied in this order: JWT, rate limit, request header tr
   are forbidden).
 - `retry`: `maxExtraAttempts` 0 or 1 (0 disables retry). `budgetPercent` (1..=100) caps retries
   as a percentage of requests (a route without `retry` keeps 10%).
+  Extended fields (Gateway API `HTTPRouteRetry`): `codes` (unique upstream status codes 400..=599, at most 32;
+  setting it raises the `maxExtraAttempts` limit to 3) and `backoffMs` (1..=5000, delay before each retry).
+  **Safety decision (FR-08):** `codes`, `maxExtraAttempts` and `backoffMs` only widen *when* a replayable
+  request is retried. A request that is not replayable (POST/PATCH or any request with a body already sent
+  upstream, a response already started, or an upgraded connection) is never retried, even if the status code
+  is listed. Retries stay bounded by the route deadline (`timeoutMs`) and the per-request attempt cap.
+  `budgetPercent` is a credit budget scaled by the attempts the route allows: with the default 10% and one extra
+  attempt it caps retries at 10% of requests, but a route lowered from a Gateway API `HTTPRoute` retry rule uses
+  `budgetPercent: 100`, so every replayable request may spend all of its attempts (up to 3 extra, i.e. 4 upstream
+  requests per failing idempotent request). Size such routes accordingly. The retry backoff sleep holds the
+  request's in-flight permit.
+- `backendTimeoutMs` (positive; must not exceed `timeoutMs` when both are set; not with `redirect`): timeout of one
+  attempt to a backend (Gateway API `timeouts.backendRequest`). `timeoutMs` keeps bounding the whole request.
+  Limit: before response headers the attempt is cut exactly at the bound (504). After headers the bound is
+  enforced per read of the upstream (read timeout equals the bound) and at the next body chunk, so a backend that
+  drips bytes can exceed it by up to one read interval, and the cut is a connection reset (the status line was
+  already sent), not a 504.
+- `mirrors[]` (at most 8; only with `upstream`/`backends`): `upstream` (must exist; tenant slices may use local or
+  granted references) plus optional `percent` (0..=100) **or** `fraction` (`numerator` 0..=`denominator`, `denominator`
+  1..=1000000, default 100); neither means every request. Mirror responses are discarded. Mirrors run on a shared
+  pool of 64 in-flight copies per process and at most 8 in flight per tenant (charged to the tenant owning the
+  primary route); a copy over either bound is dropped, never queued. Mirrored copies are not counted by the
+  tenant's `rate` or `maxInFlight`, which see only the primary request.
+- `cors` (Gateway API `HTTPCORSFilter`): `allowOrigins` (1..=64; `*`, or `http(s)://host[:port]` where host is `*` or
+  may start with a `*.` label, e.g. `https://*.example.com`), `allowMethods` (uppercase methods or a lone `*`),
+  `allowHeaders` / `exposeHeaders` (header names or a lone `*`, at most 64), `maxAge` (seconds, 1..=86400, default 5),
+  `allowCredentials` (bool, default false). **`allowOrigins: ["*"]` with `allowCredentials: true` reflects every
+  request `Origin` with credentials allowed**; it is accepted on platform routes (Gateway API conformance requires
+  it) but refused for tenant routes (`FeatureNotPermitted`, field `cors.allowCredentials`). Prefer explicit origins.
+  A CORS preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) is answered by the gateway before the
+  route's authentication and route-level rate limit (browsers send no credentials on a preflight); tenant
+  admission and the tenant rate limit still apply, and the request never reaches the backend.
+- gRPC matching needs no new field: use `path: /pkg.Service/Method` (exact) or `pathPrefix: /pkg.Service`, plus
+  `headerMatches`; route to an upstream with `protocol: http2`. A method match without a service has no
+  representation.
 - `websocket: true` (FR-15): opt in to WebSocket upgrades. See below.
 
 ## Upstreams
@@ -204,7 +245,11 @@ ordinary cases; a dedicated Gateway (Kubernetes) or a dedicated process is the a
 
 Tenant: `id` (1..=32 chars `[a-z0-9-]`, not `platform`, `system`, `ferrum`, `default`), `hosts[]` (required: exact name,
 `*.suffix` or `*`; claims of different tenants must not overlap, and a platform route may not sit inside a claim),
-`listeners[]` (platform listeners the tenant may attach routes and certificates to), `gateways[]` (Kubernetes
+`listeners[]` (platform listeners the tenant may attach routes and certificates to; a listener with `tenant: <id>` is
+**dedicated** to that tenant: only that tenant's routes may attach, platform routes and other tenants may not, the
+tenant must list it and no other tenant may; optional `maxConnections` (1..=`limits.maxConnections`, one capped
+listener per tenant, requires `tenant`) caps the connections of **that listener only** (a tenant's connections on
+any other listener, including shared ones, are not covered; changing it needs a restart); both listener fields need `tenancy`), `gateways[]` (Kubernetes
 `namespace/name`), `assetDir` (confinement root, default `<persistenceDir>/tenants/<id>`), `tokenFile` (per-tenant admin
 bearer token, same rules as `admin.authTokenFile`; tokens must all differ), `budgets`, `destinations`.
 

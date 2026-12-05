@@ -12,7 +12,7 @@ cluster named `ferrum`; nothing is compiled with Go on the macOS host.
 | `build-runner.sh`, `Dockerfile.runner` | `go test -c` of the pinned conformance package inside `golang:1.27-trixie` (clone checked against the pinned SHA), packaged on busybox |
 | `install.sh`, `values-conformance.yaml` | `helm upgrade --install` into `ferrum-system` (CRDs skipped: `k3d-up.sh` owns them); conformance values: 1 data-plane replica, images `Never` pulled |
 | `job.yaml`, `run.sh` | In-cluster Job under a test-only cluster-admin ServiceAccount; report extracted from the log markers |
-| `features.txt` | Advertised extended features (empty = Core only). Must equal `GatewayClass.status.supportedFeatures` |
+| `features.txt` | Advertised features (31 names, GRPCRoute included; empty = Core only). Must equal `GatewayClass.status.supportedFeatures` and Helm `controller.supportedFeatures` |
 | `known-failures.txt` | `test | owner | reason | link`. Must be empty for Core before FR-16 is met |
 | `reports/v1.7.0/` | Committed conformance reports (`ferrum-<timestamp>.yaml`) plus `last-run.log` |
 | `../k8s/run.sh` | Smoke suite (see below) |
@@ -32,7 +32,7 @@ tests/k8s/run.sh [--keep] [a b c ...]    # smoke suite
 Environment: `FERRUM_IMAGE_TAG` (default `dev`), `FERRUM_VERSION` (reported implementation version, default `0.3.0`),
 `GATEWAY_CLASS` (default `ferrum`).
 
-`run.sh` passes `--conformance-profiles=GATEWAY-HTTP`, `--gateway-class`, report/organization/project/url/version/contact flags and
+`run.sh` passes `--conformance-profiles=${CONFORMANCE_PROFILES:-GATEWAY-HTTP,GATEWAY-GRPC}` (the committed default runs both claimed profiles; set `CONFORMANCE_PROFILES` and `FEATURES_FILE=<file>` to try candidates, see `features-candidates.txt`), `--gateway-class`, report/organization/project/url/version/contact flags and
 `--supported-features` only when `features.txt` has entries (never `--all-features`, never `--allow-crds-mismatch`). A run
 with `--run-test` never saves a report. Timeouts: none overridden. If `--timeout-config-overrides` is ever needed it must be added to
 `run.sh` with the justification recorded here.
@@ -56,7 +56,7 @@ Bash + kubectl + python3 + openssl on the host; requests run from a `curl` pod i
 a basic routing, b endpoint churn within 5 s, c TLS Secret rotation without restart or failed requests, d listener port change
 rolling restart with traffic on the unchanged port, e hand-corrupted config Secret (NACK, last good serves, controller restores),
 f controller leader failover within 20 s with no duplicate Secret write, g Gateway deletion removes all provisioned objects,
-h `kubectl auth can-i --as` for the data-plane ServiceAccount, i two replicas and the `k of n replicas` Programmed message.
+h `kubectl auth can-i --as` for the data-plane ServiceAccount, i two replicas and the `k of n replicas` Programmed message. Later scenarios: j review regressions, k-m extended features, n-p tenant delegation, q GRPCRoute over h2c (it enables `GRPCRoute` through Helm only when the GatewayClass does not already advertise it and restores the defaults). Run `tests/k8s/run.sh` for a-q; `passed=136 failed=0` at the last full run.
 Objects are located through the label `ferrum.io/gateway-hash` (first 8 hex of sha256 of `ns/name`), so the suite does not
 depend on name sanitising. Scenario e observes the rejected ACK best effort (the controller may restore first) and logs a WARN
 instead of failing in that race. Scenario i changes the Helm value `dataPlane.replicas` and restores it. Scenario f restarts a

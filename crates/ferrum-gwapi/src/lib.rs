@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod delegated;
+pub mod grpc;
 mod hostname;
 mod translate;
 

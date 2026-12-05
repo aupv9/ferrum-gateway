@@ -65,8 +65,7 @@ impl<B> ReqBody for B where
 const MAX_CONNECTIONS: usize = 64;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
-const MIN_TOKEN_BYTES: usize = 32;
-const MAX_TOKEN_BYTES: u64 = 4096;
+use crate::tenant_tokens::{MIN_TOKEN_BYTES, TokenEvent, TokenTable, read_token_file};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PEM_BYTES: u64 = 1 << 20;
 
@@ -311,7 +310,7 @@ impl std::error::Error for AdminError {}
 /// Tenant bearer tokens (SHA-256 digests) and the service behind `/v1/tenants/...`.
 pub(crate) struct TenancyRt {
     pub(crate) service: Arc<TenantService>,
-    tokens: Vec<(TenantId, String)>,
+    tokens: Mutex<TokenTable>,
     pub(crate) rings: AuditRings,
 }
 
@@ -370,8 +369,9 @@ impl AdminServer {
     }
 
     /// [`from_config`](Self::from_config) in multi-tenant mode: the bearer token of every tenant
-    /// that declares a `tokenFile` is read here (at start-up; changing a token file needs a
-    /// restart, like `admin.authTokenFile`).
+    /// that declares a `tokenFile` is read here at start-up (a missing or unusable file is a
+    /// start-up error). Afterwards the table follows the platform configuration and the files:
+    /// see `tenant_tokens`.
     pub fn from_config_with_tenancy(
         config: &AdminConfig,
         manager: Arc<dyn ConfigManager>,
@@ -519,9 +519,10 @@ impl AdminServer {
                         }
                     }
                 }
+                let table = TokenTable::new(&auth.service, token_digest.clone(), tokens);
                 Some(TenancyRt {
                     service: auth.service,
-                    tokens,
+                    tokens: Mutex::new(table),
                     rings: AuditRings::new(),
                 })
             }
@@ -708,29 +709,13 @@ impl AdminServer {
 }
 
 fn read_token(path: &std::path::Path) -> Result<Vec<u8>, AdminError> {
-    use std::io::Read;
-    let io = |e: std::io::Error| AdminError::Io(format!("auth token file: {}", e.kind()));
-    let file = std::fs::File::open(path).map_err(io)?;
-    let meta = file.metadata().map_err(io)?;
-    if !meta.is_file() || meta.len() > MAX_TOKEN_BYTES {
-        return Err(AdminError::Config(
-            "auth token file must be a regular file of at most 4096 bytes".into(),
-        ));
-    }
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::mode(&meta) & 0o077 != 0 {
-        return Err(AdminError::Config(
-            "auth token file must not be accessible by group or others".into(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_TOKEN_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
-    while bytes.last().is_some_and(u8::is_ascii_whitespace) {
-        bytes.pop();
-    }
-    Ok(bytes)
+    read_token_file(path).map(|(bytes, _)| bytes).map_err(|e| {
+        if e.starts_with("token file:") {
+            AdminError::Io(format!("auth {e}"))
+        } else {
+            AdminError::Config(format!("auth {e}"))
+        }
+    })
 }
 
 #[cfg(unix)]
@@ -951,6 +936,32 @@ impl Inner {
             rt.rings.push(tenant, record.clone());
         }
         self.audit.record(record);
+    }
+
+    /// Record tenant token table changes (system actor; no secret, only the tenant and a reason).
+    fn audit_token_events(&self, events: &[TokenEvent]) {
+        for event in events {
+            let record = AuditRecord {
+                timestamp_ms: now_ms(),
+                request_id: "-".to_owned(),
+                actor: "system:tenant-token-reload".to_owned(),
+                action: event.action.to_owned(),
+                prior_revision: None,
+                new_revision: None,
+                digest: None,
+                result: event.result.clone(),
+                tenant: self
+                    .tenancy
+                    .as_ref()
+                    .filter(|rt| rt.service.tenant_exists(&event.tenant))
+                    .map(|_| event.tenant.clone()),
+                scope: self.tenancy.as_ref().map(|_| "platform".to_owned()),
+            };
+            if let (Some(rt), Some(tenant)) = (&self.tenancy, &record.tenant) {
+                rt.rings.push(tenant, record.clone());
+            }
+            self.audit.record(record);
+        }
     }
 
     async fn handle<B>(
@@ -1257,11 +1268,14 @@ impl Inner {
         let mut token_scope = bool::from(presented.as_bytes().ct_eq(self.token_digest.as_bytes()))
             .then_some(AdminScope::Platform);
         if let Some(rt) = &self.tenancy {
-            for (tenant, digest) in &rt.tokens {
-                let hit = bool::from(presented.as_bytes().ct_eq(digest.as_bytes()));
-                if hit && token_scope.is_none() {
-                    token_scope = Some(AdminScope::Tenant(tenant.clone()));
-                }
+            let mut events = Vec::new();
+            let tenant = {
+                let mut table = rt.tokens.lock().unwrap_or_else(|e| e.into_inner());
+                table.resolve(&rt.service, &presented, &mut events)
+            };
+            self.audit_token_events(&events);
+            if let (Some(tenant), true) = (tenant, token_scope.is_none()) {
+                token_scope = Some(AdminScope::Tenant(tenant));
             }
         }
         let Some(token_scope) = token_scope else {

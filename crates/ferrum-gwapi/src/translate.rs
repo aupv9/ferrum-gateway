@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use ferrum_k8s_contract::Asset;
 use ferrum_model::{
     Config, Endpoint, HeaderEntry, HeaderMatch, HeaderRules, HeaderTransforms, Limits, Listener,
-    ListenerCertificate, ListenerProtocol, ListenerTls, PathModifier, QueryMatch, RedirectScheme,
-    Route, RouteBackend, RouteRedirect, RouteRewrite, Upstream, UpstreamProtocol,
+    ListenerCertificate, ListenerProtocol, ListenerTls, MAX_CORS_ENTRIES, MAX_RETRY_ATTEMPTS,
+    MAX_RETRY_BACKOFF_MS, MAX_RETRY_CODES, MAX_ROUTE_MIRRORS, MirrorFraction, PathModifier,
+    QueryMatch, RedirectScheme, RetryPolicy, Route, RouteBackend, RouteCors, RouteMirror,
+    RouteRedirect, RouteRewrite, Upstream, UpstreamProtocol,
 };
 use gateway_api::apis::standard::gateways::{
     GatewayListeners, GatewayListenersAllowedRoutesNamespacesFrom,
@@ -16,12 +18,12 @@ use gateway_api::apis::standard::gateways::{
 };
 use gateway_api::apis::standard::httproutes::{
     HttpRouteParentRefs, HttpRouteRules, HttpRouteRulesBackendRefs,
-    HttpRouteRulesBackendRefsFiltersType, HttpRouteRulesFilters,
-    HttpRouteRulesFiltersRequestHeaderModifier, HttpRouteRulesFiltersRequestRedirectPathType,
-    HttpRouteRulesFiltersRequestRedirectScheme, HttpRouteRulesFiltersType,
-    HttpRouteRulesFiltersUrlRewritePathType, HttpRouteRulesMatches,
+    HttpRouteRulesBackendRefsFiltersType, HttpRouteRulesFilters, HttpRouteRulesFiltersCors,
+    HttpRouteRulesFiltersRequestHeaderModifier, HttpRouteRulesFiltersRequestMirror,
+    HttpRouteRulesFiltersRequestRedirectPathType, HttpRouteRulesFiltersRequestRedirectScheme,
+    HttpRouteRulesFiltersType, HttpRouteRulesFiltersUrlRewritePathType, HttpRouteRulesMatches,
     HttpRouteRulesMatchesHeadersType, HttpRouteRulesMatchesMethod, HttpRouteRulesMatchesPathType,
-    HttpRouteRulesMatchesQueryParamsType,
+    HttpRouteRulesMatchesQueryParamsType, HttpRouteRulesRetry,
 };
 
 use crate::delegated::{Delegation, Owner};
@@ -91,9 +93,23 @@ struct Ctx<'a> {
     deleg: Option<Delegation>,
     gw_owner: Owner,
     route_owner: Owner,
+    /// GRPCRoute support is advertised (`GRPCRoute` in the supported features): HTTP(S) listeners then
+    /// admit GRPCRoutes by default.
+    grpc_kind: bool,
+    /// Keys of routes lowered from a GRPCRoute (see `crate::grpc`).
+    grpc_routes: BTreeSet<ObjectKey>,
 }
 
 impl Ctx<'_> {
+    /// Kind of the object the route was read from.
+    fn origin_kind(&self, route: &ObjectKey) -> &'static str {
+        if self.grpc_routes.contains(route) {
+            crate::grpc::GRPC_ROUTE_KIND
+        } else {
+            "HTTPRoute"
+        }
+    }
+
     /// Tenant owner of a namespace; the platform when delegation is off.
     fn ns_owner(&mut self, ns: &str) -> Owner {
         let Some(deleg) = self.deleg.as_mut() else {
@@ -145,6 +161,8 @@ pub(crate) fn translate(
         deleg: opts.tenancy.as_ref().map(|p| Delegation::new(p.clone())),
         gw_owner: Owner::Platform,
         route_owner: Owner::Platform,
+        grpc_kind: opts.supported_features.iter().any(|f| f == "GRPCRoute"),
+        grpc_routes: BTreeSet::new(),
     };
     if ctx.deleg.is_some() {
         ctx.gw_owner = ctx.ns_owner(&gw_key.namespace);
@@ -164,6 +182,11 @@ pub(crate) fn translate(
             .then_with(|| ka.cmp(kb))
     });
     routes.dedup_by(|a, b| a.0 == b.0);
+    ctx.grpc_routes = routes
+        .iter()
+        .filter(|(_, r)| crate::grpc::is_grpc(r))
+        .map(|(k, _)| k.clone())
+        .collect();
 
     let mut upstreams: BTreeMap<String, Upstream> = BTreeMap::new();
     let mut emitted: Vec<Route> = Vec::new();
@@ -359,6 +382,8 @@ pub(crate) fn translate(
                 ListenerProtocol::Http
             },
             tls,
+            tenant: None,
+            max_connections: None,
         });
         service_ports.push(ServicePort {
             name: format!("p{port}"),
@@ -369,11 +394,7 @@ pub(crate) fn translate(
     emitted.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
     let used: BTreeSet<&str> = emitted
         .iter()
-        .flat_map(|route| {
-            Some(route.upstream.as_str())
-                .into_iter()
-                .chain(route.backends.iter().filter_map(|b| b.upstream.as_deref()))
-        })
+        .flat_map(route_upstream_ids)
         .filter(|id| !id.is_empty())
         .collect();
     let config_upstreams: Vec<Upstream> = upstreams
@@ -726,14 +747,24 @@ fn analyze_listener<'a>(
         .filter(|k| !k.is_empty());
     let mut invalid_kinds = false;
     match kinds {
-        None => info
-            .supported_kinds
-            .push((GATEWAY_GROUP.to_owned(), "HTTPRoute".to_owned())),
+        None => {
+            info.supported_kinds
+                .push((GATEWAY_GROUP.to_owned(), "HTTPRoute".to_owned()));
+            if ctx.grpc_kind {
+                info.supported_kinds.push((
+                    GATEWAY_GROUP.to_owned(),
+                    crate::grpc::GRPC_ROUTE_KIND.to_owned(),
+                ));
+            }
+        }
         Some(kinds) => {
             for kind in kinds {
                 let group = kind.group.as_deref().unwrap_or(GATEWAY_GROUP);
-                if group == GATEWAY_GROUP && kind.kind == "HTTPRoute" {
-                    let entry = (GATEWAY_GROUP.to_owned(), "HTTPRoute".to_owned());
+                if group == GATEWAY_GROUP
+                    && (kind.kind == "HTTPRoute"
+                        || (ctx.grpc_kind && kind.kind == crate::grpc::GRPC_ROUTE_KIND))
+                {
+                    let entry = (GATEWAY_GROUP.to_owned(), kind.kind.clone());
                     if !info.supported_kinds.contains(&entry) {
                         info.supported_kinds.push(entry);
                     }
@@ -951,7 +982,7 @@ fn attach(
             || !listener
                 .supported_kinds
                 .iter()
-                .any(|(g, k)| g == GATEWAY_GROUP && k == "HTTPRoute")
+                .any(|(g, k)| g == GATEWAY_GROUP && k == ctx.origin_kind(route))
             || !namespace_allowed(ctx, listener.spec, route)
         {
             continue;
@@ -1056,6 +1087,11 @@ struct RuleOut {
     action: Action,
     headers: Option<HeaderTransforms>,
     timeout_ms: Option<u64>,
+    /// `timeouts.backendRequest` (HTTPRouteBackendTimeout); `None` also for `0s` (disabled).
+    backend_timeout_ms: Option<u64>,
+    retry: Option<RetryPolicy>,
+    mirrors: Vec<RouteMirror>,
+    cors: Option<RouteCors>,
     websocket: bool,
 }
 
@@ -1168,6 +1204,8 @@ fn analyze_rule(
     let mut headers = HeaderTransforms::default();
     let mut redirect: Option<RouteRedirect> = None;
     let mut rewrite: Option<RouteRewrite> = None;
+    let mut mirrors: Vec<RouteMirror> = Vec::new();
+    let mut cors: Option<RouteCors> = None;
     for filter in rule.filters.iter().flatten() {
         match filter.r#type {
             HttpRouteRulesFiltersType::RequestHeaderModifier => {
@@ -1223,8 +1261,41 @@ fn analyze_rule(
                     "ExtensionRef filters are not supported".to_owned(),
                 ));
             }
-            HttpRouteRulesFiltersType::RequestMirror | HttpRouteRulesFiltersType::Cors => {
-                force_500 = true;
+            HttpRouteRulesFiltersType::RequestMirror => {
+                let Some(mirror) = &filter.request_mirror else {
+                    unsupported
+                        .get_or_insert("RequestMirror filter has no requestMirror".to_owned());
+                    continue;
+                };
+                if mirrors.len() >= MAX_ROUTE_MIRRORS {
+                    unsupported.get_or_insert(format!(
+                        "a rule has more than {MAX_ROUTE_MIRRORS} RequestMirror filters"
+                    ));
+                    continue;
+                }
+                match build_mirror(ctx, route, mirror, upstreams, resolved) {
+                    Ok(Some(built)) => mirrors.push(built),
+                    // Unresolvable target: reported through ResolvedRefs, the mirror is dropped.
+                    Ok(None) => {}
+                    Err(why) => {
+                        unsupported.get_or_insert(why);
+                    }
+                }
+            }
+            HttpRouteRulesFiltersType::Cors => {
+                if cors.is_some() {
+                    unsupported.get_or_insert("a rule has more than one CORS filter".to_owned());
+                } else {
+                    match filter.cors.as_ref().map(build_cors) {
+                        Some(Ok(built)) => cors = Some(built),
+                        Some(Err(why)) => {
+                            unsupported.get_or_insert(why);
+                        }
+                        None => {
+                            unsupported.get_or_insert("CORS filter has no cors".to_owned());
+                        }
+                    }
+                }
             }
         }
     }
@@ -1239,20 +1310,39 @@ fn analyze_rule(
     if prefix_modifier && matches.iter().any(|m| m.path_prefix.is_none()) {
         unsupported.get_or_insert("ReplacePrefixMatch requires PathPrefix matches".to_owned());
     }
-    if rule.retry.is_some()
-        || rule
-            .timeouts
-            .as_ref()
-            .is_some_and(|t| t.backend_request.is_some())
-    {
-        force_500 = true;
-    }
     let timeout_ms = rule
         .timeouts
         .as_ref()
         .and_then(|t| t.request.as_deref())
         .and_then(parse_duration_ms)
         .filter(|ms| *ms > 0);
+    // HTTPRouteBackendTimeout: `0s` disables; a value above the request timeout (the CRD forbids
+    // it) is bounded by it.
+    let backend_timeout_ms = rule
+        .timeouts
+        .as_ref()
+        .and_then(|t| t.backend_request.as_deref())
+        .and_then(parse_duration_ms)
+        .filter(|ms| *ms > 0)
+        .map(|ms| timeout_ms.map_or(ms, |request| ms.min(request)));
+    if let Some(text) = rule
+        .timeouts
+        .as_ref()
+        .and_then(|t| t.backend_request.as_deref())
+        && parse_duration_ms(text).is_none()
+    {
+        unsupported.get_or_insert(format!(
+            "timeouts.backendRequest {text:?} is not a duration"
+        ));
+    }
+    let retry = match rule.retry.as_ref().map(build_retry) {
+        Some(Ok(retry)) => Some(retry),
+        Some(Err(why)) => {
+            unsupported.get_or_insert(why);
+            None
+        }
+        None => None,
+    };
 
     // Backends.
     let mut websocket = false;
@@ -1289,10 +1379,157 @@ fn analyze_rule(
             action,
             headers,
             timeout_ms,
+            backend_timeout_ms,
+            retry,
+            mirrors,
+            cors,
             websocket,
         },
         unsupported,
     )
+}
+
+/// Every upstream id a route refers to: its backends and its mirror targets.
+pub(crate) fn route_upstream_ids(route: &Route) -> impl Iterator<Item = &str> {
+    std::iter::once(route.upstream.as_str())
+        .chain(route.backends.iter().filter_map(|b| b.upstream.as_deref()))
+        .chain(route.mirrors.iter().map(|m| m.upstream.as_str()))
+}
+
+/// Gateway API `RequestMirror` to `RouteMirror`. `Ok(None)`: the target does not resolve (the
+/// reason is already in `resolved`) and the mirror is not configured.
+fn build_mirror(
+    ctx: &mut Ctx<'_>,
+    route: &ObjectKey,
+    spec: &HttpRouteRulesFiltersRequestMirror,
+    upstreams: &mut BTreeMap<String, Upstream>,
+    resolved: &mut Option<(&'static str, String)>,
+) -> Result<Option<RouteMirror>, String> {
+    if spec.percent.is_some() && spec.fraction.is_some() {
+        return Err("RequestMirror sets both percent and fraction".to_owned());
+    }
+    let percent = match spec.percent {
+        Some(p) => Some(
+            u32::try_from(p)
+                .ok()
+                .filter(|p| *p <= 100)
+                .ok_or_else(|| format!("RequestMirror percent {p} is outside 0..=100"))?,
+        ),
+        None => None,
+    };
+    let fraction = match &spec.fraction {
+        Some(f) => {
+            let numerator = u32::try_from(f.numerator).map_err(|_| {
+                format!(
+                    "RequestMirror fraction numerator {} is invalid",
+                    f.numerator
+                )
+            })?;
+            let denominator = match f.denominator {
+                Some(d) => u32::try_from(d)
+                    .ok()
+                    .filter(|d| *d > 0)
+                    .ok_or_else(|| format!("RequestMirror fraction denominator {d} is invalid"))?,
+                None => 100,
+            };
+            Some(MirrorFraction {
+                numerator,
+                denominator,
+            })
+        }
+        None => None,
+    };
+    let target = HttpRouteRulesBackendRefs {
+        group: spec.backend_ref.group.clone(),
+        kind: spec.backend_ref.kind.clone(),
+        name: spec.backend_ref.name.clone(),
+        namespace: spec.backend_ref.namespace.clone(),
+        port: spec.backend_ref.port,
+        weight: None,
+        filters: None,
+    };
+    let (backend, _) = resolve_backend(ctx, route, &target, upstreams, resolved);
+    Ok(backend.upstream.map(|upstream| RouteMirror {
+        upstream,
+        percent,
+        fraction,
+    }))
+}
+
+/// Gateway API `HTTPCORSFilter` to `RouteCors`. Value rules (origin syntax, method names, header
+/// names, bounds) are the config validator's: a violation makes the route `UnsupportedValue`.
+fn build_cors(spec: &HttpRouteRulesFiltersCors) -> Result<RouteCors, String> {
+    let list = |values: &Option<Vec<String>>| values.clone().unwrap_or_default();
+    let allow_origins = list(&spec.allow_origins);
+    if allow_origins.len() > MAX_CORS_ENTRIES {
+        return Err(format!(
+            "CORS allowOrigins has more than {MAX_CORS_ENTRIES} entries"
+        ));
+    }
+    let max_age = match spec.max_age {
+        // The CRD defaults maxAge to 5 seconds and requires at least 1.
+        Some(age) => Some(
+            u32::try_from(age)
+                .ok()
+                .filter(|age| *age > 0)
+                .ok_or_else(|| format!("CORS maxAge {age} must be positive"))?,
+        ),
+        None => None,
+    };
+    Ok(RouteCors {
+        allow_origins,
+        allow_methods: list(&spec.allow_methods),
+        allow_headers: list(&spec.allow_headers),
+        expose_headers: list(&spec.expose_headers),
+        max_age,
+        allow_credentials: spec.allow_credentials.unwrap_or(false),
+    })
+}
+
+/// Gateway API `HTTPRouteRetry` to `RetryPolicy`.
+///
+/// `attempts` counts retries after the first attempt and is bounded by `MAX_RETRY_ATTEMPTS`
+/// when `codes` is set; without `codes` (connection errors only) the FR-08 limit of one retry
+/// stands. `0` disables retries. The budget is 100 percent: Gateway API has no budget, the
+/// attempts are the bound.
+fn build_retry(spec: &HttpRouteRulesRetry) -> Result<RetryPolicy, String> {
+    let mut codes: Vec<u16> = Vec::new();
+    for code in spec.codes.iter().flatten() {
+        let code = u16::try_from(*code)
+            .ok()
+            .filter(|code| (400..=599).contains(code))
+            .ok_or_else(|| format!("retry code {code} is outside 400..=599"))?;
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    if codes.len() > MAX_RETRY_CODES {
+        return Err(format!("retry has more than {MAX_RETRY_CODES} codes"));
+    }
+    let limit = if codes.is_empty() {
+        1
+    } else {
+        MAX_RETRY_ATTEMPTS
+    };
+    let attempts = match spec.attempts {
+        Some(n) if n < 0 => return Err(format!("retry attempts {n} must not be negative")),
+        Some(n) => u32::try_from(n).unwrap_or(u32::MAX).min(limit),
+        None => 1,
+    };
+    let backoff_ms = match spec.backoff.as_deref() {
+        Some(text) => match parse_duration_ms(text) {
+            Some(0) => None,
+            Some(ms) => Some(ms.min(MAX_RETRY_BACKOFF_MS)),
+            None => return Err(format!("retry backoff {text:?} is not a duration")),
+        },
+        None => None,
+    };
+    Ok(RetryPolicy {
+        max_extra_attempts: attempts,
+        budget_percent: 100,
+        codes: if attempts == 0 { Vec::new() } else { codes },
+        backoff_ms: if attempts == 0 { None } else { backoff_ms },
+    })
 }
 
 fn request_header_rules(modifier: &HttpRouteRulesFiltersRequestHeaderModifier) -> HeaderRules {
@@ -1567,7 +1804,7 @@ fn resolve_backend(
     if namespace != route.namespace
         && !grant_allows(
             ctx,
-            (GATEWAY_GROUP, "HTTPRoute", &route.namespace),
+            (GATEWAY_GROUP, ctx.origin_kind(route), &route.namespace),
             &namespace,
             "",
             "Service",
@@ -1627,7 +1864,12 @@ fn resolve_backend(
             format!("Service {namespace}/{} has no port {port}", spec.name),
         );
     };
-    let mut protocol = UpstreamProtocol::Http1;
+    // gRPC is HTTP/2: a GRPCRoute backend speaks h2c even without `appProtocol`.
+    let mut protocol = if ctx.grpc_routes.contains(route) {
+        UpstreamProtocol::Http2
+    } else {
+        UpstreamProtocol::Http1
+    };
     let mut websocket = false;
     match service_port.app_protocol.as_deref() {
         None | Some("") | Some("http") => {}
@@ -1813,12 +2055,16 @@ fn emit_routes(
                         timeout_ms: rule.timeout_ms,
                         headers: rule.headers.clone(),
                         websocket: rule.websocket,
+                        retry: rule.retry.clone(),
+                        cors: rule.cors.clone(),
                         ..Default::default()
                     };
                     match &rule.action {
                         Action::Redirect(redirect) => route.redirect = Some(redirect.clone()),
                         Action::Backends { backends, rewrite } => {
                             route.rewrite = rewrite.clone();
+                            route.mirrors = rule.mirrors.clone();
+                            route.backend_timeout_ms = rule.backend_timeout_ms;
                             match backends.as_slice() {
                                 [only]
                                     if only.upstream.is_some()

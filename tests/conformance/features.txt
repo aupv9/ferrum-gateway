@@ -1,7 +1,9 @@
 # Supported features advertised by Ferrum (one per line, Gateway API feature names).
 # The suite infers features from GatewayClass.status.supportedFeatures and refuses an empty set, so the Core
-# names for the GATEWAY-HTTP profile are listed explicitly. The 20 Extended features below passed two consecutive
-# full GATEWAY-HTTP runs together (reports ferrum-20261205-010141.yaml, ferrum-20261205-010316.yaml).
+# names for the GATEWAY-HTTP profile are listed explicitly. The 20 Extended features of the first block passed two consecutive
+# full GATEWAY-HTTP runs (reports ferrum-20261205-010141.yaml, ferrum-20261205-010316.yaml). The seven HTTP candidates (mirrors, CORS,
+# retry codes/connection errors, backend timeout) and GRPCRoute (profile GATEWAY-GRPC) were claimed after two consecutive full runs of
+# GATEWAY-HTTP + GATEWAY-GRPC with everything claimed (see the reports named in features-candidates.txt).
 # Must equal GatewayClass.status.supportedFeatures and the committed report.
 Gateway
 HTTPRoute
@@ -26,3 +28,11 @@ GatewayHTTPListenerIsolation
 HTTPRouteBackendProtocolH2C
 HTTPRouteBackendProtocolWebSocket
 GatewayInfrastructure
+HTTPRouteRequestMirror
+HTTPRouteRequestMultipleMirrors
+HTTPRouteRequestPercentageMirror
+HTTPRouteCORS
+HTTPRouteRetryCodes
+HTTPRouteRetryConnectionError
+HTTPRouteBackendTimeout
+GRPCRoute

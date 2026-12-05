@@ -35,6 +35,14 @@ pub struct Listener {
     pub protocol: ListenerProtocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<ListenerTls>,
+    /// v0.4 dedicated listener (delegated mode only): the listener belongs to this tenant. Only
+    /// that tenant's routes may attach; platform routes may not. Platform-authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// Connection cap of a dedicated listener; it becomes the owning tenant's connection cap.
+    /// Requires `tenant`; at most one capped listener per tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -142,10 +150,87 @@ pub struct Route {
     /// Opt in to WebSocket upgrades on this route (FR-15). Default false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub websocket: bool,
+    /// Timeout of one attempt to a backend (Gateway API `timeouts.backendRequest`), distinct from
+    /// `timeoutMs`, which bounds the whole request. Must not exceed `timeoutMs` when both are set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_timeout_ms: Option<u64>,
+    /// Request mirroring (Gateway API `RequestMirror`): fire-and-forget copies of the request.
+    /// At most `MAX_ROUTE_MIRRORS`; only with `upstream` or `backends`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<RouteMirror>,
+    /// CORS policy (Gateway API `CORS` filter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cors: Option<RouteCors>,
     /// v0.4 multi-tenancy owner tag; set by the composer or translator, never by a tenant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
 }
+
+/// Maximum mirrors per route.
+pub const MAX_ROUTE_MIRRORS: usize = 8;
+/// Maximum entries in each CORS list (Gateway API caps origins and headers at 64, methods at 9).
+pub const MAX_CORS_ENTRIES: usize = 64;
+/// Gateway API default `maxAge` in seconds, applied when `cors.maxAge` is absent.
+pub const DEFAULT_CORS_MAX_AGE_SECS: u32 = 5;
+
+/// One mirror target. Without `percent` and `fraction` every request is mirrored.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteMirror {
+    /// Upstream id receiving the copy (tenant slices use local ids).
+    pub upstream: String,
+    /// Integer percentage 0..=100; exclusive with `fraction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u32>,
+    /// Fraction of requests; exclusive with `percent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction: Option<MirrorFraction>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MirrorFraction {
+    /// 0..=`denominator`.
+    pub numerator: u32,
+    /// 1..=`MAX_MIRROR_DENOMINATOR`; default 100.
+    #[serde(default = "default_mirror_denominator")]
+    pub denominator: u32,
+}
+
+/// Largest accepted `fraction.denominator`.
+pub const MAX_MIRROR_DENOMINATOR: u32 = 1_000_000;
+
+fn default_mirror_denominator() -> u32 {
+    100
+}
+
+/// Gateway API `HTTPCORSFilter`. Origin rules: `*`, or `scheme://host[:port]` with scheme `http`
+/// or `https`, where the host may be `*` or start with a `*.` wildcard label.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteCors {
+    /// 1..=64 origin rules.
+    #[serde(default)]
+    pub allow_origins: Vec<String>,
+    /// Uppercase HTTP methods or a single `*`, at most 9.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_methods: Vec<String>,
+    /// Header names or a single `*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_headers: Vec<String>,
+    /// Header names or a single `*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expose_headers: Vec<String>,
+    /// Preflight cache lifetime in seconds, 1..=`MAX_CORS_MAX_AGE_SECS`; default 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u32>,
+    /// Emit `Access-Control-Allow-Credentials: true`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_credentials: bool,
+}
+
+/// Largest accepted `cors.maxAge` (one day).
+pub const MAX_CORS_MAX_AGE_SECS: u32 = 86_400;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -429,7 +514,22 @@ pub struct RetryPolicy {
     /// Retry budget as a percentage of recent requests (1..=100).
     #[serde(default = "default_retry_budget_percent")]
     pub budget_percent: u32,
+    /// Upstream response status codes (400..=599) that trigger a retry, in addition to connect
+    /// errors. Never makes a non-replayable request replayable (FR-08). Setting it raises the
+    /// `maxExtraAttempts` limit from 1 to `MAX_RETRY_ATTEMPTS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<u16>,
+    /// Delay before each retry in milliseconds, 1..=`MAX_RETRY_BACKOFF_MS`; absent retries at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backoff_ms: Option<u64>,
 }
+
+/// `maxExtraAttempts` limit when `codes` is set.
+pub const MAX_RETRY_ATTEMPTS: u32 = 3;
+/// Largest accepted `retry.backoffMs`.
+pub const MAX_RETRY_BACKOFF_MS: u64 = 5_000;
+/// Maximum entries in `retry.codes`.
+pub const MAX_RETRY_CODES: usize = 32;
 
 fn default_extra_attempts() -> u32 {
     1

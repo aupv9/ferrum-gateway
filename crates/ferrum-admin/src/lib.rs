@@ -7,6 +7,7 @@ mod server;
 mod service;
 mod tenant_http;
 mod tenant_store;
+mod tenant_tokens;
 mod tenants;
 mod throttle;
 

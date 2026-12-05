@@ -10,7 +10,8 @@ use ferrum_tenancy::{
 
 use super::policy::{
     PLATFORM, Violation, compile_destination, endpoint_violation, grant_allows, jwks_url,
-    listener_permitted, rate_limit_keys, route_policy_violation, route_refs, viol,
+    listener_dedication_allows, listener_permitted, rate_limit_keys, route_policy_violation,
+    route_refs, viol,
 };
 use crate::ConfigError;
 
@@ -121,6 +122,16 @@ pub fn verify_composed(config: &Config, reserved: &[SocketAddr]) -> Result<()> {
                     ExclusionReason::ListenerNotPermitted,
                     "listener",
                     "listener is not permitted for the tenant",
+                ),
+            );
+        }
+        if !listener_dedication_allows(config, &route.listener, Some(&tenant.id)) {
+            return fail(
+                base,
+                viol(
+                    ExclusionReason::ListenerNotPermitted,
+                    "listener",
+                    "listener is dedicated to another tenant",
                 ),
             );
         }

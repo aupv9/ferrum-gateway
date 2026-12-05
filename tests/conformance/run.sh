@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Run the pinned Gateway API conformance suite as an in-cluster Job (profile GATEWAY-HTTP) and extract the report.
+# Profiles: CONFORMANCE_PROFILES (default GATEWAY-HTTP,GATEWAY-GRPC; comma separated, e.g. GATEWAY-HTTP,GATEWAY-GRPC). The supported
+# feature list comes from FEATURES_FILE (default features.txt); a GATEWAY-GRPC run additionally needs the GRPCRoute
+# feature names in it (candidates are in features-candidates.txt and are NOT claimed until two full runs pass).
 # Usage: run.sh [--run-test NAME] [--debug] [--no-cleanup-test-resources] [--help-only] [--keep-job]
 #   --run-test NAME   run a single conformance test (iteration loop, design 14.2); no report is committed
 #   --help-only       run the runner image with -test.h only (harness smoke test, needs no gateway controller)
@@ -17,11 +20,11 @@ while [ $# -gt 0 ]; do case "$1" in
   *) echo "unknown arg $1" >&2; exit 2;; esac; done
 
 SCRIPT='/usr/local/bin/conformance.test "$@" ; rc=$?; echo "----BEGIN REPORT----"; cat /tmp/report.yaml 2>/dev/null; echo "----END REPORT----"; exit $rc'
-FEATURES="$(grep -v '^[[:space:]]*\(#\|$\)' "$HERE/features.txt" | tr -d ' ' | paste -sd, - || true)"
+FEATURES="$(grep -v '^[[:space:]]*\(#\|$\)' "${FEATURES_FILE:-$HERE/features.txt}" | tr -d ' ' | paste -sd, - || true)"
 NAME="conformance-$(date +%Y%m%d-%H%M%S)"
 
 if [ "$HELP_ONLY" = 1 ]; then FLAGS=(-test.h); else
-  FLAGS=(-test.v -test.timeout=3h "-test.run=^TestConformance\$" "--gateway-class=${GATEWAY_CLASS:-ferrum}" --conformance-profiles=GATEWAY-HTTP
+  FLAGS=(-test.v -test.timeout=3h "-test.run=^TestConformance\$" "--gateway-class=${GATEWAY_CLASS:-ferrum}" "--conformance-profiles=${CONFORMANCE_PROFILES:-GATEWAY-HTTP,GATEWAY-GRPC}"
     --report-output=/tmp/report.yaml --organization=Ferrum --project=ferrum-gateway
     "--url=https://github.com/ferrum-gateway/ferrum-gateway" "--version=${FERRUM_VERSION:-0.3.0}"
     "--contact=https://github.com/ferrum-gateway/ferrum-gateway/issues"

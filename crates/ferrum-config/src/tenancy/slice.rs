@@ -40,6 +40,20 @@ fn tagged_error(config: &Config, message: &str) -> Result<()> {
 
 /// Without a `tenancy` section no object may carry a tenant tag.
 pub(crate) fn reject_tenant_fields(config: &Config) -> Result<()> {
+    for (i, listener) in config.listeners.iter().enumerate() {
+        if listener.tenant.is_some() {
+            return Err(ConfigError::new(
+                format!("listeners[{i}].tenant"),
+                "dedicated listeners require the tenancy section",
+            ));
+        }
+        if listener.max_connections.is_some() {
+            return Err(ConfigError::new(
+                format!("listeners[{i}].maxConnections"),
+                "maxConnections requires a dedicated listener (tenant)",
+            ));
+        }
+    }
     tagged_error(config, "tenant-owned objects require the tenancy section")
 }
 

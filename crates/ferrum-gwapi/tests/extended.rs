@@ -568,3 +568,234 @@ fn fr16_ext_listener_isolation_only_on_ports_with_several_hostnames() {
     let o = outcome("httproute-simple-same-namespace", "same-namespace");
     assert!(o.config.routes.iter().all(|r| r.scope.is_none()));
 }
+
+// ---- v1.7.0 features added by lane H (candidates, not claimed) -------------------------------
+
+const V1_UP: &str = "gateway-conformance-infra/infra-backend-v1:8080";
+const V2_UP: &str = "gateway-conformance-infra/infra-backend-v2:8080";
+const V3_UP: &str = "gateway-conformance-infra/infra-backend-v3:8080";
+
+fn one<'a>(o: &'a GatewayOutcome, prefix: &str) -> &'a Route {
+    let r = routes_by_prefix(o, prefix);
+    assert_eq!(r.len(), 1, "{prefix}");
+    r[0]
+}
+
+// HTTPRouteRequestMirror (httproute-request-mirror.go)
+#[test]
+fn fr16_ext_http_route_request_mirror() {
+    let o = outcome("httproute-request-mirror", "same-namespace");
+    accepted(&o, "request-mirror");
+    let plain = one(&o, "/mirror");
+    assert_eq!(plain.upstream, V1_UP);
+    assert_eq!(plain.mirrors.len(), 1);
+    assert_eq!(plain.mirrors[0].upstream, V2_UP);
+    assert_eq!(
+        (plain.mirrors[0].percent, plain.mirrors[0].fraction),
+        (None, None)
+    );
+    let modified = one(&o, "/mirror-and-modify-headers");
+    assert_eq!(modified.mirrors[0].upstream, V2_UP);
+    let request = modified.headers.as_ref().unwrap().request.as_ref().unwrap();
+    assert_eq!(request.set[0].name, "X-Header-Set");
+}
+
+// HTTPRouteRequestMultipleMirrors (httproute-request-multiple-mirrors.go)
+#[test]
+fn fr16_ext_http_route_request_multiple_mirrors() {
+    let o = outcome("httproute-request-multiple-mirrors", "same-namespace");
+    accepted(&o, "request-multiple-mirrors");
+    let multi = one(&o, "/multi-mirror");
+    assert_eq!(multi.upstream, V1_UP);
+    let targets: Vec<&str> = multi.mirrors.iter().map(|m| m.upstream.as_str()).collect();
+    assert_eq!(targets, [V2_UP, V3_UP]);
+    let modified = one(&o, "/multi-mirror-and-modify-request-headers");
+    assert_eq!(modified.mirrors.len(), 2);
+    assert!(modified.headers.is_some());
+}
+
+// HTTPRouteRequestPercentageMirror (httproute-request-percentage-mirror.go)
+#[test]
+fn fr16_ext_http_route_request_percentage_mirror() {
+    let o = outcome("httproute-request-percentage-mirror", "same-namespace");
+    accepted(&o, "request-percentage-mirror");
+    assert_eq!(one(&o, "/percent-mirror").mirrors[0].percent, Some(20));
+    let fraction = one(&o, "/percent-mirror-fraction").mirrors[0]
+        .fraction
+        .unwrap();
+    assert_eq!((fraction.numerator, fraction.denominator), (25, 50));
+    assert_eq!(
+        one(&o, "/percent-mirror-and-modify-headers").mirrors[0].percent,
+        Some(35)
+    );
+}
+
+fn inline(route_rules: &str) -> GatewayOutcome {
+    let route = format!(
+        "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: inline\n  \
+         namespace: gateway-conformance-infra\nspec:\n  parentRefs:\n  - name: same-namespace\n  rules:\n{route_rules}"
+    );
+    let view = FixtureView::from_texts(&[testdata("base-manifests.yaml")], &[route]);
+    view.translate(INFRA, "same-namespace")
+}
+
+const BACKEND: &str = "    backendRefs:\n    - name: infra-backend-v1\n      port: 8080\n";
+
+#[test]
+fn fr16_ext_mirror_to_missing_backend_is_dropped_and_reported() {
+    let o = inline(&format!(
+        "  - filters:\n    - type: RequestMirror\n      requestMirror:\n        backendRef:\n          name: nope\n          port: 8080\n{BACKEND}"
+    ));
+    let c = parent_conditions(&o, INFRA, "inline");
+    assert!(
+        c.contains(&"ResolvedRefs=False/BackendNotFound".to_owned()),
+        "{c:?}"
+    );
+    assert!(o.config.routes.iter().all(|r| r.mirrors.is_empty()));
+}
+
+#[test]
+fn fr16_ext_mirror_with_both_percent_and_fraction_is_unsupported() {
+    let o = inline(&format!(
+        "  - filters:\n    - type: RequestMirror\n      requestMirror:\n        backendRef:\n          name: infra-backend-v2\n          port: 8080\n        percent: 10\n        fraction:\n          numerator: 1\n{BACKEND}"
+    ));
+    let c = parent_conditions(&o, INFRA, "inline");
+    assert!(
+        c.contains(&"Accepted=False/UnsupportedValue".to_owned()),
+        "{c:?}"
+    );
+}
+
+// HTTPRouteCORS (httproute-cors.go)
+#[test]
+fn fr16_ext_http_route_cors() {
+    let o = outcome("httproute-cors", "same-namespace");
+    for name in [
+        "cors-multiple-origins-methods-headers",
+        "cors-wildcard-methods",
+        "cors-wildcard-origin",
+        "cors-wildcard-methods-headers",
+    ] {
+        accepted(&o, name);
+    }
+    let c = one(&o, "/cors-1").cors.as_ref().unwrap();
+    assert_eq!(
+        c.allow_origins,
+        ["https://www.foo.com", "https://*.bar.com"]
+    );
+    assert_eq!(c.allow_methods, ["GET", "OPTIONS"]);
+    assert_eq!(c.allow_headers, ["x-header-1", "x-header-2"]);
+    assert_eq!(c.expose_headers, ["x-header-3", "x-header-4"]);
+    assert_eq!((c.max_age, c.allow_credentials), (Some(3600), true));
+    assert_eq!(
+        one(&o, "/cors-2").cors.as_ref().unwrap().allow_methods,
+        ["*"]
+    );
+    let any = one(&o, "/cors-wildcard-origin").cors.as_ref().unwrap();
+    assert_eq!(
+        (any.allow_origins.as_slice(), any.allow_credentials),
+        (&["*".to_owned()][..], false)
+    );
+    assert!(
+        one(&o, "/cors-wildcard-methods-headers")
+            .cors
+            .as_ref()
+            .unwrap()
+            .allow_credentials
+    );
+    assert!(
+        !one(&o, "/cors-wildcard-methods-headers-unauth")
+            .cors
+            .as_ref()
+            .unwrap()
+            .allow_credentials
+    );
+}
+
+#[test]
+fn fr16_ext_cors_with_bad_origin_is_unsupported_not_fatal() {
+    let o = inline(&format!(
+        "  - filters:\n    - type: CORS\n      cors:\n        allowOrigins:\n        - \"not-an-origin\"\n{BACKEND}"
+    ));
+    let c = parent_conditions(&o, INFRA, "inline");
+    assert!(
+        c.contains(&"Accepted=False/UnsupportedValue".to_owned()),
+        "{c:?}"
+    );
+}
+
+// HTTPRouteRetryCodes (httproute-retry.go)
+#[test]
+fn fr16_ext_http_route_retry_codes() {
+    let o = outcome("httproute-retry", "same-namespace");
+    accepted(&o, "retries");
+    let r = one(&o, "/retry/code-500-attempts-3").retry.clone().unwrap();
+    assert_eq!((r.max_extra_attempts, r.codes.as_slice()), (3, &[500][..]));
+    let r = one(&o, "/retry/code-all-attempts-2").retry.clone().unwrap();
+    assert_eq!(
+        (r.max_extra_attempts, r.codes.as_slice()),
+        (2, &[500, 502, 503, 504][..])
+    );
+    let r = one(&o, "/retry/code-all-attempts-0").retry.clone().unwrap();
+    assert_eq!((r.max_extra_attempts, r.codes.is_empty()), (0, true));
+    assert_eq!(r.budget_percent, 100);
+}
+
+// HTTPRouteRetryConnectionError (httproute-retry-connection-error.go): `attempts: 100` and no
+// codes. Without codes the FR-08 limit of one retry stands.
+#[test]
+fn fr16_ext_http_route_retry_connection_error() {
+    let o = outcome("httproute-retry-connection-error", "same-namespace");
+    accepted(&o, "retries-connection-error");
+    let r = one(&o, "/retry-on-connection-errors")
+        .retry
+        .clone()
+        .unwrap();
+    assert_eq!((r.max_extra_attempts, r.codes.is_empty()), (1, true));
+}
+
+// retry with request and backend timeouts (httproute-retry-with-timeouts.go)
+#[test]
+fn fr16_ext_http_route_retry_with_timeouts() {
+    let o = outcome("httproute-retry-with-timeouts", "same-namespace");
+    accepted(&o, "retries-with-timeouts");
+    let first = one(&o, "/retry/request-timeout-500ms");
+    assert_eq!(first.timeout_ms, Some(500));
+    // attempts: 5 is bounded by MAX_RETRY_ATTEMPTS.
+    assert_eq!(first.retry.as_ref().unwrap().max_extra_attempts, 3);
+    let second = one(&o, "/retry/backend-timeout-500ms");
+    assert_eq!(
+        (second.timeout_ms, second.backend_timeout_ms),
+        (Some(15_000), Some(500))
+    );
+}
+
+// HTTPRouteBackendTimeout (httproute-timeout-backend-request.go)
+#[test]
+fn fr16_ext_http_route_backend_timeout() {
+    let o = outcome("httproute-timeout-backend-request", "same-namespace");
+    accepted(&o, "backend-request-timeout");
+    assert_eq!(one(&o, "/backend-timeout").backend_timeout_ms, Some(500));
+    // `backendRequest: 0s` disables the timeout.
+    assert_eq!(one(&o, "/disable-backend-timeout").backend_timeout_ms, None);
+}
+
+#[test]
+fn fr16_ext_retry_and_backend_timeout_with_unusable_values_are_unsupported() {
+    let o = inline(&format!(
+        "  - retry:\n      codes: [200]\n      attempts: 1\n{BACKEND}"
+    ));
+    let c = parent_conditions(&o, INFRA, "inline");
+    assert!(
+        c.contains(&"Accepted=False/UnsupportedValue".to_owned()),
+        "{c:?}"
+    );
+    let o = inline(&format!(
+        "  - timeouts:\n      backendRequest: 1.5s\n{BACKEND}"
+    ));
+    let c = parent_conditions(&o, INFRA, "inline");
+    assert!(
+        c.contains(&"Accepted=False/UnsupportedValue".to_owned()),
+        "{c:?}"
+    );
+}

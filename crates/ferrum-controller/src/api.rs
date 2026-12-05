@@ -24,6 +24,7 @@ pub enum Kind {
     ConfigMap,
     Gateway,
     HttpRoute,
+    GrpcRoute,
     GatewayClass,
     Lease,
 }
@@ -64,6 +65,13 @@ impl Kind {
                 "v1",
                 "HTTPRoute",
                 "httproutes",
+                true,
+            ),
+            Kind::GrpcRoute => (
+                "gateway.networking.k8s.io",
+                "v1",
+                "GRPCRoute",
+                "grpcroutes",
                 true,
             ),
             Kind::GatewayClass => (

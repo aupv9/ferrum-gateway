@@ -815,16 +815,37 @@ impl Reconciler {
         let mut first_err: Option<ReconcileError> = None;
         let targets: BTreeSet<ObjectKey> = current.union(&known).cloned().collect();
         for rk in &targets {
-            let Some(route) = self.stores.route(rk) else {
-                continue;
+            // A lowered GRPCRoute (see `ferrum_gwapi::grpc`) is keyed by its lowered name; its status
+            // lives on the GRPCRoute object under the original key.
+            let origin = grpc_origin(rk);
+            let (kind, target, live_obj, live_generation) = match &origin {
+                Some(ok) => {
+                    let Some(route) = self.stores.grpc_route(ok) else {
+                        continue;
+                    };
+                    (
+                        Kind::GrpcRoute,
+                        ok,
+                        serde_json::to_value(&*route),
+                        route.metadata.generation,
+                    )
+                }
+                None => {
+                    let Some(route) = self.stores.route(rk) else {
+                        continue;
+                    };
+                    (
+                        Kind::HttpRoute,
+                        rk,
+                        serde_json::to_value(&*route),
+                        route.metadata.generation,
+                    )
+                }
             };
             let out = outcome_routes.iter().find(|r| &r.route == rk);
             let parents = out.map(|r| r.parents.clone()).unwrap_or_default();
-            let generation = out
-                .map(|r| r.generation)
-                .or(route.metadata.generation)
-                .unwrap_or(0);
-            let live = match serde_json::to_value(&*route) {
+            let generation = out.map(|r| r.generation).or(live_generation).unwrap_or(0);
+            let live = match live_obj {
                 Ok(v) => v,
                 Err(e) => {
                     first_err.get_or_insert(ReconcileError::Internal(e.to_string()));
@@ -834,10 +855,10 @@ impl Reconciler {
             let controller = self.writer.controller.clone();
             let r = self
                 .writer
-                .write(Kind::HttpRoute, rk, live, |old, now| {
+                .write(kind, target, live, |old, now| {
                     status::route_status(
                         old,
-                        &rk.namespace,
+                        &target.namespace,
                         gw,
                         &parents,
                         generation,
@@ -860,23 +881,49 @@ impl Reconciler {
     /// losing the in-memory set).
     fn routes_with_our_entries(&self, gw: &ObjectKey) -> BTreeSet<ObjectKey> {
         let controller = &self.writer.controller;
-        self.stores
+        let ours = |ns: &str, status: Value| {
+            status["parents"].as_array().is_some_and(|ps| {
+                ps.iter().any(|p| {
+                    p["controllerName"].as_str() == Some(controller.as_str())
+                        && status::parent_names_gateway(&p["parentRef"], ns, gw)
+                })
+            })
+        };
+        let mut found: BTreeSet<ObjectKey> = self
+            .stores
             .routes
             .state()
             .iter()
             .filter(|r| {
                 let ns = r.metadata.namespace.clone().unwrap_or_default();
-                let st = serde_json::to_value(&r.status).unwrap_or(Value::Null);
-                st["parents"].as_array().is_some_and(|ps| {
-                    ps.iter().any(|p| {
-                        p["controllerName"].as_str() == Some(controller.as_str())
-                            && status::parent_names_gateway(&p["parentRef"], &ns, gw)
-                    })
-                })
+                ours(&ns, serde_json::to_value(&r.status).unwrap_or(Value::Null))
             })
             .map(|r| crate::stores::key_of(r.as_ref()))
-            .collect()
+            .collect();
+        found.extend(
+            self.stores
+                .grpc_routes
+                .state()
+                .iter()
+                .filter(|r| {
+                    let ns = r.metadata.namespace.clone().unwrap_or_default();
+                    ours(&ns, serde_json::to_value(&r.status).unwrap_or(Value::Null))
+                })
+                .map(|r| ferrum_gwapi::grpc::lowered_key(&crate::stores::key_of(r.as_ref()))),
+        );
+        found
     }
+}
+
+/// Key of the GRPCRoute behind a lowered route key (`None` for an HTTPRoute key).
+fn grpc_origin(key: &ObjectKey) -> Option<ObjectKey> {
+    let name = key
+        .name
+        .strip_prefix(ferrum_gwapi::grpc::LOWERED_NAME_PREFIX)?;
+    (!name.is_empty()).then(|| ObjectKey {
+        namespace: key.namespace.clone(),
+        name: name.to_owned(),
+    })
 }
 
 /// Validate `config`; while the error is attributable to an HTTPRoute, drop that route's rules
@@ -996,6 +1043,8 @@ mod tests {
                     bind: std::net::SocketAddr::from(([0, 0, 0, 0], *p)),
                     protocol: ferrum_model::ListenerProtocol::Http,
                     tls: None,
+                    tenant: None,
+                    max_connections: None,
                 })
                 .collect(),
             routes: vec![],
@@ -1684,6 +1733,56 @@ mod tests {
             .peek(Kind::HttpRoute, Some(NS), "r1")
             .unwrap_or_default();
         assert_eq!(r["status"]["parents"], json!([foreign]));
+    }
+
+    #[tokio::test]
+    async fn fr15_grpcroute_status_is_written_to_the_grpcroute_under_its_original_name() {
+        let mut h = start();
+        // A GRPCRoute and an HTTPRoute with the same name: the lowered key keeps them apart.
+        h.api.put(
+            Kind::GrpcRoute,
+            Some(NS),
+            "same",
+            json!({"metadata": {"namespace": NS, "generation": 4}, "spec": {}}),
+        );
+        let rv = h
+            .api
+            .peek(Kind::GrpcRoute, Some(NS), "same")
+            .map(|v| v["metadata"]["resourceVersion"].clone())
+            .unwrap_or_default();
+        put(
+            &mut h.w.grpc_routes,
+            obj(json!({
+                "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
+                "metadata": {"namespace": NS, "name": "same", "generation": 4, "resourceVersion": rv},
+                "spec": {"parentRefs": [{"name": GW}]}
+            })),
+        );
+        seed_route(&mut h, "same", json!([]));
+        set_plan(&h, |p| p.routes = vec!["grpcroute_same".into()]);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        let g = h
+            .api
+            .peek(Kind::GrpcRoute, Some(NS), "same")
+            .unwrap_or_default();
+        let parents = g["status"]["parents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(parents.len(), 1, "{g}");
+        assert_eq!(parents[0]["controllerName"], CONTROLLER);
+        assert_eq!(parents[0]["conditions"][0]["type"], "Accepted");
+        // The same-named HTTPRoute gets no entry from the GRPCRoute's outcome.
+        let http = h
+            .api
+            .peek(Kind::HttpRoute, Some(NS), "same")
+            .unwrap_or_default();
+        assert_eq!(http["status"]["parents"], json!([]));
+        assert_eq!(
+            grpc_origin(&object_key(Some(NS), "grpcroute_same")),
+            Some(object_key(Some(NS), "same"))
+        );
+        assert_eq!(grpc_origin(&object_key(Some(NS), "web")), None);
     }
 
     fn test_policy(max_routes: usize) -> ferrum_model::TenancyConfig {

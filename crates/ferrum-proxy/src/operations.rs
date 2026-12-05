@@ -17,6 +17,7 @@ use tokio::{
 use crate::{
     SetupError, Snapshot,
     budget::{Counters, Readiness},
+    tenant_listener::TenantListeners,
 };
 
 pub(crate) fn metrics_address() -> Result<Option<SocketAddr>, SetupError> {
@@ -37,6 +38,7 @@ pub(crate) fn render_metrics(
     metrics: &Metrics,
     revisions: &RevisionManager<Snapshot>,
     counters: &Counters,
+    dedicated: &TenantListeners,
 ) -> String {
     let active = revisions.current();
     let healthy = active
@@ -51,6 +53,7 @@ pub(crate) fn render_metrics(
     }
     let mut body = metrics.render_prometheus();
     body.push_str(&counters.render());
+    body.push_str(&dedicated.render());
     body
 }
 
@@ -60,6 +63,7 @@ pub(crate) struct Operations {
     pub permits: Arc<Semaphore>,
     pub readiness: Arc<Readiness>,
     pub counters: Arc<Counters>,
+    pub dedicated: Arc<TenantListeners>,
 }
 
 #[async_trait]
@@ -83,7 +87,12 @@ impl ServeHttp for Operations {
             ),
             (&Method::GET, "/readyz") => (StatusCode::OK, plain, b"ready\n".to_vec()),
             (&Method::GET, "/metrics") => {
-                let body = render_metrics(&self.metrics, &self.revisions, &self.counters);
+                let body = render_metrics(
+                    &self.metrics,
+                    &self.revisions,
+                    &self.counters,
+                    &self.dedicated,
+                );
                 (StatusCode::OK, PROMETHEUS_CONTENT_TYPE, body.into_bytes())
             }
             _ => (StatusCode::NOT_FOUND, plain, b"not found\n".to_vec()),

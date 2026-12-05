@@ -1,0 +1,27 @@
+# Shape of upstream grpc-header-matching.yaml (authored, see grpc-infra.yaml).
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: header-matching
+  namespace: gateway-conformance-infra
+  creationTimestamp: "2026-01-01T00:00:00Z"
+spec:
+  parentRefs:
+  - name: grpc-gw
+  rules:
+  - matches:
+    - headers:
+      - name: color
+        value: orange
+    backendRefs:
+    - name: grpc-infra-backend-v1
+      port: 8080
+  - matches:
+    - headers:
+      - name: color
+        value: blue
+      - name: animal
+        value: dog
+    backendRefs:
+    - name: grpc-infra-backend-v2
+      port: 8080

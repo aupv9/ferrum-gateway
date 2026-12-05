@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Ferrum Kubernetes smoke suite (v0.3 design section 14, scenarios a-m; v0.4 multi-tenancy scenarios n-p). Runs against
+# Ferrum Kubernetes smoke suite (v0.3 design section 14, scenarios a-m; v0.4 multi-tenancy scenarios n-p; GRPCRoute scenario q). Runs against
 # k3d cluster "ferrum" with the chart installed (tests/conformance/k3d-up.sh).
-# Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m n o p
+# Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m n o p q
+# q runs after tn_down (tenancy off): GRPCRoute exact-method routing to an h2c backend.
 # n, o and p turn delegated multi-tenancy on (helm upgrade with tenancy.enabled) and restore the default values afterwards,
 # so a-m always run with tenancy off.
 set -uo pipefail
@@ -9,7 +10,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/lib.sh"
 KEEP=0; ONLY=()
-for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-p]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
+for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-q]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
 want() { [ ${#ONLY[@]} -eq 0 ] && return 0; local s; for s in "${ONLY[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 
 gateway_yaml() { # gateway_yaml <name> <listeners-yaml>
@@ -254,6 +255,9 @@ if want k; then
   check "k: may NOT patch gateways (spec)" test "$(ctl patch gateways.gateway.networking.k8s.io -n "$NS")" = no
   check "k: may NOT delete gateways" test "$(ctl delete gateways.gateway.networking.k8s.io -n "$NS")" = no
   check "k: may NOT update httproutes (spec)" test "$(ctl update httproutes.gateway.networking.k8s.io -n "$NS")" = no
+  check "k: may list grpcroutes" test "$(ctl list grpcroutes.gateway.networking.k8s.io -A)" = yes
+  check "k: may patch grpcroutes/status" test "$(ctl patch grpcroutes.gateway.networking.k8s.io --subresource=status -n "$NS")" = yes
+  check "k: may NOT update grpcroutes (spec)" test "$(ctl update grpcroutes.gateway.networking.k8s.io -n "$NS")" = no
   check "k: may NOT read pod logs/exec" test "$(ctl create pods/exec -n "$NS")" = no
   check "k: may NOT delete pods" test "$(ctl delete pods -n "$NS")" = no
   check "k: may NOT get nodes" test "$(ctl get nodes)" = no
@@ -615,6 +619,108 @@ if want p; then
 fi
 
 tn_down
+
+# q) GRPCRoute: exact method and service-prefix routing to an h2c backend, status, and unsupported RegularExpression.
+# The backend is nginx speaking cleartext HTTP/2 (prior knowledge) and answering "grpc-marker-<name>"; the client is
+# curl --http2-prior-knowledge POSTing application/grpc to /<service>/<method>, which is what a gRPC call is on the wire.
+# (Not run by the lane that added it: needs the nginx image and a cluster.)
+if want q; then
+  log "== q) GRPCRoute"
+  # GRPCRoute kinds are advertised only when GRPCRoute is a supported feature: enable it for this scenario when the
+  # chart defaults do not claim it yet (restored afterwards).
+  Q_FEATURES_ON=0
+  if ! K get gatewayclass ferrum -o jsonpath='{.status.supportedFeatures[*].name}' | tr ' ' '\n' | grep -qx GRPCRoute; then
+    q_list="$(grep -v '^[[:space:]]*\(#\|$\)' "$HERE/../conformance/features.txt" | tr -d ' ' | paste -sd, -),GRPCRoute"
+    if "$HERE/../conformance/install.sh" --set "controller.supportedFeatures={$q_list}" >/dev/null 2>&1; then
+      Q_FEATURES_ON=1; retry 120 2 ctl_ready || log "WARN controller not fully ready"
+      check "q: GatewayClass advertises GRPCRoute" retry 60 1 sh -c "kubectl --context $CTX get gatewayclass ferrum -o jsonpath='{.status.supportedFeatures[*].name}' | tr ' ' '\n' | grep -qx GRPCRoute"
+    else
+      fail "q: helm upgrade enabling GRPCRoute"
+    fi
+  fi
+  NGINX_IMAGE=nginx:1.27-alpine
+  docker image inspect "$NGINX_IMAGE" >/dev/null 2>&1 || docker pull -q "$NGINX_IMAGE" >/dev/null
+  k3d image import "$NGINX_IMAGE" --cluster "$CLUSTER" --mode direct >/dev/null 2>&1 || true
+  grpc_backend() { # grpc_backend <name>
+    KN apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: $1}
+data:
+  default.conf: |
+    server {
+      listen 8080 http2;
+      location / { default_type text/plain; return 200 "grpc-marker-$1"; }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $1}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: $1}}
+  template:
+    metadata: {labels: {app: $1}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: nginx
+          image: $NGINX_IMAGE
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080}]
+          volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 1}
+      volumes: [{name: conf, configMap: {name: $1}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $1}
+spec:
+  selector: {app: $1}
+  ports: [{port: 8080, targetPort: 8080, appProtocol: kubernetes.io/h2c}]
+YAML
+  }
+  grpc_call() { # grpc_call <ip> <path>
+    KN exec client -- curl -s --max-time 3 --http2-prior-knowledge -X POST -H 'content-type: application/grpc' -H 'te: trailers' \
+      --data-binary '' "http://$1/$2" 2>/dev/null
+  }
+  grpc_is() { [ "$(grpc_call "$1" "$2")" = "$3" ]; }
+  grpc_backend grpc-one; grpc_backend grpc-two
+  { gateway_yaml smoke-q "    - {name: http, port: 80, protocol: HTTP}"; cat <<YAML
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata: {name: smoke-q, namespace: $NS}
+spec:
+  parentRefs: [{name: smoke-q}]
+  rules:
+    - matches: [{method: {service: pkg.Echo, method: Say}}]
+      backendRefs: [{name: grpc-one, port: 8080}]
+    - matches: [{method: {service: pkg.Other}}]
+      backendRefs: [{name: grpc-two, port: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata: {name: smoke-q-regex, namespace: $NS}
+spec:
+  parentRefs: [{name: smoke-q}]
+  rules:
+    - matches: [{method: {type: RegularExpression, service: "pkg[.].*"}}]
+      backendRefs: [{name: grpc-one, port: 8080}]
+YAML
+  } | KN apply -f - >/dev/null
+  check "q: Gateway Programmed" wait_programmed smoke-q
+  retry 30 1 have_ip smoke-q
+  ipq="$(gw_ip smoke-q)"
+  check "q: Gateway listener supports GRPCRoute and HTTPRoute" test "$(KN get gateway smoke-q -o jsonpath='{.status.listeners[0].supportedKinds[*].kind}')" = "HTTPRoute GRPCRoute"
+  check "q: GRPCRoute Accepted and ResolvedRefs" retry 30 1 test "$(KN get grpcroute smoke-q -o jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].status}{.status.parents[0].conditions[?(@.type=="ResolvedRefs")].status}')" = TrueTrue
+  check "q: exact method /pkg.Echo/Say reaches backend one over h2c" retry 30 1 grpc_is "$ipq" pkg.Echo/Say grpc-marker-grpc-one
+  check "q: service match /pkg.Other/Any reaches backend two" retry 30 1 grpc_is "$ipq" pkg.Other/Any grpc-marker-grpc-two
+  check "q: an unmatched method is not routed to a backend" test "$(grpc_call "$ipq" pkg.Echo/Nope)" != grpc-marker-grpc-one
+  check "q: RegularExpression method is Accepted=False/UnsupportedValue" retry 30 1 test "$(KN get grpcroute smoke-q-regex -o jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].reason}')" = UnsupportedValue
+  KN delete grpcroute smoke-q smoke-q-regex --ignore-not-found >/dev/null 2>&1
+  if [ "$Q_FEATURES_ON" = 1 ]; then "$HERE/../conformance/install.sh" >/dev/null 2>&1 || log "WARN q: could not restore the default Helm values"; fi
+fi
 
 if [ "$KEEP" = 0 ]; then K delete namespace "$NS" --wait=false >/dev/null 2>&1; fi
 summary

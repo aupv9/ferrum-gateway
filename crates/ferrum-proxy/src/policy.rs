@@ -101,6 +101,10 @@ pub(crate) struct RoutePolicy {
     pub max_extra_attempts: Option<u32>,
     /// `None` keeps the default retry budget.
     pub budget_percent: Option<u32>,
+    /// Upstream status codes that trigger a retry (`route.retry.codes`).
+    pub retry_codes: Box<[u16]>,
+    /// Base delay before a retry (`route.retry.backoffMs`); doubles per retry.
+    pub retry_backoff: Option<std::time::Duration>,
     jwt_config: Option<JwtAuth>,
     limit_config: Option<RateLimit>,
     /// Destination policy the JWKS fetch of a tenant route is bound to (`None`: platform route).
@@ -159,6 +163,8 @@ impl RoutePolicy {
             && self.response.is_empty()
             && self.max_extra_attempts.is_none()
             && self.budget_percent.is_none()
+            && self.retry_codes.is_empty()
+            && self.retry_backoff.is_none()
     }
 }
 
@@ -292,6 +298,16 @@ impl Policies {
                     .unwrap_or_default(),
                 max_extra_attempts: route.retry.as_ref().map(|r| r.max_extra_attempts),
                 budget_percent: route.retry.as_ref().map(|r| r.budget_percent),
+                retry_codes: route
+                    .retry
+                    .as_ref()
+                    .map(|r| r.codes.clone().into_boxed_slice())
+                    .unwrap_or_default(),
+                retry_backoff: route
+                    .retry
+                    .as_ref()
+                    .and_then(|r| r.backoff_ms)
+                    .map(std::time::Duration::from_millis),
                 jwt_config,
                 limit_config,
                 jwks_dest,

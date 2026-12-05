@@ -92,6 +92,8 @@ mod tests {
                 bind: std::net::SocketAddr::from(([0, 0, 0, 0], 80)),
                 protocol: ListenerProtocol::Http,
                 tls: None,
+                tenant: None,
+                max_connections: None,
             }],
             routes: vec![],
             upstreams: vec![Upstream {

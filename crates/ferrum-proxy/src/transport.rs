@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     SetupError,
     budget::{ConnState, Counters, Options, Readiness, Registry, monitor},
+    tenant_listener::ListenerAdmission,
 };
 
 pub(crate) struct BoundListener<A> {
@@ -26,7 +27,7 @@ pub(crate) struct BoundListener<A> {
     listener: Option<std::net::TcpListener>,
     application: Arc<A>,
     tls: Option<Arc<SslAcceptor>>,
-    connections: Arc<Semaphore>,
+    admission: ListenerAdmission,
     drain: Option<watch::Receiver<bool>>,
     guards: Option<Guards>,
 }
@@ -47,7 +48,7 @@ impl<A> BoundListener<A> {
         local: SocketAddr,
         application: A,
         tls: Option<SslAcceptor>,
-        connections: Arc<Semaphore>,
+        admission: ListenerAdmission,
         drain: Option<watch::Receiver<bool>>,
         guards: Option<Guards>,
     ) -> Result<Self, SetupError> {
@@ -59,7 +60,7 @@ impl<A> BoundListener<A> {
             listener: Some(listener),
             application: Arc::new(application),
             tls: tls.map(Arc::new),
-            connections,
+            admission,
             drain,
             guards,
         })
@@ -124,7 +125,7 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
                 continue;
             };
             // Admission before any per-connection work (TLS handshake, header parsing).
-            let Ok(permit) = self.connections.clone().try_acquire_owned() else {
+            let Ok(permit) = self.admission.try_admit() else {
                 if let Some(guards) = &self.guards {
                     Counters::bump(&guards.counters.connections_rejected);
                 }

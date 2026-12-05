@@ -28,32 +28,46 @@ class Backend(BaseHTTPRequestHandler):
 
     def respond(self):
         self.server.hits += 1
-        delay = parse_qs(urlsplit(self.path).query).get("delay")
+        query = parse_qs(urlsplit(self.path).query)
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        self.server.log.append({"method": self.command, "target": self.path, "body": raw,
+                                "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if self.server.delay:
+            time.sleep(self.server.delay)
+        delay = query.get("delay")
         if delay:
             time.sleep(float(delay[0]))
+        # ?status=N&until=K&id=X: answer N for the first K requests carrying id X, then 200
+        status = 200
+        if query.get("status"):
+            key = query.get("id", [""])[0]
+            seen_count = self.server.counts[key] = self.server.counts.get(key, 0) + 1
+            if seen_count <= int(query.get("until", ["1"])[0]):
+                status = int(query["status"][0])
         body = json.dumps({
             "name": self.server.name,
             "method": self.command,
             "target": self.path,
             "headers": {k.lower(): v for k, v in self.headers.items()},
         }).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("x-drop", "1")
         self.send_header("x-over", "old")
         self.end_headers()
         self.wfile.write(body)
 
-    do_GET = do_POST = respond
+    do_GET = do_POST = do_OPTIONS = respond
 
     def log_message(self, *_):
         pass
 
 
 @contextmanager
-def backend(name):
+def backend(name, delay=0):
     with ThreadingHTTPServer((HOST, 0), Backend) as server:
-        server.name, server.hits = name, 0
+        server.name, server.hits, server.log, server.counts, server.delay = name, 0, [], {}, delay
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -224,6 +238,151 @@ def check_extended(port):
     print("PASS HTTPRouteRequestTimeout 504 after the route timeout; fast and untimed requests succeed")
 
 
+def eventually(check, what, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.05)
+    raise AssertionError(what)
+
+
+CORS = {"allowOrigins": ["https://www.foo.com", "https://*.bar.com"], "allowMethods": ["GET", "OPTIONS"],
+        "allowHeaders": ["x-header-1", "x-header-2"], "exposeHeaders": ["x-header-3"],
+        "allowCredentials": True, "maxAge": 3600}
+
+
+def lane_h_routes(dead):
+    retry = lambda extra, codes, **more: dict({"maxExtraAttempts": extra, "budgetPercent": 100, "codes": codes}, **more)
+    return [
+        route("k-mirror", pathPrefix="/k/mirror", upstream="base", mirrors=[
+            {"upstream": "mir1"}, {"upstream": "mir2", "percent": 50}]),
+        route("k-mirror-slow", pathPrefix="/k/mslow", upstream="base", mirrors=[{"upstream": "slowmir"}]),
+        route("k-mirror-dead", pathPrefix="/k/mdead", upstream="base", mirrors=[{"upstream": "deadmir"}]),
+        route("k-retry", pathPrefix="/k/retry", upstream="flaky", retry=retry(3, [500, 503], backoffMs=50)),
+        route("k-retry-500", pathPrefix="/k/r500", upstream="flaky", retry=retry(3, [500])),
+        route("k-retry-0", pathPrefix="/k/r0", upstream="flaky", retry=retry(0, [500])),
+        route("k-retry-deadline", pathPrefix="/k/rdl", upstream="flaky", timeoutMs=500,
+              retry=retry(3, [500], backoffMs=300)),
+        route("k-conn", pathPrefix="/k/conn", upstream="half", retry={"maxExtraAttempts": 1, "budgetPercent": 100}),
+        route("k-bto", pathPrefix="/k/bto", upstream="base", timeoutMs=5000, backendTimeoutMs=500),
+        route("k-bto-off", pathPrefix="/k/btoff", upstream="base", timeoutMs=5000),
+        route("k-cors", pathPrefix="/k/cors", upstream="base", cors=CORS),
+    ]
+
+
+def lane_h_upstreams(servers, dead):
+    addr = lambda server: {"address": f"{HOST}:{server.server_port}", "weight": 1}
+    # mir1, mir2, slowmir and flaky are declared with every backend by config().
+    return [
+        {"id": "deadmir", "endpoints": [{"address": f"{HOST}:{dead}", "weight": 1}]},
+        {"id": "half", "endpoints": [{"address": f"{HOST}:{dead}", "weight": 1}, addr(servers["base"])]},
+    ]
+
+
+def check_mirrors(port, servers):
+    mir1, mir2 = servers["mir1"], servers["mir2"]
+    for _ in range(20):
+        body = seen(port, "/k/mirror/a?x=1", headers={"X-Custom": "1"})
+        assert body["name"] == "base"
+    eventually(lambda: len(mir1.log) == 20 and len(mir2.log) == 10, f"mirror counts {len(mir1.log)}/{len(mir2.log)}")
+    first = mir1.log[0]
+    assert first["method"] == "GET" and first["target"] == "/k/mirror/a?x=1", first
+    assert first["headers"]["host"] == "app.test" and first["headers"]["x-custom"] == "1", first
+    print("PASS HTTPRouteRequestMirror / MultipleMirrors: every request copied to each mirror, path, query, host kept")
+    print("PASS HTTPRouteRequestPercentageMirror: percent 50 mirrors exactly half of 20 requests")
+    status, _, _ = request(port, "/k/mirror/p", method="POST", headers={"Content-Type": "text/plain"})
+    assert status == 200
+    n = len(mir1.log)
+    with closing(HTTPConnection(HOST, port, timeout=5)) as connection:
+        connection.request("POST", "/k/mirror/body", body=b"hello mirror", headers={"Host": "app.test"})
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(response.read())["name"] == "base"
+    eventually(lambda: len(mir1.log) > n and mir1.log[-1]["target"] == "/k/mirror/body", "POST mirrored")
+    assert mir1.log[-1]["body"] == b"hello mirror" and mir1.log[-1]["method"] == "POST", mir1.log[-1]
+    n = len(mir1.log)
+    with closing(HTTPConnection(HOST, port, timeout=5)) as connection:
+        connection.request("POST", "/k/mirror/big", body=b"x" * 70000, headers={"Host": "app.test"})
+        assert connection.getresponse().status == 200
+    time.sleep(0.5)
+    assert len(mir1.log) == n, "a body over the mirror bound must not be mirrored"
+    print("PASS mirror bodies are copied up to the bound; larger bodies are not mirrored; primary unaffected")
+    started = time.monotonic()
+    assert request(port, "/k/mslow/a")[0] == 200
+    assert time.monotonic() - started < 1.0, "a slow mirror delayed the primary response"
+    started = time.monotonic()
+    assert request(port, "/k/mdead/a")[0] == 200
+    assert time.monotonic() - started < 1.0
+    print("PASS mirror failures and slowness never affect the primary response or its latency")
+
+
+def check_retries(port, servers):
+    flaky = servers["flaky"]
+    count = lambda key: flaky.counts.get(key, 0)
+    started = time.monotonic()
+    assert request(port, "/k/retry/a?status=500&until=2&id=t1")[0] == 200
+    elapsed = time.monotonic() - started
+    assert count("t1") == 3 and elapsed >= 0.1, (count("t1"), elapsed)  # backoff 50ms then 100ms, jitter <= 25%
+    assert request(port, "/k/retry/a?status=500&until=4&id=t2")[0] == 500 and count("t2") == 4, count("t2")
+    assert request(port, "/k/retry/a?status=503&until=1&id=t3")[0] == 200 and count("t3") == 2
+    assert request(port, "/k/r500/a?status=503&until=1&id=t4")[0] == 503 and count("t4") == 1
+    assert request(port, "/k/r500/a?status=500&until=3&id=t5")[0] == 200 and count("t5") == 4
+    assert request(port, "/k/r0/a?status=500&until=1&id=t6")[0] == 500 and count("t6") == 1
+    print("PASS HTTPRouteRetryCodes: listed codes retried up to attempts, others and attempts 0 are not, final answer passes through")
+    status, _, _ = request(port, "/k/retry/a?status=500&until=1&id=t7", method="POST")
+    assert status == 500 and count("t7") == 1, (status, count("t7"))
+    print("PASS FR-08 a non-replayable request (POST) is never retried even for a listed code")
+    started = time.monotonic()
+    status, _, _ = request(port, "/k/rdl/a?status=500&until=9&id=t8")
+    elapsed = time.monotonic() - started
+    assert status == 504 and elapsed < 1.5 and count("t8") == 2, (status, elapsed, count("t8"))
+    print("PASS retry backoff never exceeds the route deadline: 504 instead of a retry that cannot finish")
+    for _ in range(10):
+        assert request(port, "/k/conn/a")[0] == 200
+    print("PASS HTTPRouteRetryConnectionError: a refused endpoint is retried on the healthy one")
+
+
+def check_backend_timeout(port):
+    started = time.monotonic()
+    assert request(port, "/k/bto/a?delay=1")[0] == 504
+    assert time.monotonic() - started < 1.4
+    assert request(port, "/k/bto/a")[0] == 200
+    assert request(port, "/k/btoff/a?delay=1")[0] == 200
+    print("PASS HTTPRouteBackendTimeout: 504 after the backend timeout, inside the request timeout; unset means none")
+
+
+def check_cors(port, servers):
+    base = servers["base"]
+    hits = base.hits
+    flight = {"Origin": "https://www.foo.com", "Access-Control-Request-Method": "GET",
+              "Access-Control-Request-Headers": "x-header-1, x-header-2"}
+    status, _, response = request(port, "/k/cors/a", method="OPTIONS", headers=flight)
+    assert status == 204, status
+    h = response.getheader
+    assert h("access-control-allow-origin") == "https://www.foo.com"
+    assert h("access-control-allow-methods") == "GET, OPTIONS"
+    assert h("access-control-allow-headers") == "x-header-1, x-header-2"
+    assert h("access-control-expose-headers") == "x-header-3" and h("access-control-max-age") == "3600"
+    assert h("access-control-allow-credentials") == "true" and "Origin" in h("vary")
+    status, _, response = request(port, "/k/cors/a", method="OPTIONS", headers=dict(flight, Origin="https://a.b.bar.com"))
+    assert status == 204 and response.getheader("access-control-allow-origin") == "https://a.b.bar.com"
+    status, _, response = request(port, "/k/cors/a", method="OPTIONS", headers=dict(flight, Origin="https://foobar.com"))
+    assert status in (200, 204, 403) and response.getheader("access-control-allow-origin") is None
+    assert base.hits == hits, "a preflight reached the backend"
+    print("PASS HTTPRouteCORS preflight: exact/wildcard origin allowed, other origin gets no CORS header, backend not contacted")
+    status, body, response = request(port, "/k/cors/a", headers={"Origin": "https://www.foo.com"})
+    assert status == 200 and json.loads(body)["name"] == "base"
+    assert response.getheader("access-control-allow-origin") == "https://www.foo.com"
+    assert response.getheader("access-control-allow-credentials") == "true"
+    assert response.getheader("access-control-expose-headers") == "x-header-3"
+    status, _, response = request(port, "/k/cors/a", headers={"Origin": "https://foobar.com"})
+    assert status == 200 and response.getheader("access-control-allow-origin") is None
+    status, _, response = request(port, "/k/cors/a")
+    assert status == 200 and response.getheader("access-control-allow-origin") is None
+    print("PASS HTTPRouteCORS simple requests: headers only for allowed origins")
+
+
 def check_isolation(port, servers):
     """GatewayHTTPListenerIsolation: the most specific scope owns the request (no fall-through)."""
     cases = [
@@ -262,16 +421,20 @@ def isolation_routes():
 
 def main():
     binary = sys.argv[1] if len(sys.argv) > 1 else "../../target/debug/ferrum"
-    names = ["base", "post", "hdr", "qry", "a", "b", "c"]
+    names = ["base", "post", "hdr", "qry", "a", "b", "c", "mir1", "mir2", "flaky"]
     with TemporaryDirectory() as directory:
         from contextlib import ExitStack
         with ExitStack() as stack:
             servers = {name: stack.enter_context(backend(name)) for name in names}
+            servers["slowmir"] = stack.enter_context(backend("slowmir", delay=3))
+            dead = free_port()
             port, metrics_port, iso_port = free_port(), free_port(), free_port()
             path = Path(directory) / "config.json"
             cfg = config(port, servers)
             cfg["listeners"].append({"name": "iso", "bind": f"{HOST}:{iso_port}", "protocol": "http"})
             cfg["routes"].extend(isolation_routes())
+            cfg["routes"].extend(lane_h_routes(dead))
+            cfg["upstreams"].extend(lane_h_upstreams(servers, dead))
             write_config(path, cfg)
             with gateway(binary, str(path), port, metrics_port, Path(directory) / "gw.log"):
                 check_matches(port)
@@ -280,6 +443,10 @@ def main():
                 check_rewrites(port)
                 check_extended(port)
                 check_isolation(iso_port, servers)
+                check_mirrors(port, servers)
+                check_retries(port, servers)
+                check_backend_timeout(port)
+                check_cors(port, servers)
                 check_label(port, metrics_port)
     print("ALL V0.3 ROUTE CHECKS PASSED")
 

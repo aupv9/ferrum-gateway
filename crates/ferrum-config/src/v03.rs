@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use ferrum_model::{PathModifier, Route, dns_name, validate_route_path};
+use ferrum_model::{
+    MAX_CORS_ENTRIES, MAX_CORS_MAX_AGE_SECS, MAX_MIRROR_DENOMINATOR, MAX_ROUTE_MIRRORS,
+    PathModifier, Route, RouteCors, dns_name, validate_route_path,
+};
 
 use crate::{
     ConfigError,
@@ -74,6 +77,11 @@ pub(crate) fn validate_route(
         return err(format!("{base}.upstream"), "upstream does not exist");
     }
     validate_backends(route, base, upstream_exists)?;
+    validate_backend_timeout(route, base)?;
+    validate_mirrors(route, base, upstream_exists)?;
+    if let Some(cors) = &route.cors {
+        validate_cors(cors, &format!("{base}.cors"))?;
+    }
 
     if let Some(redirect) = &route.redirect {
         let field = format!("{base}.redirect");
@@ -218,4 +226,223 @@ fn validate_backends(
         );
     }
     Ok(())
+}
+
+fn validate_backend_timeout(route: &Route, base: &str) -> Result<()> {
+    let Some(backend) = route.backend_timeout_ms else {
+        return Ok(());
+    };
+    if backend == 0 {
+        return err(
+            format!("{base}.backendTimeoutMs"),
+            "expected a positive timeout",
+        );
+    }
+    if route.redirect.is_some() {
+        return err(
+            format!("{base}.backendTimeoutMs"),
+            "backendTimeoutMs cannot combine with redirect",
+        );
+    }
+    if route.timeout_ms.is_some_and(|total| backend > total) {
+        return err(
+            format!("{base}.backendTimeoutMs"),
+            "backendTimeoutMs must not exceed timeoutMs",
+        );
+    }
+    Ok(())
+}
+
+fn validate_mirrors(
+    route: &Route,
+    base: &str,
+    upstream_exists: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    if route.mirrors.is_empty() {
+        return Ok(());
+    }
+    if route.mirrors.len() > MAX_ROUTE_MIRRORS {
+        return err(
+            format!("{base}.mirrors"),
+            format!("expected at most {MAX_ROUTE_MIRRORS} mirrors"),
+        );
+    }
+    if route.redirect.is_some() {
+        return err(
+            format!("{base}.mirrors"),
+            "mirrors cannot combine with redirect",
+        );
+    }
+    for (index, mirror) in route.mirrors.iter().enumerate() {
+        let field = format!("{base}.mirrors[{index}]");
+        if !upstream_exists(&mirror.upstream) {
+            return err(format!("{field}.upstream"), "upstream does not exist");
+        }
+        match (mirror.percent, &mirror.fraction) {
+            (Some(_), Some(_)) => {
+                return err(field, "percent and fraction are mutually exclusive");
+            }
+            (Some(percent), None) if percent > 100 => {
+                return err(format!("{field}.percent"), "expected between 0 and 100");
+            }
+            (None, Some(fraction)) => {
+                if !(1..=MAX_MIRROR_DENOMINATOR).contains(&fraction.denominator) {
+                    return err(
+                        format!("{field}.fraction.denominator"),
+                        format!("expected between 1 and {MAX_MIRROR_DENOMINATOR}"),
+                    );
+                }
+                if fraction.numerator > fraction.denominator {
+                    return err(
+                        format!("{field}.fraction.numerator"),
+                        "expected between 0 and the denominator",
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_cors(cors: &RouteCors, base: &str) -> Result<()> {
+    if cors.allow_origins.is_empty() || cors.allow_origins.len() > MAX_CORS_ENTRIES {
+        return err(
+            format!("{base}.allowOrigins"),
+            format!("expected 1 to {MAX_CORS_ENTRIES} origins"),
+        );
+    }
+    for (index, origin) in cors.allow_origins.iter().enumerate() {
+        if !valid_cors_origin(origin) {
+            return err(
+                format!("{base}.allowOrigins[{index}]"),
+                "expected *, or http(s)://host[:port] where host is * or may start with *.",
+            );
+        }
+    }
+    if cors.allow_methods.len() > METHODS.len() {
+        return err(
+            format!("{base}.allowMethods"),
+            format!("expected at most {} methods", METHODS.len()),
+        );
+    }
+    for (index, method) in cors.allow_methods.iter().enumerate() {
+        if method != "*" && !METHODS.contains(&method.as_str()) {
+            return err(
+                format!("{base}.allowMethods[{index}]"),
+                "expected an uppercase HTTP method or *",
+            );
+        }
+    }
+    if cors.allow_methods.len() > 1 && cors.allow_methods.iter().any(|m| m == "*") {
+        return err(
+            format!("{base}.allowMethods"),
+            "* cannot combine with other methods",
+        );
+    }
+    for (name, list) in [
+        ("allowHeaders", &cors.allow_headers),
+        ("exposeHeaders", &cors.expose_headers),
+    ] {
+        if list.len() > MAX_CORS_ENTRIES {
+            return err(
+                format!("{base}.{name}"),
+                format!("expected at most {MAX_CORS_ENTRIES} headers"),
+            );
+        }
+        for (index, header) in list.iter().enumerate() {
+            if header != "*" && !is_token(header) {
+                return err(
+                    format!("{base}.{name}[{index}]"),
+                    "expected a header name or *",
+                );
+            }
+        }
+        if list.len() > 1 && list.iter().any(|h| h == "*") {
+            return err(
+                format!("{base}.{name}"),
+                "* cannot combine with other headers",
+            );
+        }
+    }
+    if let Some(age) = cors.max_age
+        && !(1..=MAX_CORS_MAX_AGE_SECS).contains(&age)
+    {
+        return err(
+            format!("{base}.maxAge"),
+            format!("expected between 1 and {MAX_CORS_MAX_AGE_SECS} seconds"),
+        );
+    }
+    Ok(())
+}
+
+/// `*`, or `http|https://host[:port]`; host is `*`, a DNS name, or `*.` plus a DNS name.
+fn valid_cors_origin(origin: &str) -> bool {
+    if origin == "*" {
+        return true;
+    }
+    let Some(rest) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    if let Some(port) = port
+        && (port.len() > 5
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || !port.parse::<u32>().is_ok_and(|v| (1..=65535).contains(&v)))
+    {
+        return false;
+    }
+    if host == "*" {
+        return true;
+    }
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_cors_origin;
+
+    #[test]
+    fn fr16_ext_cors_origin_rules() {
+        for ok in [
+            "*",
+            "https://example.com",
+            "http://example.com:8080",
+            "https://*.example.com",
+            "https://*",
+            "http://localhost:3000",
+        ] {
+            assert!(valid_cors_origin(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "example.com",
+            "ftp://example.com",
+            "https://",
+            "https://exa*mple.com",
+            "https://*.*.example.com",
+            "https://example.com/path",
+            "https://example.com:0",
+            "https://example.com:99999",
+            "https://example.com:",
+            "https://.example.com",
+        ] {
+            assert!(!valid_cors_origin(bad), "{bad}");
+        }
+    }
 }

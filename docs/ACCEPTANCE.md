@@ -9,7 +9,7 @@ Ubuntu VM). Partial Linux evidence (a QEMU amd64 run at the pre-hardening commit
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked          # 622 tests (438 before v0.4; 354 before the hardening rounds)
+cargo test --workspace --all-features --locked          # 689 tests (682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
 cargo build -p ferrum-bin --locked --examples   # no-op: the pingora_spike binary comes from the workspace build
 cd tests/integration
 for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
@@ -42,8 +42,8 @@ cd ../pilot && python3 -B tenant_pilot.py ../../target/debug/ferrum         # AL
 | FR-13 | Local rate limit | Met | `ferrum-policy` ratelimit tests; `policy_smoke.py` (429 + Retry-After + refill) |
 | FR-14 | Admin API, rollback, circuit breaker | Met | `cargo test -p ferrum-admin` (19); `admin_smoke.py`; breaker: `policy_smoke.py`, `balance.rs` tests |
 | FR-15 | WebSocket and gRPC | Met | `cargo test -p ferrum-bin --test fr15` (11). Not claimed: gRPC to TLS upstream, gRPC-Web, RFC 8441 |
-| FR-16 | Kubernetes Gateway API (GatewayClass, Gateway, HTTPRoute, ReferenceGrant), controller, Helm | **Met: GATEWAY-HTTP Core + 20 Extended features** (arm64 k3d evidence; open items in section 5) | Conformance v1.7.0 GATEWAY-HTTP, two consecutive full runs on the final tree: Core 40/0/0 and Extended 24/0/0, "Core tests succeeded. Extended tests succeeded." Reports `tests/conformance/reports/v1.7.0/ferrum-20261205-082342.yaml` and `ferrum-20261205-082457.yaml`; `known-failures.txt` empty. GatewayClass `status.supportedFeatures` = `features.txt` = Helm `controller.supportedFeatures`: Gateway, HTTPRoute, ReferenceGrant + HTTPRouteQueryParamMatching, HTTPRouteMethodMatching, HTTPRouteResponseHeaderModification, HTTPRouteBackendRequestHeaderModification, HTTPRoutePathRedirect, HTTPRouteSchemeRedirect, HTTPRoutePortRedirect, HTTPRouteHostRewrite, HTTPRoutePathRewrite, HTTPRoute303/307/308RedirectStatusCode, HTTPRouteRequestTimeout, HTTPRouteNamedRouteRule, HTTPRouteParentRefPort, GatewayPort8080, GatewayHTTPListenerIsolation, HTTPRouteBackendProtocolH2C, HTTPRouteBackendProtocolWebSocket, GatewayInfrastructure. Smoke `tests/k8s/run.sh` a-m 82/82. `cargo audit`: 0 vulnerabilities |
-| FR-17 | Multi-tenancy: unauthorized routes, secrets, quota and upstream references denied (v0.4-alpha) | **Met (standalone/admin and Kubernetes delegated mode; details and gaps in section 9)** | `cargo test --workspace`: `fr17_*`, `f029_*`, `f030_*` tests (counts in section 9); `tenant_isolation_smoke.py` (89 PASS), `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tenant_pilot.py` (33) against `target/debug/ferrum`; k3d `tests/k8s/run.sh` a-p `passed=126 failed=0` (n 11, o 17, p 14 checks); conformance Core 40/0/0 and Extended 24/0/0 (`tests/conformance/reports/v1.7.0/ferrum-20261205-105607.yaml`); all pre-existing suites unchanged and green |
+| FR-16 | Kubernetes Gateway API (GatewayClass, Gateway, HTTPRoute, ReferenceGrant), controller, Helm | **Met: GATEWAY-HTTP Core + 28 Extended features, GATEWAY-GRPC Core + Extended (round 1: section 10)** (arm64 k3d evidence; open items in section 5) | Conformance v1.7.0, two consecutive full default runs on the final tree (after the round-2 review fixes): GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0 and GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0, "Core tests succeeded. Extended tests succeeded." for both profiles. Reports `tests/conformance/reports/v1.7.0/ferrum-20261205-132745.yaml` and `ferrum-20261205-132935.yaml` (identical to the earlier pair 125041/125216; the older 24-feature runs 082342/082457 are superseded); `known-failures.txt` empty. GatewayClass `status.supportedFeatures` = `features.txt` = Helm `controller.supportedFeatures`: Gateway, HTTPRoute, ReferenceGrant + HTTPRouteQueryParamMatching, HTTPRouteMethodMatching, HTTPRouteResponseHeaderModification, HTTPRouteBackendRequestHeaderModification, HTTPRoutePathRedirect, HTTPRouteSchemeRedirect, HTTPRoutePortRedirect, HTTPRouteHostRewrite, HTTPRoutePathRewrite, HTTPRoute303/307/308RedirectStatusCode, HTTPRouteRequestTimeout, HTTPRouteNamedRouteRule, HTTPRouteParentRefPort, GatewayPort8080, GatewayHTTPListenerIsolation, HTTPRouteBackendProtocolH2C, HTTPRouteBackendProtocolWebSocket, GatewayInfrastructure, plus (section 10) HTTPRouteRequestMirror, RequestMultipleMirrors, RequestPercentageMirror, HTTPRouteCORS, RetryCodes, RetryConnectionError, BackendTimeout and GRPCRoute (31 names). Smoke `tests/k8s/run.sh` a-q `passed=136 failed=0` (section 11). `cargo audit`: 0 vulnerabilities |
+| FR-17 | Multi-tenancy: unauthorized routes, secrets, quota and upstream references denied (v0.4-alpha) | **Met (standalone/admin and Kubernetes delegated mode; details and gaps in section 9)** | `cargo test --workspace`: `fr17_*`, `f029_*`, `f030_*` tests (counts in section 9); `tenant_isolation_smoke.py` (89 PASS), `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tenant_pilot.py` (33) against `target/debug/ferrum`; k3d `tests/k8s/run.sh` a-q `passed=136 failed=0` (n 11, o 17, p 14, q 8 checks); dedicated listeners with per-listener connection caps (`tenant_listener`, wired in section 10, hardened in section 11); `tenant_pilot.py` 37; conformance after the round-2 fixes: HTTP Core 40/0/0, Extended 33/0/0, GRPC Core 17/0/0, Extended 2/0/0 (`ferrum-20261205-132745.yaml`, `ferrum-20261205-132935.yaml`); all pre-existing suites unchanged and green |
 
 ## 3. Fixes in this round (from independent review)
 
@@ -232,7 +232,7 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 
 ## 5. Not done / out of scope
 
-- **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Not done: per-tenant client connection caps, tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
+- **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Per-tenant connection caps exist for dedicated listeners only (one capped listener per tenant; section 11). Not done: caps across a tenant's other listeners, tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
 - **72-hour soak**: only ~36 min partial runs (no RSS growth seen, inconclusive); the 72 h run is pending.
 - **Linux and benchmark evidence**: one Linux arm64 container run (3c); security-suite Linux flakes fixed in the test contract but not re-run on Linux; amd64 only via CI (never run). Indicative local benchmark only (`docs/benchmarks/local-indicative.md`); no dedicated-host benchmarks, no 10k-connection test.
 - **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. No fuzzing campaign (only proptests).
@@ -240,14 +240,16 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 - **Policy**: no distributed rate limiting (local only).
 - **Protocols**: no gRPC to TLS upstream, no gRPC-Web, no RFC 8441, no HTTP/3.
 - **v0.3 Kubernetes, not done**:
-  - Extended Gateway API features not claimed: request mirror, CORS, retry, backend request timeout, `RegularExpression`
-    matches, static addresses, client-cert validation, BackendTLSPolicy, ListenerSet, GRPCRoute (answered with
-    `UnsupportedValue` or a 500 rule). The 20 claimed features are listed in the FR-16 row.
+  - Extended Gateway API features not claimed: `RegularExpression` matches (GRPCRoute method/header regex are answered
+    `UnsupportedValue`), static addresses, client-cert validation, BackendTLSPolicy, ListenerSet, per-backendRef
+    RequestMirror/CORS filters (answered with a 500 backend). RequestMirror, MultipleMirrors, PercentageMirror, CORS,
+    RetryCodes, RetryConnectionError, BackendTimeout and GRPCRoute are CLAIMED (31 names, see the FR-16 row and the
+    round-1 evidence below). Mirror drop/failure counters are not exported as Prometheus metrics.
   - Config reload counter, whole-config validation and fencing: done in code (3c, 3d); k8s smoke and Core 40/40 re-run green (3e).
   - 1k-route / 1k-Gateway soak and any multi-node or multi-arch run (only arm64 k3d was used).
   - Multi-arch image publishing and a real registry: the image is built locally (native arch) and imported into k3d.
   - Real cloud load-balancer addresses: Gateway `status.addresses` is the Service ClusterIP only.
-  - GRPCRoute/TLSRoute/TCPRoute, GAMMA/mesh profile, several GatewayClasses per controller.
+  - TLSRoute/TCPRoute, GAMMA/mesh profile, several GatewayClasses per controller.
   - `cargo audit` / `cargo deny` were run in the hardening round (0 vulnerabilities, 3 allowed unmaintained warnings through Pingora), not re-run in the final gate.
 - **Documented trust decisions** (not defects, by design):
   - Chunked bodies above `maxBodyBytes`: the gateway never forwards more than the limit and answers 413 while the response is not committed; if the upstream already answered (committed), the client may see that status and the stream is cut. `security_suite.py` `limits` asserts the bytes the upstream received.
@@ -339,13 +341,19 @@ sidecar after a restart; platform rollback and platform PUT leave slices untouch
 - A platform PUT that carries a tenant-tagged object is refused with 422, but when the tagged object also violates ownership the
   error is the ownership error on that route (`invalid_config`, field `routes[i]...`), not `tenant_objects_not_allowed`. Reported to
   the control-plane package; the e2e accepts either form.
-- Tenant token files are read when the admin server starts. A tenant added at runtime can be managed by the platform immediately, but
-  its own credential works only after the next start (the pilot restarts the gateway for that step and records the gap).
+- CLOSED (lane T): tenant tokens hot reload. A tenant added, changed or removed by a platform write, or a rotated token file, takes
+  effect on the next request with no restart; a removed tenant's token is 403 at once; changes are audited. Tests
+  `fr17_a_tenant_added_at_runtime_gets_a_working_token_without_restart`, `fr17_a_removed_tenants_token_stops_working_immediately`,
+  `fr17_a_rotated_token_file_replaces_the_old_token_at_once`, `fr17_an_unusable_token_file_fails_closed_and_recovers_when_fixed`
+  (`crates/ferrum-admin/tests/tenant_tokens.rs`); the pilot no longer restarts the gateway.
 
 ### 9.3 Gaps and residual risk (design section 13)
 
-- Client connection caps are not attributable to a tenant before routing; there is no per-tenant connection cap. Use a dedicated
-  listener or process for a tenant that needs one. Traffic that matches no route still consumes global permits.
+- Client connection caps are attributable to a tenant only on a **tenant-dedicated listener** (`listeners[].tenant` with
+  `maxConnections`, counted per listener at accept, before TLS and routing, with per-listener metrics; unit tests
+  `fr17_listener_cap_is_enforced_per_listener_before_the_global_cap` and friends, config tests `fr17_dedicated_listener_*`). On a
+  shared listener there is still no per-tenant connection cap, and traffic that matches no route still consumes global permits.
+  The proxy wiring of `tenant_listener.rs` is described in that module.
 - Shared process means logical isolation only: a parser, TLS or panic bug, CPU, memory and file descriptors are shared. Hostile
   tenants belong in separate processes or Gateways.
 - Platform-provisioned asset directories are checked at publish, not continuously (time-of-check to time-of-use); symlinks created
@@ -402,3 +410,80 @@ After freeing host disk (`cargo clean` of the 7.7 GB debug target, VM `fstrim`),
 | `tests/security/security_suite.py` | 5/5 consecutive runs pass |
 | `tests/k8s/run.sh` a-p (rebuilt image, controllers restarted) | passed=126 failed=0 |
 | Conformance v1.7.0 GATEWAY-HTTP (23 claimed features) | Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-112707.yaml`) |
+
+## 10. Round 1 of the v0.4 completeness work: HTTP extended features, GRPCRoute, tenant listeners (integration)
+
+| Item | Result |
+|---|---|
+| Workspace gate | fmt, clippy `--workspace --all-features --all-targets -D warnings` clean; `cargo test --workspace --all-features`: 682 passed, 0 failed |
+| Python suites (`target/debug/ferrum`) | standalone, health, failure, lifecycle, policy, retry, admin, admin_hardening, otel, tls_sni, v03_routes, pingora_smoke: pass; tenant_isolation 89, tenant_ssrf 39, tenant_pilot 37, tenant_security 87: pass; security_suite 3 consecutive passes |
+| Kubernetes smoke | `tests/k8s/run.sh` a-q `passed=136 failed=0` (q = GRPCRoute exact/prefix routing over h2c, status, regex rejected) |
+| Conformance baseline before claiming | GATEWAY-HTTP Core 40/0/0, Extended 24/0/0 (`ferrum-20261205-123920.yaml`) |
+| Conformance, 31 claimed features, run 1 | GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0; GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0 (`ferrum-20261205-125041.yaml`) |
+| Conformance, run 2 (consecutive) | same counts (`ferrum-20261205-125216.yaml`) |
+| Dedicated tenant listeners | `tenant_listener.rs` is wired into the accept path (per-listener cap before the global cap, `tenant_listener_*` metrics in the process and tenant-scoped bodies) |
+| GRPCRoute | lowered to HTTPRoute (`ferrum_gwapi::grpc`), h2c forced for its backends, GRPCRoute advertised in listener `supportedKinds` only when `GRPCRoute` is a supported feature, ReferenceGrant `from.kind` honours GRPCRoute |
+
+## 11. Round 2: independent-review fixes (2026-12-05)
+
+The independent review of section 10 returned 12 findings (4 medium, 8 low; no critical or high). Every CONFIRMED one was verified against the
+code and is fixed or, where a fix would change a conformance-claimed behaviour or is not possible with the Pingora hooks, recorded
+below with reasoning. The one PLAUSIBLE finding (low) was also fixed because it was cheap. No finding was rejected as invalid.
+
+### 11.1 Review-fix table
+
+| # | Sev | Finding | Disposition | Regression test |
+|---|---|---|---|---|
+| 1 | medium | Hot reload ignored changes to a dedicated listener's `tenant` / `maxConnections`; the admission caps built at startup stayed stale | **Fixed**: `Immutables::check` compares `tenant` and `max_connections`; such a reload is refused with `restart-required` (also a Kubernetes `restart-required` NACK, pods roll). Documented in configuration.md | `fr17_reload_cannot_change_a_dedicated_listener_cap_or_owner` (`ferrum-proxy` `plane::tests`) |
+| 2 | medium | The GRPCRoute marker was a user-controllable annotation trusted on every HTTPRoute (listener kinds, ReferenceGrant `from.kind`, forced h2c) | **Fixed**: `is_grpc` requires the lowered-name prefix as well as the annotation; the prefix contains `_`, which no Kubernetes object name can, so a user HTTPRoute can never qualify | `fr15_forged_lowered_annotation_on_an_httproute_is_ignored` |
+| 3 | medium | Lowered key `grpcroute.<name>` collided with a real HTTPRoute of that name (dedup dropped one, status written to the wrong object) | **Fixed**: lowered name is now `grpcroute_<name>` (cannot be a valid object name, so no collision; the controller's `grpc_origin` can only match lowered keys) | `fr15_lowered_key_cannot_collide_with_an_httproute_name`, existing `fr15_*` goldens and controller tests updated to the new key |
+| 4 | medium | `allowOrigins: ["*"]` + `allowCredentials: true` reflects any Origin with credentials | **Fixed for tenants**: refused for tenant routes (`FeatureNotPermitted`, `cors.allowCredentials`) in `route_policy_violation`. **Accepted for platform routes** and documented: the Gateway API conformance test `HTTPRouteCORS` (a claimed feature) exercises exactly that combination, so rejecting it everywhere would un-claim the feature. configuration.md carries the warning | `fr17_tenant_cors_wildcard_origin_with_credentials_is_refused` (`ferrum-config` `--test tenancy`) |
+| 5 | low | Every unknown bearer token ran a full table sync (one stat per file-backed tenant) under a mutex | **Fixed**: unknown-token syncs go through a token bucket (burst 16, one per 50 ms); platform-config changes and rotations seen through a known token are never limited; a rotated token is delayed at most one refill period during a flood | `fr17_unknown_token_syncs_are_rate_bounded` (unit), `fr17_a_flood_of_unknown_tokens_does_not_lock_out_a_rotated_token` |
+| 6 | low, PLAUSIBLE | On a failed read the fingerprint was taken after the read, so a file caught mid-rewrite stayed disabled | **Fixed**: the fingerprint is taken before the read, so a later rewrite changes it and the file is re-read. The remaining same-size, same-mtime-tick in-place rewrite window is inherent to stat-based change detection (atomic rename, as Kubernetes does, is unaffected) and is documented residual risk | existing `fr17_an_unusable_token_file_fails_closed_and_recovers_when_fixed`; the race itself has no deterministic trigger |
+| 7 | low | One process-wide pool of 64 mirror copies shared across tenants; mirrors not counted against tenant budgets | **Fixed**: each tenant has its own mirror semaphore (8 in flight, charged to the tenant owning the primary route); a copy over the tenant or the process bound is dropped, never queued. Mirrors still bypass the tenant `rate` and `maxInFlight` (documented) | `fr17_mirror_copies_are_budgeted_per_tenant` (`ferrum-proxy` lib) |
+| 8 | low | Gateway API retry uses `budgetPercent: 100` (budget effectively off), docs said retries stay bounded by it | **Documentation fixed** (configuration.md states the 4x amplification and that the backoff sleep holds the in-flight permit). Behaviour unchanged: it is the translation the conformance retry tests rely on | doc only |
+| 9 | low | `backendTimeoutMs` after response headers is enforced per read and at the next chunk; the 504 cannot change an already sent status | **Not changed, documented**: Pingora offers no hook to bound the total upstream body time after headers; the per-read timeout already equals the bound, so the overshoot is at most one read interval, and the cut is a reset. Conformance (`HTTPRouteBackendTimeout`) is unaffected | doc only |
+| 10 | low | CORS preflight answered before route authentication and route-level rate limit | **By design, documented**: browsers send no credentials on a preflight; tenant admission and the tenant rate limit still run first, and the backend never sees the request | doc only |
+| 11 | low | A tenant's `maxConnections` covers only its one capped dedicated listener | **Documented** (configuration.md): the cap is per listener; routing isolation on dedicated listeners is unaffected | doc only |
+| 12 | low | Stale FR-16 evidence in this file; ineffective temporary cargo settings; extra reports | **Fixed**: FR-15/16/17 rows rewritten with the final numbers; the temporary `.cargo/config.toml` lines are the lead's to restore (they were never edited by this round; cargo ignores `feature-unification` on this stable toolchain, the disk saving came from `--all-features` discipline); the two review conformance reports (130219, 130354) were moved out of the repo | n/a |
+
+### 11.2 Claims and re-verification
+
+The fixes touched GRPCRoute lowering (finding 2/3) and mirror dispatch (7), both claimed features. They stay claimed because two consecutive full
+default conformance runs passed again after the fixes (below). CORS, retry and backend timeout were not changed for platform routes.
+
+### 11.3 Results on the final tree
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | **689 passed, 0 failed** (682 + 7 new regression tests) |
+| Python suites with `target/debug/ferrum` | standalone, health, failure, lifecycle, policy, admin, admin_hardening, otel, retry, tls_sni, v03_routes, helm_ack_policy: rc=0; `pingora_smoke.py` rc=0 with `target/debug/examples/pingora_spike` (not with `ferrum`) |
+| Tenant and security suites | tenant_isolation 89, tenant_ssrf 39, tenant_security 87, tenant_pilot 37 all passed; `security_suite.py` passed 2 consecutive runs |
+| k8s smoke (rebuilt image, controllers restarted) | `tests/k8s/run.sh` a-q `passed=136 failed=0` |
+| Conformance run 1 | GATEWAY-HTTP Core 40/0/0, Extended 33/0/0; GATEWAY-GRPC Core 17/0/0, Extended 2/0/0 (`ferrum-20261205-132745.yaml`) |
+| Conformance run 2 (consecutive) | identical counts (`ferrum-20261205-132935.yaml`) |
+
+Reports `123920` (the pre-claim 24-feature baseline) and `125041`/`125216` (round-1 claim runs) are kept as history.
+
+### 11.4 Not done (carried forward)
+
+- No end-to-end test drives connections against a capped dedicated listener (unit tests of `tenant_listener` and the reload guard only).
+- Mirror drop/failure counters are not exported as Prometheus metrics; mirrors bypass tenant rate and `maxInFlight`.
+- A tenant's connection cap does not cover its other listeners.
+- Platform-authored CORS `*` with credentials is allowed (conformance requires it); tenants may not.
+- `backendTimeoutMs` after headers is not a hard total bound (finding 9).
+- Gateway API retry has no effective retry budget (finding 8).
+- The whole list in section 5 still applies (soak, Linux/amd64, benchmarks, supply chain, TLSRoute/TCPRoute, BackendTLSPolicy, ListenerSet, regex matches).
+
+### 11.5 Lead verification (independent re-run on the final tree)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | 689 passed, 0 failed (53 suites) |
+| Python suites (`target/debug/ferrum`) | standalone, health, failure, lifecycle, policy, retry, admin, admin_hardening, otel, tls_sni, v03_routes, helm_ack_policy: rc=0; tenant_isolation 89, tenant_ssrf 39, tenant_security 87, tenant_pilot 37; `security_suite.py` 2 consecutive passes; `pingora_smoke.py` (pingora_spike) rc=0 |
+| k8s smoke on the deployed image (built after the last source change, controllers restarted after the import) | `tests/k8s/run.sh` a-q `passed=136 failed=0` |
+| Conformance, two more consecutive full runs | GATEWAY-HTTP Core 40/0/0 + Extended 33/0/0; GATEWAY-GRPC Core 17/0/0 + Extended 2/0/0 (`ferrum-20261205-134029.yaml`, `ferrum-20261205-134204.yaml`) |
+| Claimed feature lists | `features.txt` = GatewayClass `status.supportedFeatures` = Helm `controller.supportedFeatures` (31 names) |

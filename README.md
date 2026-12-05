@@ -16,7 +16,8 @@ ferrum run config/examples/standalone-http.yaml        # SIGHUP reloads, SIGTERM
 
 Ferrum ships a Gateway API controller (`ferrum-controller`) and a Helm chart. The controller provisions one data-plane
 Deployment per `Gateway` and distributes compiled config through a per-Gateway Secret. It passes the Gateway API v1.7.0
-GATEWAY-HTTP Core conformance profile (no Extended features claimed). Design: [docs/v0.3-kubernetes-design.md](docs/v0.3-kubernetes-design.md).
+GATEWAY-HTTP Core and Extended (31 claimed features, including request mirror, CORS, retry and backend timeout) and
+GATEWAY-GRPC Core and Extended conformance profiles; the exact claim is `tests/conformance/features.txt`. Design: [docs/v0.3-kubernetes-design.md](docs/v0.3-kubernetes-design.md).
 Needs Docker, k3d, kubectl and helm.
 
 ```sh

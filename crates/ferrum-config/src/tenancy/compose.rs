@@ -735,6 +735,17 @@ fn check_route(
             "listener is not permitted for the tenant",
         ));
     }
+    if !crate::tenancy::policy::listener_dedication_allows(
+        env.config,
+        &route.listener,
+        Some(&tenant.id),
+    ) {
+        return Err(viol(
+            ExclusionReason::ListenerNotPermitted,
+            format!("{field}.listener"),
+            "listener is dedicated to another tenant",
+        ));
+    }
     if let Some(v) = route_policy_violation(route, tenant, &state.dest) {
         return Err(absolute(field, v));
     }
@@ -754,6 +765,13 @@ fn check_route(
             && let Some(backend) = q.backends.get_mut(index)
         {
             backend.upstream = Some(target);
+        } else if let Some(index) = name
+            .strip_prefix("mirrors[")
+            .and_then(|s| s.strip_suffix("].upstream"))
+            .and_then(|s| s.parse::<usize>().ok())
+            && let Some(mirror) = q.mirrors.get_mut(index)
+        {
+            mirror.upstream = target;
         }
     }
     crate::validate_route_fragment(&q, &|id| env.all_upstreams.contains(id)).map_err(|e| {

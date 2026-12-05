@@ -38,6 +38,14 @@ controller:
     - GatewayHTTPListenerIsolation
     - HTTPRouteBackendProtocolH2C
     - HTTPRouteBackendProtocolWebSocket
+    - HTTPRouteRequestMirror
+    - HTTPRouteRequestMultipleMirrors
+    - HTTPRouteRequestPercentageMirror
+    - HTTPRouteCORS
+    - HTTPRouteRetryCodes
+    - HTTPRouteRetryConnectionError
+    - HTTPRouteBackendTimeout
+    - GRPCRoute
     - GatewayInfrastructure
   logLevel: info
   resources:

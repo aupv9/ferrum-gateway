@@ -1,13 +1,16 @@
 //! Per-route runtime for the v0.3 route features: weighted backends, redirect and rewrite.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use ferrum_model::{PathModifier, RedirectScheme, Route, RouteRedirect, RouteRewrite};
 
-use crate::{SetupError, policy::Rules, tenant::TenantRuntime};
+use crate::{SetupError, cors::Cors, mirror::MirrorRuntime, policy::Rules, tenant::TenantRuntime};
 
 /// Upper bound for the precomputed schedule length; larger weight sums are scaled down.
 const MAX_SCHEDULE: u64 = 4096;
@@ -32,6 +35,12 @@ pub(crate) struct RouteRuntime {
     pub tenant: Option<Arc<TenantRuntime>>,
     /// Tenant-local part of the route id (tenant view of the metrics only).
     pub local_id: Option<String>,
+    /// `route.mirrors`: fire-and-forget copies of the request.
+    pub mirrors: Vec<MirrorRuntime>,
+    /// `route.cors`: preflight answers and response headers.
+    pub cors: Option<Cors>,
+    /// `route.backendTimeoutMs`: bound for each attempt to a backend.
+    pub backend_timeout: Option<Duration>,
 }
 
 impl RouteRuntime {
@@ -72,6 +81,9 @@ impl RouteRuntime {
             cursor: AtomicUsize::new(0),
             redirect: route.redirect.clone(),
             rewrite: route.rewrite.clone(),
+            mirrors: route.mirrors.iter().map(MirrorRuntime::compile).collect(),
+            cors: route.cors.as_ref().map(Cors::compile),
+            backend_timeout: route.backend_timeout_ms.map(Duration::from_millis),
             prefix,
             local_id: tenant.as_ref().map(|_| {
                 ferrum_tenancy::split_qualified(&route.id)

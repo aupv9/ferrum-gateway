@@ -1518,9 +1518,11 @@ async fn f029_remove_tenants_guard_and_platform_path_rules() {
             .status,
         404
     );
+    // Token hot reload: the removed tenant's token is dead at once (403), not merely scoped to
+    // a tenant that is gone (it used to be 404 while tokens were fixed at start-up).
     assert_eq!(
         env.acme("GET", "/v1/tenants/acme", None, "").await.status,
-        404
+        403
     );
     // An empty tenant needs no list.
     let mut without_globex = without_acme.clone();

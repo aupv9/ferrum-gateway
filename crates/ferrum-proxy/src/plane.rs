@@ -32,7 +32,9 @@ pub(crate) struct Immutables {
 
 impl Immutables {
     pub(crate) fn check(&self, config: &Config) -> Result<(), SetupError> {
-        // Only the listener set and each listener's bind address and protocol are immutable.
+        // The listener set and each listener's bind address, protocol, dedicated tenant and
+        // connection cap are immutable: the per-listener admission semaphores are built once at
+        // startup, so a changed cap or owner would be accepted but never enforced.
         // TLS material (certificates, hosts, strictSni) is recompiled and swapped live.
         let same_shape = config.listeners.len() == self.listeners.len()
             && config.listeners.iter().all(|candidate| {
@@ -40,10 +42,12 @@ impl Immutables {
                     current.name == candidate.name
                         && current.bind == candidate.bind
                         && current.protocol == candidate.protocol
+                        && current.tenant == candidate.tenant
+                        && current.max_connections == candidate.max_connections
                 })
             });
         if !same_shape {
-            return Err("listener name, bind or protocol changed; restart the process".into());
+            return Err("listener name, bind, protocol, tenant or maxConnections changed; restart the process".into());
         }
         if config.limits.max_in_flight != self.max_in_flight {
             return Err("limits.maxInFlight changed; restart the process".into());
@@ -65,6 +69,7 @@ pub(crate) struct PlaneInner {
     pub readiness: Arc<Readiness>,
     pub counters: Arc<Counters>,
     pub tls: TlsState,
+    pub dedicated: Arc<crate::tenant_listener::TenantListeners>,
 }
 
 /// Cloneable handle that `ferrum_proxy::run` fills in once the data plane exists.
@@ -223,7 +228,9 @@ impl ProxyPlane {
         if let Some(tenants) = inner.revisions.current().value.tenants.as_ref() {
             tenants.refresh_gauges(&inner.metrics);
         }
-        inner.metrics.render_prometheus_for_tenant(tenant)
+        let mut body = inner.metrics.render_prometheus_for_tenant(tenant);
+        body.push_str(&inner.dedicated.render_for_tenant(tenant));
+        body
     }
 
     /// Report how many objects of `kind` (`route`, `upstream`, `certificate`, `slice`) the
@@ -244,7 +251,12 @@ impl ProxyPlane {
     /// Prometheus text for the admin `/metrics` endpoint (same body as the operations port).
     pub fn render_metrics(&self) -> String {
         self.inner.get().map_or_else(String::new, |inner| {
-            render_metrics(&inner.metrics, &inner.revisions, &inner.counters)
+            render_metrics(
+                &inner.metrics,
+                &inner.revisions,
+                &inner.counters,
+                &inner.dedicated,
+            )
         })
     }
 }
@@ -277,5 +289,41 @@ pub(crate) struct ExtensionService {
 impl BackgroundService for ExtensionService {
     async fn start(&self, shutdown: ShutdownWatch) {
         self.extension.run(self.plane.clone(), shutdown).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(cap: &str, tenant: &str) -> Config {
+        let yaml = format!(
+            "apiVersion: ferrum.io/v1alpha1\nlisteners:\n  - {{name: a, bind: '127.0.0.1:18081', protocol: http{tenant}{cap}}}\ntenancy:\n  tenants:\n    - {{id: acme, hosts: [acme.example.com], listeners: [a]}}\n    - {{id: globex, hosts: [globex.example.com]}}\nupstreams: []\nroutes: []\n"
+        );
+        ferrum_config::parse(yaml.as_bytes()).expect("config")
+    }
+
+    fn immutables(c: &Config) -> Immutables {
+        Immutables {
+            listeners: c.listeners.clone(),
+            max_in_flight: c.limits.max_in_flight,
+            max_connections: c.limits.max_connections,
+        }
+    }
+
+    #[test]
+    fn fr17_reload_cannot_change_a_dedicated_listener_cap_or_owner() {
+        let base = cfg(", maxConnections: 2", ", tenant: acme");
+        let im = immutables(&base);
+        assert!(im.check(&base).is_ok());
+        for changed in [
+            cfg(", maxConnections: 5", ", tenant: acme"),
+            cfg("", ", tenant: acme"),
+            // Dedicated listener turned into a shared one (owner dropped).
+            cfg("", ""),
+        ] {
+            let e = im.check(&changed).expect_err("must require a restart");
+            assert!(e.to_string().contains("restart"), "{e}");
+        }
     }
 }

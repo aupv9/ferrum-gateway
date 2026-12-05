@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ferrum_gwapi::grpc::{self, GRPCRoute};
 use ferrum_gwapi::{
     ClusterView, Dependencies, EndpointSlice, Gateway, GatewayClass, HTTPRoute, ObjectKey,
     ReferenceGrant, SecretLookup, Service, TlsSecret,
@@ -89,6 +90,7 @@ pub struct Stores {
     pub classes: Store<GatewayClass>,
     pub gateways: Store<Gateway>,
     pub routes: Store<HTTPRoute>,
+    pub grpc_routes: Store<GRPCRoute>,
     pub grants: Store<ReferenceGrant>,
     pub services: Store<Service>,
     pub slices: Store<EndpointSlice>,
@@ -102,6 +104,7 @@ pub struct Writers {
     pub classes: reflector::store::Writer<GatewayClass>,
     pub gateways: reflector::store::Writer<Gateway>,
     pub routes: reflector::store::Writer<HTTPRoute>,
+    pub grpc_routes: reflector::store::Writer<GRPCRoute>,
     pub grants: reflector::store::Writer<ReferenceGrant>,
     pub services: reflector::store::Writer<Service>,
     pub slices: reflector::store::Writer<EndpointSlice>,
@@ -116,6 +119,7 @@ impl Stores {
         let (classes, wc) = reflector::store();
         let (gateways, wg) = reflector::store();
         let (routes, wr) = reflector::store();
+        let (grpc_routes, wgr_) = reflector::store();
         let (grants, wgr) = reflector::store();
         let (services, ws) = reflector::store();
         let (slices, wsl) = reflector::store();
@@ -128,6 +132,7 @@ impl Stores {
                 classes,
                 gateways,
                 routes,
+                grpc_routes,
                 grants,
                 services,
                 slices,
@@ -140,6 +145,7 @@ impl Stores {
                 classes: wc,
                 gateways: wg,
                 routes: wr,
+                grpc_routes: wgr_,
                 grants: wgr,
                 services: ws,
                 slices: wsl,
@@ -163,6 +169,21 @@ impl Stores {
     pub fn route(&self, k: &ObjectKey) -> Option<Arc<HTTPRoute>> {
         self.routes
             .get(&ObjectRef::<HTTPRoute>::new(&k.name).within(&k.namespace))
+    }
+
+    pub fn grpc_route(&self, k: &ObjectKey) -> Option<Arc<GRPCRoute>> {
+        self.grpc_routes
+            .get(&ObjectRef::<GRPCRoute>::new(&k.name).within(&k.namespace))
+    }
+
+    /// Every GRPCRoute, lowered to the HTTPRoute model (see `ferrum_gwapi::grpc`). A route that
+    /// cannot be lowered (never for a CRD-valid object) is logged and skipped.
+    pub fn lowered_grpc_routes(&self) -> Vec<Arc<HTTPRoute>> {
+        let (lowered, failed) = grpc::translate_grpc_routes(&self.grpc_routes.state());
+        for (key, why) in failed {
+            tracing::warn!(route = %format!("{}/{}", key.namespace, key.name), error = %why, "GRPCRoute cannot be translated");
+        }
+        lowered
     }
 
     pub fn service(&self, k: &ObjectKey) -> Option<Arc<Service>> {
@@ -463,6 +484,28 @@ impl Events {
         self.mark_gateways(parents);
     }
 
+    /// A GRPCRoute event: tracked under the key of its lowered HTTPRoute form, so the route
+    /// index, generation bookkeeping and status keys never collide with an HTTPRoute of the same name.
+    pub fn grpc_route(&self, r: &GRPCRoute, deleted: bool) {
+        let origin = key_of(r);
+        let key = grpc::lowered_key(&origin);
+        if deleted {
+            self.forget_generation(Kind::GrpcRoute, &key);
+            let prev = self.index.forget_route(&key);
+            self.mark_gateways(prev);
+            return;
+        }
+        if !self.generation_changed(Kind::GrpcRoute, &key, r.metadata.generation) {
+            return;
+        }
+        let parents = match grpc::lower_grpc_route(r) {
+            Ok(lowered) => route_parent_gateways(&lowered),
+            Err(_) => BTreeSet::new(),
+        };
+        let prev = self.index.swap_route_parents(&key, parents);
+        self.mark_gateways(prev);
+    }
+
     pub fn grant(&self, g: &ReferenceGrant) {
         let ns = g.namespace().unwrap_or_default();
         self.mark_gateways(self.index.gateways_for_grant_namespace(&ns));
@@ -609,6 +652,7 @@ async fn drive<K, S>(
     stream: S,
     synced: Arc<Synced>,
     events: Arc<Events>,
+    optional: bool,
     h: impl Fn(Ev<'_, K>),
 ) where
     S: Stream<Item = watcher::Result<Event<K>>>,
@@ -629,10 +673,49 @@ async fn drive<K, S>(
                 events.all();
             }
             Ok(Event::Init) | Ok(Event::InitApply(_)) => {}
-            Err(e) => tracing::warn!(watcher = name, error = %e, "watch error, retrying"),
+            Err(e) => {
+                // An optional kind whose CRD is not installed (404 on the initial list) must not
+                // keep the controller unready forever; it is retried with backoff and starts
+                // working (and dirties every Gateway) as soon as the CRD appears.
+                if optional && first_sync && is_not_found(&e) {
+                    first_sync = false;
+                    synced.mark_done();
+                    tracing::warn!(
+                        watcher = name,
+                        "CRD not installed; the kind is ignored until it is"
+                    );
+                } else {
+                    tracing::warn!(watcher = name, error = %e, "watch error, retrying");
+                }
+            }
         }
     }
     tracing::error!(watcher = name, "watch stream ended");
+}
+
+fn is_not_found(e: &watcher::Error) -> bool {
+    matches!(
+        e,
+        watcher::Error::InitialListFailed(kube::Error::Api(status)) if status.code == 404
+    )
+}
+
+/// Like [`spawn_watch`] for a kind whose CRD may be absent (GRPCRoute on a cluster that installed
+/// an older or partial Gateway API bundle).
+#[allow(clippy::too_many_arguments)]
+fn spawn_watch_optional<K>(
+    name: &'static str,
+    api: Api<K>,
+    cfg: watcher::Config,
+    writer: Option<reflector::store::Writer<K>>,
+    synced: &Arc<Synced>,
+    events: &Arc<Events>,
+    h: impl Fn(Ev<'_, K>) + Send + 'static,
+) where
+    K: Resource + Clone + DeserializeOwned + Debug + Send + Sync + 'static,
+    K::DynamicType: Default + Eq + Hash + Clone,
+{
+    spawn_watch_inner(name, api, cfg, writer, synced, events, true, h);
 }
 
 /// Spawns one informer. `writer` is `Some` when the objects are kept in a store.
@@ -649,13 +732,30 @@ fn spawn_watch<K>(
     K: Resource + Clone + DeserializeOwned + Debug + Send + Sync + 'static,
     K::DynamicType: Default + Eq + Hash + Clone,
 {
+    spawn_watch_inner(name, api, cfg, writer, synced, events, false, h);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_watch_inner<K>(
+    name: &'static str,
+    api: Api<K>,
+    cfg: watcher::Config,
+    writer: Option<reflector::store::Writer<K>>,
+    synced: &Arc<Synced>,
+    events: &Arc<Events>,
+    optional: bool,
+    h: impl Fn(Ev<'_, K>) + Send + 'static,
+) where
+    K: Resource + Clone + DeserializeOwned + Debug + Send + Sync + 'static,
+    K::DynamicType: Default + Eq + Hash + Clone,
+{
     synced.register();
     let (synced, events) = (synced.clone(), events.clone());
     let stream = watcher::watcher(api, cfg).default_backoff();
     tokio::spawn(async move {
         match writer {
-            Some(w) => drive(name, reflect_fn(w, stream), synced, events, h).await,
-            None => drive(name, stream, synced, events, h).await,
+            Some(w) => drive(name, reflect_fn(w, stream), synced, events, optional, h).await,
+            None => drive(name, stream, synced, events, optional, h).await,
         }
     });
 }
@@ -713,6 +813,21 @@ pub fn spawn_watchers(
             move |e| match e {
                 Ev::Apply(o) => ev.route(o, false),
                 Ev::Delete(o) => ev.route(o, true),
+            }
+        },
+    );
+    spawn_watch_optional(
+        "grpcroutes",
+        Api::<GRPCRoute>::all(c.clone()),
+        all.clone(),
+        Some(writers.grpc_routes),
+        synced,
+        events,
+        {
+            let ev = ev.clone();
+            move |e| match e {
+                Ev::Apply(o) => ev.grpc_route(o, false),
+                Ev::Delete(o) => ev.grpc_route(o, true),
             }
         },
     );
@@ -1112,6 +1227,12 @@ impl ClusterView for StoreView {
             .into_iter()
             .filter(|r| route_parent_gateways(r).contains(gw))
             .collect();
+        v.extend(
+            self.stores
+                .lowered_grpc_routes()
+                .into_iter()
+                .filter(|r| route_parent_gateways(r).contains(gw)),
+        );
         v.sort_by_key(|r| key_of(r.as_ref()));
         v
     }
@@ -1256,6 +1377,38 @@ mod tests {
         q.next().await;
         ev.route(&r2, false);
         assert_eq!(q.len(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fr15_grpcroute_events_dirty_parents_and_lowered_routes_join_the_view() {
+        let (stores, mut w, ev, q, _i) = setup();
+        let g: GRPCRoute = obj(json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
+            "metadata": {"namespace": "a", "name": "r", "generation": 1},
+            "spec": {"parentRefs": [{"name": "g1"}],
+                     "rules": [{"matches": [{"method": {"service": "p.S", "method": "M"}}]}]}
+        }));
+        ev.grpc_route(&g, false);
+        let first = q.next().await;
+        assert_eq!(first, gw_key("a", "g1"));
+        q.done(&first, true);
+        // an HTTPRoute of the same name does not share generation bookkeeping or the route index
+        ev.route(&route("a", "r", json!([{"name": "g2"}]), 1), false);
+        let second = q.next().await;
+        assert_eq!(second, gw_key("a", "g2"));
+        q.done(&second, true);
+        put(&mut w.grpc_routes, g.clone());
+        let view = StoreView::new(stores.clone(), Arc::new(SecretCache::default()));
+        let seen = view.routes_for_gateway(&object_key(Some("a"), "g1"));
+        assert_eq!(seen.len(), 1);
+        assert!(grpc::is_grpc(&seen[0]));
+        assert_eq!(seen[0].metadata.name.as_deref(), Some("grpcroute_r"));
+        assert!(
+            view.routes_for_gateway(&object_key(Some("a"), "g2"))
+                .is_empty()
+        );
+        ev.grpc_route(&g, true);
+        assert_eq!(q.next().await, gw_key("a", "g1"));
     }
 
     #[tokio::test(start_paused = true)]

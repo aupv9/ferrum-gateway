@@ -1868,3 +1868,170 @@ fn fr17_shipped_examples_are_valid() {
     let composed = compose(&config, &slices, &ctx).expect("strict compose of the example");
     assert_eq!(composed.statuses["acme"].usage.routes, 2);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Dedicated listeners (listeners[].tenant, listeners[].maxConnections)
+// ---------------------------------------------------------------------------------------------
+
+fn dedicated(fx: &mut Fx, max_connections: Option<usize>) {
+    fx.base.listeners.push(ferrum_model::Listener {
+        name: "ded".into(),
+        bind: "127.0.0.1:18081".parse().unwrap(),
+        protocol: ferrum_model::ListenerProtocol::Http,
+        tls: None,
+        tenant: Some("acme".into()),
+        max_connections,
+    });
+    fx.tenant_mut("acme").listeners.push("ded".into());
+}
+
+#[test]
+fn fr17_dedicated_listener_validation() {
+    let mut fx = Fx::new();
+    dedicated(&mut fx, Some(50));
+    assert!(validate_tenancy(&fx.base).is_ok());
+
+    // Unknown owner, owner not listing it, another tenant also listing it.
+    let mut bad = Fx::new();
+    dedicated(&mut bad, None);
+    bad.base.listeners[2].tenant = Some("nobody".into());
+    assert_eq!(
+        validate_tenancy(&bad.base).unwrap_err().field(),
+        "listeners[2].tenant"
+    );
+    let mut bad = Fx::new();
+    dedicated(&mut bad, None);
+    bad.tenant_mut("acme").listeners.retain(|l| l != "ded");
+    assert_eq!(
+        validate_tenancy(&bad.base).unwrap_err().field(),
+        "listeners[2].tenant"
+    );
+    let mut bad = Fx::new();
+    dedicated(&mut bad, None);
+    bad.tenant_mut("globex").listeners.push("ded".into());
+    assert_eq!(
+        validate_tenancy(&bad.base).unwrap_err().field(),
+        "listeners[2].tenant"
+    );
+
+    // maxConnections: needs a tenant, bounded by limits.maxConnections, one per tenant.
+    for cap in [0usize, 10_001] {
+        let mut bad = Fx::new();
+        dedicated(&mut bad, Some(cap));
+        assert_eq!(
+            validate_tenancy(&bad.base).unwrap_err().field(),
+            "listeners[2].maxConnections"
+        );
+    }
+    let mut bad = Fx::new();
+    bad.base.listeners[0].max_connections = Some(5);
+    assert_eq!(
+        validate_tenancy(&bad.base).unwrap_err().field(),
+        "listeners[0].maxConnections"
+    );
+    let mut bad = Fx::new();
+    dedicated(&mut bad, Some(5));
+    let mut second = bad.base.listeners[2].clone();
+    second.name = "ded2".into();
+    second.bind = "127.0.0.1:18082".parse().unwrap();
+    bad.base.listeners.push(second);
+    bad.tenant_mut("acme").listeners.push("ded2".into());
+    assert_eq!(
+        validate_tenancy(&bad.base).unwrap_err().field(),
+        "listeners[3].maxConnections"
+    );
+}
+
+#[test]
+fn fr17_dedicated_listener_refuses_platform_and_other_tenant_routes() {
+    let mut fx = Fx::new();
+    dedicated(&mut fx, None);
+    // Positive control: the owner attaches.
+    let ok = fx.compose(&acme_basic(
+        "  - {id: r, listener: ded, host: acme.example.com, pathPrefix: /, upstream: api}\n",
+    ));
+    assert!(excluded(&ok, "acme").is_empty());
+    assert_eq!(route_ids(&ok), ["platform-health", "acme/r"]);
+    assert!(verify_composed(&ok.config, &[]).is_ok());
+
+    // A platform route may not attach.
+    let mut platform = Fx::new();
+    dedicated(&mut platform, None);
+    platform.base.routes[0].listener = "ded".into();
+    assert_eq!(
+        validate_tenancy(&platform.base).unwrap_err().field(),
+        "routes[0].listener"
+    );
+
+    // Another tenant is refused at compose (not permitted) and by verify_composed.
+    let mut other = Fx::new();
+    dedicated(&mut other, None);
+    let c = other.compose(&one(
+        "globex",
+        "upstreams:\n  - {id: u, endpoints: [{address: '10.30.1.1:8080', weight: 1}]}\nroutes:\n  - {id: r, listener: ded, host: globex.example.com, pathPrefix: /, upstream: u}\n",
+    ));
+    assert_eq!(
+        reasons(&c, "globex"),
+        [(ObjectKind::Route, "r".into(), R::ListenerNotPermitted)]
+    );
+    let mut tampered = ok.config.clone();
+    tampered.routes[1].tenant = Some("globex".into());
+    assert!(verify_composed(&tampered, &[]).is_err());
+}
+
+#[test]
+fn fr17_dedicated_listener_fields_require_tenancy() {
+    let yaml = "apiVersion: ferrum.io/v1alpha1\nlisteners:\n  - {name: a, bind: '127.0.0.1:18090', protocol: http, tenant: acme}\nroutes: []\nupstreams: []\n";
+    let error = parse(yaml.as_bytes()).unwrap_err();
+    assert_eq!(error.field(), "listeners[0].tenant");
+    let yaml = yaml.replace("tenant: acme", "maxConnections: 5");
+    let error = parse(yaml.as_bytes()).unwrap_err();
+    assert_eq!(error.field(), "listeners[0].maxConnections");
+}
+
+#[test]
+fn fr17_mirror_targets_resolve_and_obey_grants() {
+    let fx = Fx::new();
+    let c = fx.compose(&acme_basic(
+        "  - {id: ok, listener: web, host: acme.example.com, pathPrefix: /a, upstream: api, mirrors: [{upstream: api, percent: 10}], backendTimeoutMs: 1000}\n  - {id: bad, listener: web, host: acme.example.com, pathPrefix: /b, upstream: api, mirrors: [{upstream: 'platform/shared'}]}\n  - {id: slow, listener: web, host: acme.example.com, pathPrefix: /c, upstream: api, backendTimeoutMs: 3600000}\n",
+    ));
+    let ok = c.config.routes.iter().find(|r| r.id == "acme/ok").unwrap();
+    assert_eq!(ok.mirrors[0].upstream, "acme/api");
+    let denied: Vec<_> = excluded(&c, "acme")
+        .iter()
+        .map(|e| (e.id.as_str(), e.reason))
+        .collect();
+    assert_eq!(
+        denied,
+        [("bad", R::RefNotPermitted), ("slow", R::QuotaExceeded)]
+    );
+}
+
+// Review fix: a tenant route may not reflect any Origin with credentials.
+#[test]
+fn fr17_tenant_cors_wildcard_origin_with_credentials_is_refused() {
+    let fx = Fx::new();
+    let route = |id: &str, cors: &str| {
+        format!(
+            "  - {{id: {id}, listener: web, host: acme.example.com, pathPrefix: /{id}, upstream: api, cors: {cors}}}\n"
+        )
+    };
+    let routes = [
+        route("bad", "{allowOrigins: ['*'], allowCredentials: true}"),
+        route("anon", "{allowOrigins: ['*']}"),
+        route(
+            "named",
+            "{allowOrigins: ['https://app.example.com'], allowCredentials: true}",
+        ),
+    ]
+    .concat();
+    let c = fx.compose(&acme_basic(&routes));
+    assert_eq!(
+        reasons(&c, "acme"),
+        [(ObjectKind::Route, "bad".into(), R::FeatureNotPermitted)]
+    );
+    assert_eq!(
+        route_ids(&c),
+        ["platform-health", "acme/anon", "acme/named"]
+    );
+}
