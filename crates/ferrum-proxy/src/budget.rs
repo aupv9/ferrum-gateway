@@ -1,14 +1,15 @@
 //! Connection-level resource budgets, deadlines and readiness (v0.1 release blockers 1-4).
 //!
 //! Pingora offers no hook to bound header arrival time or to cancel a whole exchange, so the
-//! accept loop owns a std clone of every admitted socket. A per-connection monitor and a
-//! per-request watchdog use it to `shutdown(2)` the socket when a monotonic deadline passes.
-//! That unblocks any stalled read or write regardless of protocol (H1, H2, TLS).
+//! accept loop wraps every admitted socket in a killable stream (`killable.rs`). A
+//! per-connection monitor and a per-request watchdog trip its kill switch when a monotonic
+//! deadline passes. That fails any stalled read or write regardless of protocol (H1, H2, TLS)
+//! and the session then drops the one socket (F-040: no second descriptor per connection).
 
 use std::{
     collections::HashMap,
     env,
-    net::{Shutdown, SocketAddr, TcpStream},
+    net::SocketAddr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -18,7 +19,7 @@ use std::{
 
 use tokio::{task::JoinHandle, time::sleep};
 
-use crate::SetupError;
+use crate::{SetupError, killable::KillSwitch};
 
 /// Deployment-facing timing knobs, read once at startup from the environment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +86,35 @@ impl Options {
             )?,
         })
     }
+}
+
+/// Upstream idle-connection pool bound per listener (`FERRUM_UPSTREAM_POOL_SIZE`, 1..=65535).
+///
+/// Pingora keeps one LRU of idle upstream connections per listener. A burst of concurrent
+/// requests wider than the pool opens that many upstream connections and then closes the
+/// surplus, and every connection the gateway closes leaves a TIME_WAIT entry on its side. At
+/// 100k client connections the churn (a pool of 128 against bursts of thousands) filled the
+/// ephemeral port space and the kernel's `connect()` port search took over the CPU (F-041).
+pub(crate) fn upstream_pool_size() -> Result<usize, SetupError> {
+    parse_pool_size(env::var_os("FERRUM_UPSTREAM_POOL_SIZE").as_deref())
+}
+
+pub(crate) const DEFAULT_UPSTREAM_POOL_SIZE: usize = 1024;
+
+fn parse_pool_size(value: Option<&std::ffi::OsStr>) -> Result<usize, SetupError> {
+    const NAME: &str = "FERRUM_UPSTREAM_POOL_SIZE";
+    let Some(value) = value else {
+        return Ok(DEFAULT_UPSTREAM_POOL_SIZE);
+    };
+    let parsed: usize = value
+        .to_str()
+        .ok_or_else(|| format!("{NAME} must be UTF-8"))?
+        .parse()
+        .map_err(|_| format!("{NAME} must be an integer number of connections"))?;
+    if !(1..=65_535).contains(&parsed) {
+        return Err(format!("{NAME} must be between 1 and 65535").into());
+    }
+    Ok(parsed)
 }
 
 fn millis(name: &str, default: Duration, min: u64, max: u64) -> Result<Duration, SetupError> {
@@ -204,17 +234,17 @@ pub(crate) struct ConnState {
     idle_since_ms: AtomicU64,
     active: AtomicUsize,
     seen_request: AtomicBool,
-    killer: TcpStream,
+    switch: Arc<KillSwitch>,
 }
 
 impl ConnState {
-    pub(crate) fn new(killer: TcpStream) -> Self {
+    pub(crate) fn new(switch: Arc<KillSwitch>) -> Self {
         Self {
             origin: Instant::now(),
             idle_since_ms: AtomicU64::new(0),
             active: AtomicUsize::new(0),
             seen_request: AtomicBool::new(false),
-            killer,
+            switch,
         }
     }
 
@@ -233,9 +263,10 @@ impl ConnState {
         self.active.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Close both directions of the socket; any pending read or write then completes.
+    /// Fail every pending and future read or write of the connection; its session then ends
+    /// and drops the socket.
     pub(crate) fn kill(&self) {
-        let _ = self.killer.shutdown(Shutdown::Both);
+        self.switch.kill();
     }
 
     fn idle_for(&self) -> Duration {
@@ -301,6 +332,11 @@ impl Registry {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().map_or(0, |map| map.len())
+    }
+
     pub(crate) fn get(&self, peer: &SocketAddr) -> Option<Arc<ConnState>> {
         self.0.lock().ok()?.get(peer).cloned()
     }
@@ -348,6 +384,18 @@ mod tests {
     }
 
     #[test]
+    fn f041_upstream_pool_size_default_and_bounds() {
+        use std::ffi::OsStr;
+        assert_eq!(parse_pool_size(None).unwrap(), DEFAULT_UPSTREAM_POOL_SIZE);
+        assert_eq!(parse_pool_size(Some(OsStr::new("2048"))).unwrap(), 2048);
+        assert_eq!(parse_pool_size(Some(OsStr::new("1"))).unwrap(), 1);
+        assert_eq!(parse_pool_size(Some(OsStr::new("65535"))).unwrap(), 65_535);
+        for bad in ["0", "65536", "-1", "many", ""] {
+            assert!(parse_pool_size(Some(OsStr::new(bad))).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn options_reject_out_of_range_values() {
         assert_eq!(
             millis("FERRUM_TEST_UNSET_KNOB", Duration::from_secs(3), 1, 10).unwrap(),
@@ -359,9 +407,10 @@ mod tests {
     async fn monitor_closes_silent_connection() {
         // FR-8 / blocker 1: a connection with no request is closed after the header budget.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (_server, _) = listener.accept().unwrap();
-        let state = Arc::new(ConnState::new(client.try_clone().unwrap()));
+        let switch = Arc::new(KillSwitch::default());
+        let state = Arc::new(ConnState::new(switch.clone()));
         let counters = Arc::new(Counters::default());
         let options = Options {
             header_timeout: Duration::from_millis(50),
@@ -369,17 +418,16 @@ mod tests {
         };
         monitor(state, options, counters.clone()).await;
         assert_eq!(counters.header_timeouts.load(Ordering::Relaxed), 1);
-        let mut byte = [0_u8; 1];
-        let read = std::io::Read::read(&mut &client, &mut byte);
-        assert!(matches!(read, Ok(0) | Err(_)));
+        assert!(switch.is_killed());
     }
 
     #[tokio::test]
     async fn active_request_defers_idle_close_and_watchdog_kills_stall() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (_server, _) = listener.accept().unwrap();
-        let state = Arc::new(ConnState::new(client.try_clone().unwrap()));
+        let switch = Arc::new(KillSwitch::default());
+        let state = Arc::new(ConnState::new(switch.clone()));
         let counters = Arc::new(Counters::default());
         let options = Options {
             header_timeout: Duration::from_millis(50),

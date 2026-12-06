@@ -17,12 +17,14 @@ Output: one JSON document on stdout (progress goes to stderr).
 """
 import argparse
 import asyncio
+import gc
 import json
 import multiprocessing as mp
 import os
 import resource
 import ssl
 import sys
+import heapq
 import time
 from array import array
 from collections import Counter, deque
@@ -45,6 +47,9 @@ def parse_args(argv=None):
     p.add_argument("--request-timeout", type=float, default=10)
     p.add_argument("--max-queue", type=int, default=50000, help="pending requests per process before skipping")
     p.add_argument("--connect-timeout", type=float, default=30)
+    p.add_argument("--no-gc-freeze", action="store_true",
+                   help="keep Python's cyclic GC running over the whole connection set (default: gc.collect + gc.freeze "
+                        "after the ramp, so a generation-2 pass over ~1e5 transports cannot stall the event loop)")
     p.add_argument("--touch-idle", type=float, default=0,
                    help="send an unmeasured request on any connection idle this many seconds (0 = off); keeps "
                         "connections alive under the gateway's DEFAULT keep-alive budget when the offered rate "
@@ -113,7 +118,12 @@ class Worker:
         self.a, self.idx, self.share, self.rate = a, idx, share, rate
         self.ports, self.host = ports, host
         self.loop = None
-        self.idle = deque()
+        self.idle = {}              # insertion-ordered set of idle connections (O(1) removal)
+        self.touch_heap = []        # (due, seq, conn): one entry per live connection
+        self.touch_seq = 0
+        self.touch_gap_max = 0.0    # longest idle time at the moment a connection was touched
+        self.stalls = array("f")      # event-loop overshoot samples above 50 ms, seconds
+        self.touch_late = 0         # touches issued later than touch_idle + 0.5 s
         self.pending = deque()
         self.busy = set()
         self.conns = set()
@@ -183,7 +193,7 @@ class Worker:
         if self.pending:
             self.send(conn, self.pending.popleft())
         else:
-            self.idle.append(conn)
+            self.idle[conn] = None
 
     def fail(self, conn, kind):
         self.kinds[kind] += 1
@@ -223,6 +233,8 @@ class Worker:
             return
         self.connect_ms.append((self.loop.time() - t0) * 1000)
         self.conns.add(conn)
+        if self.a.touch_idle > 0:
+            self.schedule_touch(conn, self.loop.time() + self.a.touch_idle)
         if not count:
             self.reconnects += 1
         self.send(conn, self.loop.time())  # prime request
@@ -261,7 +273,8 @@ class Worker:
             while nxt <= now and nxt < end:
                 conn = None
                 while self.idle:
-                    c = self.idle.popleft()
+                    c = next(iter(self.idle))
+                    del self.idle[c]
                     if not c.dead:
                         conn = c
                         break
@@ -274,22 +287,56 @@ class Worker:
                 nxt += interval
             await asyncio.sleep(max(0.0, min(nxt - self.loop.time(), 0.002)))
 
-    async def toucher(self):
-        """Keep otherwise idle connections inside the gateway's keep-alive budget (--touch-idle)."""
-        every = max(0.5, self.a.touch_idle / 4)
+    async def stall_monitor(self):
+        """Measure how late the event loop wakes a 10 ms timer: a generator stall shows up here."""
         while not self.stopping:
-            await asyncio.sleep(every)
+            t0 = self.loop.time()
+            await asyncio.sleep(0.01)
+            over = self.loop.time() - t0 - 0.01
+            if over > 0.05:
+                self.stalls.append(over)
+
+    def schedule_touch(self, conn, due):
+        self.touch_seq += 1
+        heapq.heappush(self.touch_heap, (due, self.touch_seq, conn))
+
+    async def toucher(self):
+        """Keep otherwise idle connections inside the gateway's keep-alive budget (--touch-idle).
+
+        One deadline per connection (last activity + touch_idle) in a heap, so touches are spread by
+        the connections' own activity instead of bursting from a periodic sweep, and the worst idle
+        time is touch_idle plus the timer granularity (a few tens of ms), not 1.25 x touch_idle.
+        """
+        limit = self.a.touch_idle
+        heap = self.touch_heap
+        while not self.stopping:
             now = self.loop.time()
-            keep = deque()
-            for c in self.idle:
-                if c.dead:
+            handled = 0
+            while heap and heap[0][0] <= now and handled < 2000:
+                _, _, c = heapq.heappop(heap)
+                handled += 1
+                if c.dead or c.tr is None:
                     continue
-                if now - c.last >= self.a.touch_idle and c.tr is not None:
+                due = c.last + limit
+                if due > now:
+                    self.schedule_touch(c, due)
+                elif c.intended is not None:
+                    self.schedule_touch(c, now + 1.0)   # request in flight: the sweeper owns it
+                else:
+                    self.idle.pop(c, None)
+                    gap = now - c.last
+                    if gap > self.touch_gap_max:
+                        self.touch_gap_max = gap
+                    if gap > limit + 0.5:
+                        self.touch_late += 1
                     c.touch = True
                     self.send(c, now)
-                else:
-                    keep.append(c)
-            self.idle = keep
+                    self.schedule_touch(c, now + limit)
+            if handled >= 2000:
+                await asyncio.sleep(0)
+                continue
+            wait = (heap[0][0] - now) if heap else 0.1
+            await asyncio.sleep(min(0.05, max(0.005, wait)))
 
     async def sweeper(self, end):
         while self.loop.time() < end + self.a.request_timeout:
@@ -305,8 +352,12 @@ class Worker:
     async def run(self, barrier):
         self.loop = asyncio.get_running_loop()
         touch_task = self.loop.create_task(self.toucher()) if self.a.touch_idle > 0 else None
+        stall_task = self.loop.create_task(self.stall_monitor())
         t_connect = self.loop.time()
         await self.connect_all()
+        if not self.a.no_gc_freeze:
+            gc.collect()
+            gc.freeze()
         connect_s = self.loop.time() - t_connect
         established = len(self.conns)
         # synchronise the measurement window across processes
@@ -335,6 +386,7 @@ class Worker:
         sweep.cancel()
         if touch_task:
             touch_task.cancel()
+        stall_task.cancel()
         # requests still pending at the end of the window never got a connection
         unserved = len(self.pending)
         return {
@@ -344,6 +396,7 @@ class Worker:
             "drops": self.drops, "reconnects": self.reconnects, "touches": self.touches,
             "lat": self.lat, "lag": self.lag, "prime_lat": self.prime_lat,
             "ok": dict(self.ok), "err": dict(self.err), "status": dict(self.status),
+            "stalls": self.stalls, "touch_gap_max": self.touch_gap_max, "touch_late": self.touch_late,
             "kinds": dict(self.kinds), "cpu_s": time.process_time(), "cpu_window_start": cpu0,
         }
 
@@ -415,7 +468,9 @@ def main():
     status, kinds, cfail = Counter(), Counter(), Counter()
     tot = Counter()
     cpu = 0.0
+    stalls = array("f")
     for r in results:
+        stalls.extend(r["stalls"])
         lat.extend(r["lat"]); lag.extend(r["lag"]); prime.extend(r["prime_lat"]); cms.extend(r["connect_ms"])
         ok.update(r["ok"]); err.update(r["err"]); status.update(r["status"])
         kinds.update(r["kinds"]); cfail.update(r["connect_fail"])
@@ -434,6 +489,8 @@ def main():
         "connections": {
             "target": a.conns, "established": tot["established"], "alive_at_end": tot["alive_at_end"],
             "connect_failures": dict(cfail), "dropped_while_open": tot["drops"], "keepalive_touches": tot["touches"],
+            "touch_gap_max_s": round(max(r["touch_gap_max"] for r in results), 3),
+            "touches_later_than_touch_idle_plus_0.5s": sum(r["touch_late"] for r in results),
             "connect_wall_s_max": round(max(r["connect_s"] for r in results), 2),
             "connect_ms": lat_stats(array("I", [int(x * 1000) for x in cms])),
             "prime_latency_ms": lat_stats(prime),
@@ -448,6 +505,8 @@ def main():
         "latency_ms": lat_stats(lat),
         "generator": {
             "dispatch_lag_ms": lat_stats(lag),
+            "event_loop_stalls_over_50ms": {"count": len(stalls), "max_ms": round(max(stalls, default=0) * 1000, 1),
+                                            "total_s": round(sum(stalls), 2)},
             "cpu_seconds_total": round(cpu, 2), "cores_available": n_cores, "wall_s": round(wall, 2),
             "cpu_utilisation_of_cores": round(cpu / wall / n_cores, 3) if wall else None,
             "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting",

@@ -430,6 +430,7 @@ impl Events {
                 p.apply(&cm, false);
             }
         }
+        self.index_listed_routes();
         for c in self.stores.classes.state() {
             self.queue.mark(Key::Class(c.name_any()));
         }
@@ -486,6 +487,30 @@ impl Events {
 
     /// A GRPCRoute event: tracked under the key of its lowered HTTPRoute form, so the route
     /// index, generation bookkeeping and status keys never collide with an HTTPRoute of the same name.
+    /// F-043: routes delivered by the initial list (after a controller restart or a leader change)
+    /// or a re-list arrive as `InitApply`, which does not reach `route`/`grpc_route`, so their
+    /// route-to-Gateway parents were never indexed. Deleting such a route then found no parent
+    /// Gateway to dirty and the deletion (and the slot it frees at the route cap) was only applied
+    /// by the next unrelated event. Called from `all()`, i.e. on every (re-)list, after the store
+    /// swap: records parents and generations exactly as an `Apply` event would.
+    fn index_listed_routes(&self) {
+        for r in self.stores.routes.state() {
+            let key = key_of(r.as_ref());
+            self.generation_changed(Kind::HttpRoute, &key, r.metadata.generation);
+            self.index
+                .swap_route_parents(&key, route_parent_gateways(&r));
+        }
+        for g in self.stores.grpc_routes.state() {
+            let key = grpc::lowered_key(&key_of(g.as_ref()));
+            self.generation_changed(Kind::GrpcRoute, &key, g.metadata.generation);
+            let parents = match grpc::lower_grpc_route(&g) {
+                Ok(lowered) => route_parent_gateways(&lowered),
+                Err(_) => BTreeSet::new(),
+            };
+            self.index.swap_route_parents(&key, parents);
+        }
+    }
+
     pub fn grpc_route(&self, r: &GRPCRoute, deleted: bool) {
         let origin = key_of(r);
         let key = grpc::lowered_key(&origin);
@@ -1401,6 +1426,38 @@ mod tests {
         q.next().await;
         ev.route(&r2, false);
         assert_eq!(q.len(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn f043_deleting_a_route_from_the_initial_list_dirties_its_gateway() {
+        // a restarted controller learns its routes from the initial list (no Apply event per route)
+        let (_s, mut w, ev, q, _i) = setup();
+        let r = route("a", "r", json!([{"name": "g1"}]), 1);
+        put(&mut w.routes, r.clone());
+        let g: GRPCRoute = obj(json!({
+            "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
+            "metadata": {"namespace": "a", "name": "gr", "generation": 1},
+            "spec": {"parentRefs": [{"name": "g2"}],
+                     "rules": [{"matches": [{"method": {"service": "p.S", "method": "M"}}]}]}
+        }));
+        put(&mut w.grpc_routes, g.clone());
+        ev.all(); // InitDone
+        while !q.is_empty() {
+            let k = q.next().await;
+            q.done(&k, true);
+        }
+        let wait = std::time::Duration::from_secs(5);
+        ev.route(&r, true);
+        let k = tokio::time::timeout(wait, q.next())
+            .await
+            .expect("deleting a listed HTTPRoute must dirty its Gateway");
+        assert_eq!(k, gw_key("a", "g1"));
+        q.done(&k, true);
+        ev.grpc_route(&g, true);
+        let k = tokio::time::timeout(wait, q.next())
+            .await
+            .expect("deleting a listed GRPCRoute must dirty its Gateway");
+        assert_eq!(k, gw_key("a", "g2"));
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,0 +1,2 @@
+scale up: gw=2,3 lg=0,1 up=4,5 lg_netns=bridge nofile=1048576
+binary from image ferrum-gateway:dev (sha256:e61434b832987dfeaa771b23c543171914e9c4039a19a41f60ee21b9b47bebf6); source commit NOT implied

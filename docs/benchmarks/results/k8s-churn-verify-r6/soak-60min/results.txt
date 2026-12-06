@@ -1,0 +1,18 @@
+verdict: PASS  (540000 requests over 3600.0 s = 150.0 req/s, window 5.0 s)
+  [ok] requests_to_removed_backend_after_window = 0   (threshold == 0 (sent >= 5.0s after the endpoint left the valid set))
+  [ok] max_removal_convergence_s = 0.2072911262512207   (threshold <= 5.0)
+  [ok] p99_addition_first_seen_s = 0.409   (threshold <= 5.0 (sampling-limited upper bound))
+  [ok] added_backends_never_seen = 0   (threshold == 0 (alive >= window yet never answered))
+  [ok] responses_from_unknown_backend = 0   (threshold == 0 (never in any valid set, or > 1.0s before the watch saw it))
+  [ok] unexplained_error_rate = 0.0   (threshold <= 0.001)
+  [ok] stale_attributable_error_rate = 0.0   (threshold <= 0.01)
+  [ok] service_request_rate_sufficient = ok   (threshold >= 1.0 req/s per Service)
+  [ok] churn_actions_failed = 0   (threshold == 0)
+  [ok] generator_lag_p99_ms = 1.9   (threshold < 250 (open loop held))
+  [ok] stale_connect_failures_after_window = 0   (threshold == 0 (upstream_connect_failures_total delta in a sample interval entirely after removal + 5.0s window of every dead address))
+  [ok] connect_failure_sampling_coverage = 1.0   (threshold >= 0.9 of the run covered by sample intervals <= 3 s)
+removal convergence s (all): {"n": 803, "min": 0.0, "p50": 0.06, "p90": 0.102, "p99": 0.14, "max": 0.207}
+addition first-seen s (all): {"n": 804, "min": 0.107, "p50": 0.171, "p90": 0.282, "p99": 0.409, "max": 0.508}
+errors: {} ; stale responses: {"total": 927, "by_age": {"<0.5s": 927}, "max_age_s": 0.207}
+connect failures (data plane counter): total {} ; in window {} ; straddling {} ; stale after window {} ; sample coverage 1.0 ; window coverage 0.549 ; counter resets 0
+actions: {"ready:off": 200, "ready:on": 199, "scale:": 399, "slice:add": 199, "slice:kill": 131, "slice:remove": 68}

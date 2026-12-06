@@ -19,6 +19,8 @@ Flags (environment variable in brackets):
   --lease-name <name>           Lease name [FERRUM_LEASE_NAME] (default ferrum-controller-leader)
   --data-plane-image <image>    Image of provisioned data planes [FERRUM_DATA_PLANE_IMAGE] (required)
   --default-replicas <n>        Data-plane replicas per Gateway [FERRUM_DEFAULT_REPLICAS] (default 2)
+  --data-plane-resources <json> Data-plane container resources, JSON object with requests and limits maps
+                                [FERRUM_DATA_PLANE_RESOURCES] (default requests cpu 25m memory 96Mi, no limit)
   --service-type <type>         ClusterIP | NodePort | LoadBalancer [FERRUM_SERVICE_TYPE] (default ClusterIP)
   --supported-features <list>   Comma separated, advertised in GatewayClass status
                                 [FERRUM_SUPPORTED_FEATURES] (default empty)
@@ -39,6 +41,8 @@ pub struct Config {
     pub lease_name: String,
     pub data_plane_image: String,
     pub default_replicas: i32,
+    /// Validated resources for the provisioned data-plane container; `None` = built-in default.
+    pub data_plane_resources: Option<serde_json::Value>,
     pub service_type: String,
     pub supported_features: Vec<String>,
     pub metrics_addr: SocketAddr,
@@ -90,6 +94,7 @@ const VALUE_FLAGS: &[&str] = &[
     "lease-name",
     "data-plane-image",
     "default-replicas",
+    "data-plane-resources",
     "service-type",
     "supported-features",
     "metrics-addr",
@@ -178,6 +183,14 @@ impl Config {
                 .ok_or_else(|| usage("--default-replicas must be 1..=100".into()))?,
             None => 2,
         };
+        let data_plane_resources = match get("data-plane-resources", "FERRUM_DATA_PLANE_RESOURCES")
+        {
+            Some(v) => Some(
+                crate::provision::parse_data_plane_resources(&v)
+                    .map_err(|e| usage(format!("--data-plane-resources: {e}")))?,
+            ),
+            None => None,
+        };
         let service_type =
             get("service-type", "FERRUM_SERVICE_TYPE").unwrap_or_else(|| "ClusterIP".into());
         if !["ClusterIP", "NodePort", "LoadBalancer"].contains(&service_type.as_str()) {
@@ -226,6 +239,7 @@ impl Config {
             lease_name,
             data_plane_image,
             default_replicas,
+            data_plane_resources,
             service_type,
             supported_features,
             metrics_addr,
@@ -293,6 +307,25 @@ mod tests {
         // bare --leader-election means true
         let c = Config::parse(&args(&["--leader-election"]), &env).expect("parse");
         assert!(c.leader_election);
+    }
+
+    #[test]
+    fn nfr_dp_resources_flag_is_validated() {
+        let ok = |v: &str| {
+            Config::parse(
+                &args(&["--data-plane-image", "i", "--data-plane-resources", v]),
+                &no_env,
+            )
+        };
+        let c = ok(r#"{"requests":{"memory":"128Mi"},"limits":{"memory":"256Mi"}}"#).expect("ok");
+        assert_eq!(
+            c.data_plane_resources.expect("set")["limits"]["memory"],
+            "256Mi"
+        );
+        let none = Config::parse(&args(&["--data-plane-image", "i"]), &no_env).expect("ok");
+        assert!(none.data_plane_resources.is_none());
+        assert!(ok("not json").is_err());
+        assert!(ok(r#"{"limits":{"memory":"64Mi"},"requests":{"memory":"128Mi"}}"#).is_err());
     }
 
     #[test]

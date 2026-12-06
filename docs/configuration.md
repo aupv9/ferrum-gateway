@@ -28,6 +28,7 @@ bad admin token, unrecoverable state) or abnormal runtime failure; **2** usage e
 | `FERRUM_METRICS_ADDR` | off | loopback `host:port` for `/healthz`, `/readyz`, `/metrics` |
 | `FERRUM_SHUTDOWN_GRACE_MS` | 30000 | single shutdown deadline (drain, then trace flush) |
 | `FERRUM_HEADER_TIMEOUT_MS`, `FERRUM_KEEPALIVE_TIMEOUT_MS`, `FERRUM_HANDSHAKE_TIMEOUT_MS`, `FERRUM_DEADLINE_KILL_GRACE_MS` | 10000, 30000, 5000, 1000 | connection budgets |
+| `FERRUM_UPSTREAM_POOL_SIZE` | 1024 | idle upstream connections kept per listener (1..65535); raised from Pingora's 128 to avoid connect/close churn and TIME_WAIT exhaustion at high connection counts (F-041) |
 
 ## Kubernetes mode (v0.3, FR-16)
 
@@ -177,6 +178,11 @@ plus optional policies applied in this order: JWT, rate limit, request header tr
   (HTTPRouteRetryCodes, HTTPRouteRetryConnectionError, HTTPRouteBackendTimeout) retry two or three times per
   request in quick succession. Every decision is counted in `retry_budget_total{result="allowed|exhausted"}`.
   The retry backoff sleep holds the request's in-flight permit.
+  Upstream connects that fail against an endpoint (before any retry decision) are counted in
+  `upstream_connect_failures_total{kind="refused|timeout|unreachable|other"}` (closed label set, no endpoint or route
+  label); a connect that fails on a local resource (descriptors, memory) is counted in `upstream_local_errors_total`
+  instead and never here. A retried request that eventually succeeds still shows its failed attempts, which makes a dead
+  endpoint visible even when clients only see 200.
 - `backendTimeoutMs` (positive; must not exceed `timeoutMs` when both are set; not with `redirect`): timeout of one
   attempt to a backend (Gateway API `timeouts.backendRequest`). `timeoutMs` keeps bounding the whole request.
   Limit: before response headers the attempt is cut exactly at the bound (504). After headers the bound is

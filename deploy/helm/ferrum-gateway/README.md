@@ -14,6 +14,7 @@ helm install ferrum deploy/helm/ferrum-gateway -n ferrum-system --create-namespa
 | `image.repository`, `image.tag`, `image.pullPolicy` | `ferrum-gateway`, `dev`, `IfNotPresent` | One image carries `ferrum` and `ferrum-controller` |
 | `dataPlane.image` | same as `image` | Image of provisioned data planes |
 | `dataPlane.replicas` | 2 | `--default-replicas` (conformance values use 1) |
+| `dataPlane.resources` | requests 25m / 96Mi, no limit | `--data-plane-resources` (JSON, validated; a change rolls every data-plane Deployment). Sizing formula in `values.yaml`. Per-Gateway override is not supported: `GatewayInfrastructure.parametersRef` is rejected (Accepted=False/InvalidParameters), so resources are chart-wide. `--set dataPlane.resources=null` omits the flag (controller built-in default); Helm merges maps, so drop a single default key with e.g. `--set dataPlane.resources.requests.cpu=null` |
 | `replicaCount` | 2 | Controller replicas (leader election via Lease `controller.leaseName`) |
 | `controller.debounceMs`, `leaderElection`, `logLevel`, `extraArgs` | 100, true, info | Controller flags |
 | `gatewayClass.create`, `name`, `controllerName` | true, `ferrum`, `ferrum.io/gateway-controller` | |

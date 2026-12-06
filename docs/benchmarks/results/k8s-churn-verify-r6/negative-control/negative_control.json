@@ -1,0 +1,23 @@
+{
+ "deployment": "ferrum-system/ferrum-controller",
+ "freeze_s": 60.0,
+ "original_replicas": 2,
+ "t_freeze_start": 1796557929.0,
+ "t_freeze_end": 1796557989.0,
+ "restored": true,
+ "t_ready": 1796557990.0,
+ "rollout_status": " 0 of 2 updated replicas are available...\nWaiting for deployment \"ferrum-controller\" rollout to finish: 1 of 2 updated replicas are available...\ndeployment \"ferrum-controller\" successfully rolled out\n",
+ "detected_serving_removed": true,
+ "detected_kill_type": true,
+ "verdict_fail": true,
+ "control_result": "PASS",
+ "failed_checks": [
+  "added_backends_never_seen",
+  "generator_lag_p99_ms",
+  "max_removal_convergence_s",
+  "p99_addition_first_seen_s",
+  "requests_to_removed_backend_after_window",
+  "stale_connect_failures_after_window",
+  "unexplained_error_rate"
+ ]
+}

@@ -1,6 +1,9 @@
 //! Reconcile of one Gateway (design section 3, steps 1-5) and of GatewayClass status.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -98,6 +101,10 @@ struct GwState {
     applied: HashMap<Kind, (u64, String)>,
     /// Routes whose status holds entries of ours for this Gateway. `None` until first reconcile.
     known_routes: Option<BTreeSet<ObjectKey>>,
+    /// Fingerprints (namespace/name + uid, so a deleted and recreated route is a new object) of
+    /// the route objects in the last published config: the in-memory half of the sticky
+    /// admission set (the other half is the routes' own status, which survives a restart).
+    admitted: HashSet<u64>,
 }
 
 enum SecretSync {
@@ -113,6 +120,55 @@ enum SecretSync {
         message: String,
         routes: BTreeSet<ObjectKey>,
     },
+}
+
+/// What `select_routes` decided to publish.
+struct Selected {
+    config: ferrum_model::Config,
+    excluded: BTreeMap<ObjectKey, Excl>,
+    admitted: HashSet<u64>,
+}
+
+/// The admitted route set of a Gateway, computed on first use (only an overflow needs it).
+struct Established<'a> {
+    gw: &'a ObjectKey,
+    config: Option<&'a ferrum_model::Config>,
+    cell: OnceCell<BTreeSet<ObjectKey>>,
+}
+
+impl<'a> Established<'a> {
+    fn lazy(gw: &'a ObjectKey, config: &'a ferrum_model::Config) -> Self {
+        Self {
+            gw,
+            config: Some(config),
+            cell: OnceCell::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn fixed(gw: &'a ObjectKey, set: BTreeSet<ObjectKey>) -> Self {
+        let cell = OnceCell::new();
+        let _ = cell.set(set);
+        Self {
+            gw,
+            config: None,
+            cell,
+        }
+    }
+
+    fn get(&self, rec: &Reconciler) -> &BTreeSet<ObjectKey> {
+        self.cell.get_or_init(|| match self.config {
+            Some(c) => rec.established(self.gw, c),
+            None => BTreeSet::new(),
+        })
+    }
+}
+
+fn fingerprint(key: &ObjectKey, uid: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    uid.hash(&mut h);
+    h.finish()
 }
 
 /// Result of provisioning one Gateway.
@@ -277,31 +333,98 @@ impl Reconciler {
             .clone()
     }
 
-    /// `creationTimestamp` of the HTTPRoute or GRPCRoute behind a compiled route key.
-    fn created_at(
+    /// `creationTimestamp` and uid of the HTTPRoute or GRPCRoute behind a compiled route key
+    /// (`None`: the object is not in the store).
+    fn route_meta(
         &self,
         key: &ObjectKey,
-    ) -> Option<k8s_openapi::apimachinery::pkg::apis::meta::v1::Time> {
+    ) -> Option<(
+        Option<k8s_openapi::apimachinery::pkg::apis::meta::v1::Time>,
+        String,
+    )> {
+        let pick = |m: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta| {
+            (
+                m.creation_timestamp.clone(),
+                m.uid.clone().unwrap_or_default(),
+            )
+        };
+        match grpc_origin(key) {
+            Some(origin) => Some(pick(&self.stores.grpc_route(&origin)?.metadata)),
+            None => Some(pick(&self.stores.route(key)?.metadata)),
+        }
+    }
+
+    /// `status` of the route object behind a compiled route key, as JSON.
+    fn route_status_json(&self, key: &ObjectKey) -> Value {
         match grpc_origin(key) {
             Some(origin) => self
                 .stores
                 .grpc_route(&origin)
-                .and_then(|r| r.metadata.creation_timestamp.clone()),
+                .and_then(|r| serde_json::to_value(&r.status).ok()),
             None => self
                 .stores
                 .route(key)
-                .and_then(|r| r.metadata.creation_timestamp.clone()),
+                .and_then(|r| serde_json::to_value(&r.status).ok()),
         }
+        .unwrap_or(Value::Null)
     }
 
-    /// The route objects of `config` in publication order (oldest `creationTimestamp` first, ties
-    /// by namespace/name: the Gateway API conflict-resolution order, also the translator's), each
-    /// with its number of compiled routes. A newly created route sorts last, so it does not evict
-    /// an established one, EXCEPT within the same second: `creationTimestamp` has one-second
-    /// resolution, so a new route sharing a second with a boundary route and sorting before it by
-    /// namespace/name takes its place (documented, ACCEPTANCE section 14.5). The second value
-    /// counts compiled routes of no known object.
-    fn publication_order(&self, config: &ferrum_model::Config) -> (Vec<(ObjectKey, usize)>, usize) {
+    /// The route objects of `config` that are currently admitted on `gw` (sticky admission,
+    /// F-036): in the last config this process published (matched by namespace/name AND uid), or,
+    /// after a restart or leader change, those whose own status holds an `Accepted=True` entry of
+    /// this controller for `gw`. Both are durable or derived from durable state: left-out routes
+    /// are always written `Accepted=False`, so the status set equals the published set.
+    fn established(&self, gw: &ObjectKey, config: &ferrum_model::Config) -> BTreeSet<ObjectKey> {
+        let mem = self.with_state(gw, |s| s.admitted.clone());
+        let controller = &self.writer.controller;
+        let mut out = BTreeSet::new();
+        let mut seen: BTreeSet<ObjectKey> = BTreeSet::new();
+        for r in &config.routes {
+            let Some(k) = validate::route_key(r) else {
+                continue;
+            };
+            if !seen.insert(k.clone()) {
+                continue;
+            }
+            let Some((_, uid)) = self.route_meta(&k) else {
+                continue;
+            };
+            let origin = grpc_origin(&k);
+            let ns = origin.as_ref().map_or(&k.namespace, |o| &o.namespace);
+            if mem.contains(&fingerprint(&k, &uid))
+                || status::status_admits(&self.route_status_json(&k), ns, gw, controller)
+            {
+                out.insert(k);
+            }
+        }
+        out
+    }
+
+    /// Fingerprints of the route objects kept in `config`, for the next `established`.
+    fn fingerprints(&self, config: &ferrum_model::Config) -> HashSet<u64> {
+        let mut out = HashSet::new();
+        for r in &config.routes {
+            if let Some(k) = validate::route_key(r)
+                && let Some((_, uid)) = self.route_meta(&k)
+            {
+                out.insert(fingerprint(&k, &uid));
+            }
+        }
+        out
+    }
+
+    /// The route objects of `config` in publication order, each with its number of compiled
+    /// routes. Sticky admission (F-036): routes already admitted on the Gateway (`est`) come
+    /// first, so a newcomer never displaces one regardless of timestamps (same-second ties
+    /// included); within each group the order is oldest `creationTimestamp` first, ties by
+    /// namespace/name (the Gateway API conflict-resolution order, also the translator's). When
+    /// the admitted routes alone no longer fit (a spec grew), the newest admitted are shed first.
+    /// The second value counts compiled routes of no known object.
+    fn publication_order(
+        &self,
+        est: &Established,
+        config: &ferrum_model::Config,
+    ) -> (Vec<(ObjectKey, usize)>, usize) {
         let mut counts: BTreeMap<ObjectKey, usize> = BTreeMap::new();
         let mut unkeyed = 0usize;
         for r in &config.routes {
@@ -310,25 +433,38 @@ impl Reconciler {
                 None => unkeyed += 1,
             }
         }
+        let est = est.get(self);
         let mut v: Vec<_> = counts
             .into_iter()
-            .map(|(k, n)| (self.created_at(&k), k, n))
+            .map(|(k, n)| {
+                (
+                    !est.contains(&k),
+                    self.route_meta(&k).and_then(|m| m.0),
+                    k,
+                    n,
+                )
+            })
             .collect();
         // Option<Time>: None (unknown object) sorts first, like the translator's sort.
-        v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        (v.into_iter().map(|(_, k, n)| (k, n)).collect(), unkeyed)
+        v.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        (v.into_iter().map(|(_, _, k, n)| (k, n)).collect(), unkeyed)
     }
 
     /// Keeps the route objects beyond `MAX_ROUTES` compiled routes out (F-032): the longest prefix
     /// of the publication order that fits. Everything else is published as before.
     fn cap_route_count(
         &self,
+        est: &Established,
         config: &ferrum_model::Config,
     ) -> (ferrum_model::Config, BTreeMap<ObjectKey, Excl>) {
         if config.routes.len() <= ferrum_config::MAX_ROUTES {
             return (config.clone(), BTreeMap::new());
         }
-        let (order, unkeyed) = self.publication_order(config);
+        let (order, unkeyed) = self.publication_order(est, config);
         let budget = ferrum_config::MAX_ROUTES.saturating_sub(unkeyed);
         let mut used = 0usize;
         let mut keep = 0usize;
@@ -354,6 +490,7 @@ impl Reconciler {
     #[allow(clippy::type_complexity)]
     fn cap_secret_bytes(
         &self,
+        est: &Established,
         config: ferrum_model::Config,
         assets: &[ferrum_k8s_contract::Asset],
     ) -> Result<Result<(ferrum_model::Config, BTreeMap<ObjectKey, Excl>), String>, ReconcileError>
@@ -384,7 +521,7 @@ impl Reconciler {
         if fits(&config)? {
             return Ok(Ok((config, BTreeMap::new())));
         }
-        let (order, _) = self.publication_order(&config);
+        let (order, _) = self.publication_order(est, &config);
         let n = order.len();
         if !fits(&keep_first(&config, &order, 0))? {
             return Ok(Err(format!(
@@ -411,6 +548,74 @@ impl Reconciler {
             .map(|(k, _)| (k.clone(), Excl::over_limit(limit.clone())))
             .collect();
         Ok(Ok((keep_first(&config, &order, lo), excluded)))
+    }
+
+    /// Chooses what is published: invalid routes are filtered out FIRST (they never use a slot),
+    /// then the route-count and size caps keep admitted routes before newcomers (F-036). When
+    /// invalid routes sat inside the kept prefix, the freed slots go to the next routes in order
+    /// (bounded rounds). Inner `Err`: the `SecretSync::Invalid` to return.
+    fn select_routes(
+        &self,
+        gw: &ObjectKey,
+        raw: &ferrum_model::Config,
+        assets: &[ferrum_k8s_contract::Asset],
+    ) -> Result<Result<Selected, SecretSync>, ReconcileError> {
+        let est = Established::lazy(gw, raw);
+        let mut base: Cow<'_, ferrum_model::Config> = Cow::Borrowed(raw);
+        let mut invalid_all: BTreeMap<ObjectKey, Excl> = BTreeMap::new();
+        let mut round = 0usize;
+        let (config, mut excluded) = loop {
+            round += 1;
+            let (capped, over) = self.cap_route_count(&est, &base);
+            let (cfg, inv) = match filter_invalid_routes(&capped) {
+                Ok(v) => v,
+                Err(inv) => {
+                    tracing::warn!(
+                        gateway = %format!("{}/{}", gw.namespace, gw.name),
+                        error = %inv.message,
+                        "compiled configuration failed whole-config validation; keeping the last good Secret"
+                    );
+                    return Ok(Err(SecretSync::Invalid {
+                        message: format!(
+                            "compiled configuration is invalid and was not published (the last good revision keeps serving): {}",
+                            inv.message
+                        ),
+                        routes: inv.routes,
+                    }));
+                }
+            };
+            let invalid: BTreeMap<ObjectKey, Excl> = inv
+                .into_iter()
+                .map(|(k, why)| (k, Excl::invalid(&why)))
+                .collect();
+            if invalid.is_empty() || over.is_empty() || round >= MAX_EXCLUSION_ROUNDS {
+                invalid_all.extend(invalid);
+                break (cfg, over);
+            }
+            // Invalid routes used slots of the kept prefix: drop them and cap again.
+            let mut b = base.into_owned();
+            b.routes
+                .retain(|r| validate::route_key(r).is_none_or(|k| !invalid.contains_key(&k)));
+            base = Cow::Owned(b);
+            invalid_all.extend(invalid);
+        };
+        excluded.extend(invalid_all);
+        let (config, by_size) = match self.cap_secret_bytes(&est, config, assets)? {
+            Ok(v) => v,
+            Err(message) => {
+                return Ok(Err(SecretSync::Invalid {
+                    message,
+                    routes: BTreeSet::new(),
+                }));
+            }
+        };
+        excluded.extend(by_size);
+        let admitted = self.fingerprints(&config);
+        Ok(Ok(Selected {
+            config,
+            excluded,
+            admitted,
+        }))
     }
 
     /// Entry point of the workers.
@@ -873,35 +1078,14 @@ impl Reconciler {
         // they cannot apply. A route that makes the config invalid is left out (it gets
         // Accepted=False) so the other tenants' changes keep flowing; an error that cannot be
         // attributed to a route keeps the last good Secret serving.
-        let (capped, mut excluded) = self.cap_route_count(&outcome.config);
-        let (config, invalid) = match filter_invalid_routes(&capped) {
+        let Selected {
+            config,
+            excluded,
+            admitted,
+        } = match self.select_routes(gw, &outcome.config, &outcome.assets)? {
             Ok(v) => v,
-            Err(inv) => {
-                tracing::warn!(
-                    gateway = %format!("{}/{}", gw.namespace, gw.name),
-                    error = %inv.message,
-                    "compiled configuration failed whole-config validation; keeping the last good Secret"
-                );
-                return Ok(SecretSync::Invalid {
-                    message: format!(
-                        "compiled configuration is invalid and was not published (the last good revision keeps serving): {}",
-                        inv.message
-                    ),
-                    routes: inv.routes,
-                });
-            }
+            Err(invalid) => return Ok(invalid),
         };
-        excluded.extend(invalid.into_iter().map(|(k, why)| (k, Excl::invalid(&why))));
-        let (config, by_size) = match self.cap_secret_bytes(config, &outcome.assets)? {
-            Ok(v) => v,
-            Err(message) => {
-                return Ok(SecretSync::Invalid {
-                    message,
-                    routes: BTreeSet::new(),
-                });
-            }
-        };
-        excluded.extend(by_size);
         if !excluded.is_empty() {
             tracing::warn!(
                 gateway = %format!("{}/{}", gw.namespace, gw.name),
@@ -933,6 +1117,7 @@ impl Reconciler {
                             s.digest = dig.clone();
                             s.raw_digest = raw_dig.clone();
                             s.excluded = excluded.clone();
+                            s.admitted = admitted.clone();
                             s.secret_rv = cur_rv.clone();
                         });
                         return Ok(SecretSync::Ready {
@@ -1014,6 +1199,7 @@ impl Reconciler {
             s.digest = dig;
             s.raw_digest = raw_dig;
             s.excluded = excluded.clone();
+            s.admitted = admitted;
             s.secret_rv = new_rv;
         });
         Ok(SecretSync::Ready { revision, excluded })
@@ -1025,6 +1211,8 @@ impl Reconciler {
         outcome_routes: &[ferrum_gwapi::RouteStatusOut],
     ) -> Result<(), ReconcileError> {
         let current: BTreeSet<ObjectKey> = outcome_routes.iter().map(|r| r.route.clone()).collect();
+        let by_route: HashMap<&ObjectKey, &ferrum_gwapi::RouteStatusOut> =
+            outcome_routes.iter().map(|r| (&r.route, r)).collect();
         let known = self.with_state(gw, |s| s.known_routes.clone());
         let known = match known {
             Some(k) => k,
@@ -1036,6 +1224,17 @@ impl Reconciler {
             // A lowered GRPCRoute (see `ferrum_gwapi::grpc`) is keyed by its lowered name; its status
             // lives on the GRPCRoute object under the original key.
             let origin = grpc_origin(rk);
+            // The writer reads only `metadata.resourceVersion` and `status` of the live object:
+            // hand it those instead of a full JSON copy of the route (spec included).
+            let slim = |m: &k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta,
+                        status: serde_json::Result<Value>| {
+                status.map(|st| {
+                    json!({
+                        "metadata": {"resourceVersion": m.resource_version},
+                        "status": st,
+                    })
+                })
+            };
             let (kind, target, live_obj, live_generation) = match &origin {
                 Some(ok) => {
                     let Some(route) = self.stores.grpc_route(ok) else {
@@ -1044,7 +1243,7 @@ impl Reconciler {
                     (
                         Kind::GrpcRoute,
                         ok,
-                        serde_json::to_value(&*route),
+                        slim(&route.metadata, serde_json::to_value(&route.status)),
                         route.metadata.generation,
                     )
                 }
@@ -1055,13 +1254,14 @@ impl Reconciler {
                     (
                         Kind::HttpRoute,
                         rk,
-                        serde_json::to_value(&*route),
+                        slim(&route.metadata, serde_json::to_value(&route.status)),
                         route.metadata.generation,
                     )
                 }
             };
-            let out = outcome_routes.iter().find(|r| &r.route == rk);
-            let parents = out.map(|r| r.parents.clone()).unwrap_or_default();
+            let out = by_route.get(rk).copied();
+            let parents: &[ferrum_gwapi::ParentStatusOut] =
+                out.map_or(&[], |r| r.parents.as_slice());
             let generation = out.map(|r| r.generation).or(live_generation).unwrap_or(0);
             let live = match live_obj {
                 Ok(v) => v,
@@ -1078,7 +1278,7 @@ impl Reconciler {
                         old,
                         &target.namespace,
                         gw,
-                        &parents,
+                        parents,
                         generation,
                         &controller,
                         now,
@@ -1209,10 +1409,13 @@ const MAX_EXCLUSION_ROUNDS: usize = 64;
 
 /// Route status with `Accepted=False` on every parent of the routes that were left out (reason
 /// `UnsupportedValue` for rules that make the config invalid, `RouteLimitExceeded` for overflow).
-fn mark_invalid_routes(
-    routes: &[ferrum_gwapi::RouteStatusOut],
+fn mark_invalid_routes<'a>(
+    routes: &'a [ferrum_gwapi::RouteStatusOut],
     invalid: &BTreeMap<ObjectKey, Excl>,
-) -> Vec<ferrum_gwapi::RouteStatusOut> {
+) -> Cow<'a, [ferrum_gwapi::RouteStatusOut]> {
+    if invalid.is_empty() {
+        return Cow::Borrowed(routes);
+    }
     let mut out = routes.to_vec();
     for r in &mut out {
         let Some(ex) = invalid.get(&r.route) else {
@@ -1231,7 +1434,7 @@ fn mark_invalid_routes(
             );
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// `data` of a Secret as raw bytes (the API returns base64; `ByteString` decodes it).
@@ -2727,6 +2930,10 @@ mod tests {
     // ---- F-032: per-route overflow instead of whole-Gateway NACK -------------------------
 
     fn seed_route_at(h: &mut H, name: &str, ts: &str) {
+        seed_route_uid(h, name, ts, &format!("uid-{name}"));
+    }
+
+    fn seed_route_uid(h: &mut H, name: &str, ts: &str, uid: &str) {
         let cur = h
             .api
             .peek(Kind::HttpRoute, Some(NS), name)
@@ -2742,14 +2949,18 @@ mod tests {
             &mut h.w.routes,
             obj(json!({
                 "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
-                "metadata": {"namespace": NS, "name": name, "generation": 1,
+                "metadata": {"namespace": NS, "name": name, "generation": 1, "uid": uid,
                     "resourceVersion": rv, "creationTimestamp": ts},
-                "spec": {"parentRefs": [{"name": GW}]}
+                "spec": {"parentRefs": [{"name": GW}]},
+                "status": {"parents": h.api.peek(Kind::HttpRoute, Some(NS), name)
+                    .map(|v| v["status"]["parents"].clone()).unwrap_or(json!([]))}
             })),
         );
     }
 
-    const TS: [(&str, &str); 6] = [
+    const TS: [(&str, &str); 7] = [
+        // same second as "b", sorts before it by name
+        ("a0", "2026-01-03T00:00:00Z"),
         ("bulk", "2026-01-01T00:00:00Z"),
         ("a", "2026-01-02T00:00:00Z"),
         ("b", "2026-01-03T00:00:00Z"),
@@ -2891,22 +3102,21 @@ mod tests {
             BTreeMap::from([(format!("{NS}/{GW}"), 2)])
         );
 
-        // an OLDER route does take precedence (Gateway API convention): the newest included
-        // route makes room, deterministically
+        // an OLDER newcomer no longer takes precedence: admitted routes are sticky (F-036)
         resync(&mut h);
         seed_route_at(&mut h, "old", "2025-12-31T00:00:00Z");
         set_plan(&h, |p| {
             p.routes.push("old".into());
             p.cfg_routes.extend(bulk_routes("old", 1));
         });
+        h.api.clear_calls();
         h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
         echo(&mut h);
-        assert_eq!(secret_rev(&h), Some(2));
-        assert_eq!(
-            published_objects(&h),
-            ["bulk", "a", "old"].map(String::from).into()
-        );
-        assert_eq!(accepted_of(&h, "b")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(h.api.count("replace", Kind::Secret), 0, "nothing rewritten");
+        assert_eq!(secret_rev(&h), Some(1));
+        assert_eq!(published_objects(&h), before);
+        assert_eq!(accepted_of(&h, "old")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "b")["status"], "True");
 
         // removing routes frees the room: everything is published again
         resync(&mut h);
@@ -3009,12 +3219,16 @@ mod tests {
         );
         // and it is the LARGEST such prefix: one more object would not fit
         let one_more = {
-            let (order, _) = h.rec.publication_order(&outcome_cfg(&h));
+            let gw = gw_key();
+            let est = Established::fixed(&gw, BTreeSet::new());
+            let (order, _) = h.rec.publication_order(&est, &outcome_cfg(&h));
             keep_first(&outcome_cfg(&h), &order, kept.len() + 1)
         };
         assert!(
             matches!(
-                h.rec.cap_secret_bytes(one_more, &[]).map(|r| r.map(|(_, e)| e.len())),
+                h.rec
+                    .cap_secret_bytes(&Established::fixed(&gw_key(), BTreeSet::new()), one_more, &[])
+                    .map(|r| r.map(|(_, e)| e.len())),
                 Ok(Ok(n)) if n > 0
             ),
             "one more object must not fit"
@@ -3031,6 +3245,272 @@ mod tests {
         h.api.clear_calls();
         h.rec.reconcile_gateway(&gw_key()).await.expect("again");
         assert_eq!(h.api.count("replace", Kind::Secret), 0);
+    }
+
+    // ---- F-036: sticky route admission ---------------------------------------------------
+
+    /// Publishes `overflow_start` (bulk, a, b admitted; c left out) and refreshes the informers.
+    async fn published_overflow() -> H {
+        let mut h = overflow_start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        resync(&mut h);
+        assert_eq!(secret_rev(&h), Some(1));
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into()
+        );
+        h
+    }
+
+    fn forget_in_memory_state(h: &H) {
+        h.rec
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    #[tokio::test]
+    async fn f036_same_second_tie_cannot_evict_an_admitted_route() {
+        let mut h = published_overflow().await;
+        // "a0" is created in the same second as the boundary route "b" and sorts before it
+        seed_route_at(&mut h, "a0", "2026-01-03T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("a0".into());
+            p.cfg_routes.extend(bulk_routes("a0", 1));
+        });
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0, "nothing rewritten");
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into()
+        );
+        assert_eq!(accepted_of(&h, "a0")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "b")["status"], "True");
+    }
+
+    #[tokio::test]
+    async fn f036_restart_recovery_keeps_the_same_set_from_route_status() {
+        let mut h = published_overflow().await;
+        // an older newcomer and a same-second newcomer, and the controller forgot everything
+        seed_route_at(&mut h, "old", "2025-12-31T00:00:00Z");
+        seed_route_at(&mut h, "a0", "2026-01-03T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("old".into());
+            p.routes.push("a0".into());
+            p.cfg_routes.extend(bulk_routes("old", 1));
+            p.cfg_routes.extend(bulk_routes("a0", 1));
+        });
+        forget_in_memory_state(&h);
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0, "no reshuffle");
+        assert_eq!(secret_rev(&h), Some(1));
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into()
+        );
+        assert_eq!(accepted_of(&h, "old")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "a0")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "c")["reason"], REASON_ROUTE_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn f036_deleted_and_recreated_route_is_a_newcomer() {
+        let mut h = published_overflow().await;
+        // "a" is deleted and recreated (new uid, no status, new timestamp) before the next pass
+        h.api.put(
+            Kind::HttpRoute,
+            Some(NS),
+            "a",
+            json!({"metadata": {"namespace": NS, "generation": 1}, "spec": {}, "status": {"parents": []}}),
+        );
+        seed_route_uid(&mut h, "a", "2026-01-06T00:00:00Z", "uid-a-recreated");
+        // the demotion is applied when the Gateway's config is next recomputed (here: an
+        // endpoint change); an identical config keeps the published set as is
+        set_plan(&h, |p| p.ep = 9);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        // "bulk" and "b" keep their slots; "c" (older than the recreated "a") takes the free one
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "b", "c"].map(String::from).into()
+        );
+        assert_eq!(accepted_of(&h, "a")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "c")["status"], "True");
+    }
+
+    #[tokio::test]
+    async fn f036_invalid_routes_do_not_consume_slots() {
+        let mut h = overflow_start();
+        // "b" collides with "a" on host and path: invalid, and it sits inside the oldest prefix
+        set_plan(&h, |p| {
+            let mut bad = bulk_routes("b", 1).remove(0);
+            bad.host = "h0-a.example.com".into();
+            bad.id = format!("{NS}/b/r0m0/p80/h0-a.example.com");
+            for r in &mut p.cfg_routes {
+                if r.id.starts_with(&format!("{NS}/b/")) {
+                    *r = bad.clone();
+                }
+            }
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1));
+        // the slot "b" would have used goes to "c"
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "c"].map(String::from).into()
+        );
+        assert_eq!(published(&h).routes.len(), ferrum_config::MAX_ROUTES);
+        assert_eq!(accepted_of(&h, "b")["reason"], "UnsupportedValue");
+        assert_eq!(accepted_of(&h, "c")["status"], "True");
+        assert_eq!(h.rec.route_overflow(), BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn f036_growing_admitted_route_stays_and_the_newest_admitted_is_shed() {
+        let mut h = published_overflow().await;
+        // "a" (admitted) grows by one compiled route: the whole no longer fits
+        set_plan(&h, |p| {
+            p.cfg_routes.extend(bulk_routes("a", 2).split_off(1));
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(2));
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a"].map(String::from).into()
+        );
+        assert_eq!(published(&h).routes.len(), ferrum_config::MAX_ROUTES);
+        assert_eq!(accepted_of(&h, "a")["status"], "True");
+        assert_eq!(accepted_of(&h, "b")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "c")["reason"], REASON_ROUTE_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn f036_endpoint_update_flows_after_a_restart_with_a_tie_newcomer() {
+        let mut h = published_overflow().await;
+        seed_route_at(&mut h, "a0", "2026-01-03T00:00:00Z");
+        set_plan(&h, |p| {
+            p.ep = 9;
+            p.routes.push("a0".into());
+            p.cfg_routes.extend(bulk_routes("a0", 1));
+        });
+        forget_in_memory_state(&h);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(2));
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into()
+        );
+        assert_eq!(
+            published(&h).upstreams[0].endpoints[0]
+                .address
+                .ip()
+                .to_string(),
+            "10.0.0.9"
+        );
+    }
+
+    #[tokio::test]
+    async fn f036_byte_cap_keeps_the_admitted_set_when_an_older_newcomer_arrives() {
+        let mut h = start();
+        let names: Vec<String> = (0..12).map(|i| format!("big{i:02}")).collect();
+        for (i, n) in names.iter().enumerate() {
+            seed_route_at(&mut h, n, &format!("2026-01-{:02}T00:00:00Z", i + 2));
+        }
+        let big = |i: usize, n: &str| {
+            let mut r = bulk_routes(n, 1).remove(0);
+            r.id = format!("{}/{}", r.id, noise(i as u64 + 1, 400_000));
+            r
+        };
+        set_plan(&h, |p| {
+            p.routes = names.clone();
+            p.cfg_routes = names.iter().enumerate().map(|(i, n)| big(i, n)).collect();
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        let kept = published_objects(&h);
+        assert!(kept.len() < names.len() && !kept.is_empty(), "{kept:?}");
+        for (i, n) in names.iter().enumerate() {
+            seed_route_at(&mut h, n, &format!("2026-01-{:02}T00:00:00Z", i + 2));
+        }
+        // an OLDER object arrives; the controller restarted (status is the only memory)
+        seed_route_at(&mut h, "bigold", "2025-12-01T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("bigold".into());
+            p.cfg_routes.push(big(99, "bigold"));
+        });
+        forget_in_memory_state(&h);
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("again");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0, "no reshuffle");
+        assert_eq!(published_objects(&h), kept);
+        assert_eq!(accepted_of(&h, "bigold")["reason"], REASON_ROUTE_LIMIT);
+    }
+
+    // ---- hot-spot timing harness (run manually, see docs/benchmarks/k8s-scale.md) ---------
+
+    /// Seeds `n` routes (one compiled route each) and times `reconcile_gateway`: the first pass
+    /// (translate output, validate, encode, write statuses) and a steady second pass. Run with
+    /// `cargo test -p ferrum-controller --all-features --release --lib f036_hotspot -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "timing harness, not a pass/fail test"]
+    async fn f036_hotspot_timing_at_10000_routes() {
+        let mut h = start();
+        let n = ferrum_config::MAX_ROUTES;
+        let names: Vec<String> = (0..n).map(|i| format!("r{i:05}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            seed_route_at(
+                &mut h,
+                name,
+                &format!(
+                    "2026-01-01T{:02}:{:02}:{:02}Z",
+                    i / 3600 % 24,
+                    i / 60 % 60,
+                    i % 60
+                ),
+            );
+        }
+        set_plan(&h, |p| {
+            p.routes = names.clone();
+            p.cfg_routes = names.iter().flat_map(|n| bulk_routes(n, 1)).collect();
+        });
+        let t = Instant::now();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("first");
+        let first = t.elapsed();
+        echo(&mut h);
+        for (i, name) in names.iter().enumerate() {
+            seed_route_at(
+                &mut h,
+                name,
+                &format!(
+                    "2026-01-01T{:02}:{:02}:{:02}Z",
+                    i / 3600 % 24,
+                    i / 60 % 60,
+                    i % 60
+                ),
+            );
+        }
+        sync_gateway(&mut h);
+        echo(&mut h);
+        let t = Instant::now();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("second");
+        let second = t.elapsed();
+        set_plan(&h, |p| p.ep = 9);
+        let t = Instant::now();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("third");
+        let third = t.elapsed();
+        eprintln!(
+            "F036_TIMING routes={n} first_ms={} steady_ms={} endpoint_change_ms={}",
+            first.as_millis(),
+            second.as_millis(),
+            third.as_millis()
+        );
     }
 
     fn outcome_cfg(h: &H) -> ferrum_model::Config {

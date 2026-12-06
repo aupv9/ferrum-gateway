@@ -1,0 +1,3 @@
+gateway pid 944
+[ perf record: Woken up 10 times to write data ]
+[ perf record: Captured and wrote 2.537 MB /out/perf.data (6179 samples) ]

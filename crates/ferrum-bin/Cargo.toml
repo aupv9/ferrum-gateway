@@ -30,6 +30,13 @@ ferrum-proxy = { path = "../ferrum-proxy" }
 [target.'cfg(target_os = "linux")'.dependencies]
 tikv-jemallocator = "0.7"
 
+# Unix: raise the soft RLIMIT_NOFILE to the hard limit at start (container runtimes start processes with a soft limit
+# of 1024: each proxied client connection needs two fds, so about 500 connections exhausted the data plane and
+# starved its own /healthz, docs/benchmarks/memory.md round 6). Already in the tree through pingora; the safe API
+# keeps `unsafe` out of this crate.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["resource"] }
+
 [dev-dependencies]
 tempfile = "3"
 bytes = "1"

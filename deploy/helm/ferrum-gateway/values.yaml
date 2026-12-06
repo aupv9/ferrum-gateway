@@ -65,6 +65,18 @@ dataPlane:
   # Image of provisioned per-Gateway data planes. Empty = same as `image`.
   image: ""
   replicas: 2              # --default-replicas; conformance values set 1
+  # Resources of the provisioned data-plane container (--data-plane-resources, validated by the controller at start;
+  # an invalid value makes the controller exit). Changing it rolls every managed data-plane Deployment.
+  # Measured (docs/benchmarks/memory.md, round 6; single laptop, indicative): 26-29 MiB idle, 67-74 MiB steady at the
+  # 10,000-compiled-route cap, 133-189 MiB peak while a snapshot is applied, about 26 KiB per held proxied connection
+  # (5000 held: 73 -> 201 MiB RSS, cgroup peak 211 MiB). Default: a request sized from the steady state and NO limit,
+  # because a limit that OOM-kills the pod under a connection spike is worse than none (128Mi was OOMKilled by 5000
+  # connections at the cap; 256Mi held them). The memory-backed run dir (tmpfs, at most 64Mi) counts toward a limit.
+  # Starting point if you set a limit (a heuristic built on those numbers, not a measured guarantee):
+  #   limit = 1.25 * (30 MiB + 16 KiB * compiled routes + 26 KiB * peak concurrent connections) + tmpfs use
+  # e.g. 10,000 routes + 5000 connections: 1.25 * (30 + 156 + 127) = about 390 MiB. Validate it under your own load.
+  resources:
+    requests: {cpu: 25m, memory: 96Mi}
   ackPolicy:
     # Opt-in ValidatingAdmissionPolicy that lets a data-plane pod write only its own key of the status ConfigMap
     # (needs Kubernetes >= 1.30). Without it the controller still ignores every ACK that the live Pod object does not back.

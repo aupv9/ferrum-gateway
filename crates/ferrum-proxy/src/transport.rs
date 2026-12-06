@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     SetupError,
     budget::{ConnState, Counters, Options, Readiness, Registry, monitor},
+    killable::{KillSwitch, Killable},
     tenant_listener::ListenerAdmission,
 };
 
@@ -151,22 +152,8 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
             tokio::spawn(async move {
                 let _permit = permit;
                 let _ = tcp.set_nodelay(true);
-                // Keep a std clone so deadlines can close the socket under a stalled peer.
-                let killer = tcp
-                    .into_std()
-                    .and_then(|std| std.try_clone().map(|killer| (std, killer)));
-                let Ok((std, killer)) = killer else {
-                    // dup() ran out of descriptors: the socket closes here, counted like an
-                    // accept failure instead of vanishing (F-034).
-                    if let Some(guards) = &guards {
-                        Counters::bump(&guards.counters.accept_errors);
-                    }
-                    return;
-                };
-                let Ok(tcp) = tokio::net::TcpStream::from_std(std) else {
-                    return;
-                };
-                let state = Arc::new(ConnState::new(killer));
+                let switch = Arc::new(KillSwitch::default());
+                let state = Arc::new(ConnState::new(switch.clone()));
                 let mut monitor_task = None;
                 if let Some(guards) = &guards {
                     guards.registry.insert(peer, state.clone());
@@ -176,13 +163,15 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
                         guards.counters.clone(),
                     )));
                 }
-                let mut stream = TcpStream::from(tcp);
+                let mut l4 = TcpStream::from(tcp);
                 // The accept loop is ours, so record the peer the way Pingora's own listener
                 // does; without it `Session::client_addr()` is None and per-connection
                 // accounting and per-client policy never see the connection (F-031).
-                let digest = SocketDigest::from_raw_fd(stream.as_raw_fd());
+                let digest = SocketDigest::from_raw_fd(l4.as_raw_fd());
                 let _ = digest.peer_addr.set(Some(peer.into()));
-                stream.set_socket_digest(digest);
+                l4.set_socket_digest(digest);
+                // Budgeted listeners interrupt stalled I/O through the wrapper's kill switch.
+                let stream = Killable::new(l4, switch);
                 let handshake_timeout = guards.as_ref().map_or(Duration::from_secs(5), |guards| {
                     guards.options.handshake_timeout
                 });
@@ -369,5 +358,299 @@ mod tests {
     async fn f031_tls_accept_records_peer_in_socket_digest() {
         let (peer, client) = peer_seen_by_application(Some(self_signed())).await;
         assert_eq!(peer, Some(client), "TLS listener lost the client address");
+    }
+
+    // ---- F-040: one descriptor per client connection, kill still interrupts I/O ----
+
+    #[derive(Clone, Copy)]
+    enum Block {
+        Read,
+        Peek,
+        Write,
+    }
+
+    /// Blocks in a read (the client never sends) or a write (the client never reads) until the
+    /// connection is killed, then reports the I/O error it saw.
+    struct Blocker {
+        mode: Block,
+        outcome: Mutex<Option<oneshot::Sender<std::io::Result<()>>>>,
+    }
+
+    #[async_trait]
+    impl ServerApp for Blocker {
+        async fn process_new(
+            self: &Arc<Self>,
+            mut session: Stream,
+            _shutdown: &ShutdownWatch,
+        ) -> Option<Stream> {
+            let result = match self.mode {
+                Block::Read => {
+                    let mut byte = [0_u8; 1];
+                    tokio::io::AsyncReadExt::read(&mut session, &mut byte)
+                        .await
+                        .map(|_| ())
+                }
+                Block::Peek => {
+                    // The cleartext HTTP/2 preface probe Pingora runs before the first read.
+                    let mut preface = [0_u8; 24];
+                    pingora::protocols::Peek::try_peek(&mut *session, &mut preface)
+                        .await
+                        .map(|_| ())
+                }
+                Block::Write => {
+                    let chunk = vec![7_u8; 64 * 1024];
+                    loop {
+                        if let Err(error) =
+                            tokio::io::AsyncWriteExt::write_all(&mut session, &chunk).await
+                        {
+                            break Err(error);
+                        }
+                    }
+                }
+            };
+            if let Some(sender) = self.outcome.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = sender.send(result);
+            }
+            None
+        }
+    }
+
+    struct Served {
+        addr: SocketAddr,
+        registry: Arc<Registry>,
+        counters: Arc<Counters>,
+        outcome: oneshot::Receiver<std::io::Result<()>>,
+        stop: watch::Sender<bool>,
+    }
+
+    fn serve_blocker(mode: Block, tls: Option<SslAcceptor>, options: Options) -> Served {
+        let (sender, outcome) = oneshot::channel();
+        let app = Blocker {
+            mode,
+            outcome: Mutex::new(Some(sender)),
+        };
+        let registry = Arc::new(Registry::default());
+        let counters = Arc::new(Counters::default());
+        let guards = Guards {
+            registry: registry.clone(),
+            counters: counters.clone(),
+            options,
+            readiness: Arc::new(Readiness::new(1)),
+            handshakes: Arc::new(Semaphore::new(8)),
+        };
+        let admission = ListenerAdmission::global_only(Arc::new(Semaphore::new(512)));
+        let local: SocketAddr = "127.0.0.1:0".parse().expect("addr");
+        let mut bound = BoundListener::bind(
+            "f040".into(),
+            local,
+            app,
+            tls,
+            admission,
+            None,
+            Some(guards),
+        )
+        .expect("bind");
+        let addr = bound
+            .listener
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
+            .expect("local addr");
+        let (stop, shutdown) = watch::channel(false);
+        let (ready_tx, _ready_rx) = watch::channel(false);
+        tokio::spawn(async move {
+            bound
+                .start_service(None, shutdown, 1, ServiceReadyNotifier::new(ready_tx))
+                .await;
+        });
+        Served {
+            addr,
+            registry,
+            counters,
+            outcome,
+            stop,
+        }
+    }
+
+    /// Connect a client that completes the TLS handshake when asked and then goes silent.
+    fn silent_client(addr: SocketAddr, tls: bool) -> StdStream {
+        let tcp = StdStream::connect(addr).expect("connect");
+        if !tls {
+            return tcp;
+        }
+        let mut connector = SslConnector::builder(SslMethod::tls()).expect("connector");
+        connector.set_verify(SslVerifyMode::NONE);
+        let secured = connector
+            .build()
+            .connect("localhost", tcp)
+            .expect("handshake");
+        secured.get_ref().try_clone().expect("clone for the test")
+    }
+
+    async fn kill_interrupts(mode: Block, tls: bool) {
+        let served = serve_blocker(
+            mode,
+            tls.then(self_signed),
+            Options {
+                // Out of reach: only the explicit kill below can end the connection.
+                header_timeout: Duration::from_secs(60),
+                keepalive_timeout: Duration::from_secs(60),
+                ..Options::default()
+            },
+        );
+        let addr = served.addr;
+        let client = tokio::task::spawn_blocking(move || silent_client(addr, tls))
+            .await
+            .expect("client");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut outcome = served.outcome;
+        assert!(
+            outcome.try_recv().is_err(),
+            "the I/O must still be blocked before the kill"
+        );
+        let state = {
+            let mut found = None;
+            for _ in 0..50 {
+                found = served
+                    .registry
+                    .get(&client.local_addr().expect("client addr"));
+                if found.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            found.expect("connection registered")
+        };
+        state.kill();
+        let result = tokio::time::timeout(Duration::from_secs(2), outcome)
+            .await
+            .expect("kill completes the blocked I/O promptly")
+            .expect("reported");
+        assert!(result.is_err(), "the interrupted I/O must fail");
+        let _ = served.stop.send(true);
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn f040_kill_interrupts_blocked_read_plain() {
+        kill_interrupts(Block::Read, false).await;
+    }
+
+    #[tokio::test]
+    async fn f040_kill_interrupts_blocked_h2c_preface_peek_plain() {
+        kill_interrupts(Block::Peek, false).await;
+    }
+
+    #[tokio::test]
+    async fn f040_kill_interrupts_blocked_read_tls() {
+        kill_interrupts(Block::Read, true).await;
+    }
+
+    #[tokio::test]
+    async fn f040_kill_interrupts_blocked_write_plain() {
+        kill_interrupts(Block::Write, false).await;
+    }
+
+    #[tokio::test]
+    async fn f040_kill_interrupts_blocked_write_tls() {
+        kill_interrupts(Block::Write, true).await;
+    }
+
+    async fn header_timeout_closes_silent_peer(tls: bool) {
+        let served = serve_blocker(
+            Block::Read,
+            tls.then(self_signed),
+            Options {
+                header_timeout: Duration::from_millis(150),
+                ..Options::default()
+            },
+        );
+        let addr = served.addr;
+        let started = std::time::Instant::now();
+        let eof = tokio::task::spawn_blocking(move || {
+            let mut client = silent_client(addr, tls);
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .expect("timeout");
+            // TLS 1.3 session tickets arrive first; drain until the close.
+            let mut buffer = [0_u8; 512];
+            loop {
+                match client.read(&mut buffer) {
+                    Ok(n) if n > 0 => {}
+                    other => break other,
+                }
+            }
+        })
+        .await
+        .expect("client");
+        // The peer sees the close (EOF, a TLS alert or a reset), not its own read timeout.
+        assert!(
+            eof.is_ok()
+                || matches!(&eof, Err(e) if e.kind() != std::io::ErrorKind::WouldBlock
+                && e.kind() != std::io::ErrorKind::TimedOut),
+            "{eof:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            served
+                .counters
+                .header_timeouts
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        let _ = served.stop.send(true);
+    }
+
+    #[tokio::test]
+    async fn f040_header_timeout_still_closes_silent_connection_plain() {
+        header_timeout_closes_silent_peer(false).await;
+    }
+
+    #[tokio::test]
+    async fn f040_header_timeout_still_closes_silent_connection_tls() {
+        header_timeout_closes_silent_peer(true).await;
+    }
+
+    fn open_descriptors() -> usize {
+        std::fs::read_dir("/dev/fd").map_or(0, |dir| dir.count())
+    }
+
+    #[tokio::test]
+    async fn f040_one_descriptor_per_client_connection() {
+        const N: usize = 200;
+        let served = serve_blocker(
+            Block::Read,
+            None,
+            Options {
+                header_timeout: Duration::from_secs(60),
+                ..Options::default()
+            },
+        );
+        let addr = served.addr;
+        let before = open_descriptors();
+        // Client sockets live in this same process, so each connection costs one client
+        // descriptor and (one with F-040, two before) server descriptors.
+        let clients = tokio::task::spawn_blocking(move || {
+            (0..N)
+                .map(|_| StdStream::connect(addr).expect("connect"))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("clients");
+        for _ in 0..100 {
+            if served.registry.len() >= N {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(served.registry.len() >= N, "all connections admitted");
+        let used = open_descriptors().saturating_sub(before);
+        let per_connection = used as f64 / N as f64;
+        // 2.0 = client + server socket. The old killer clone made it 3.0.
+        assert!(
+            per_connection < 2.5,
+            "{per_connection:.2} descriptors per connection (client + server side)"
+        );
+        drop(clients);
+        let _ = served.stop.send(true);
     }
 }

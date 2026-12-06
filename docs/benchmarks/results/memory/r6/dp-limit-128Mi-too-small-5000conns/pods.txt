@@ -1,0 +1,1 @@
+fg-scale-d1b60a5c-84f8ddfc66-j525q 2 {"terminated": {"containerID": "containerd://1355f92f2d959c0152e01461fcf81b01182ff24e995a9131578d8e0038d2f221", "exitCode": 137, "finishedAt": "2026-12-06T08:02:56Z", "reason": "OOMKilled", "startedAt": "2026-12-06T08:02:46Z"}}

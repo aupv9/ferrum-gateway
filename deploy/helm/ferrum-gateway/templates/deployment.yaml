@@ -38,6 +38,9 @@ spec:
             - --lease-name={{ .Values.controller.leaseName }}
             - --data-plane-image={{ include "ferrum.dataPlaneImage" . }}
             - --default-replicas={{ .Values.dataPlane.replicas }}
+            {{- if .Values.dataPlane.resources }}
+            - --data-plane-resources={{ toJson .Values.dataPlane.resources }}
+            {{- end }}
             - --metrics-addr=0.0.0.0:8081
             - --debounce-ms={{ .Values.controller.debounceMs }}
             - --supported-features={{ join "," .Values.controller.supportedFeatures }}

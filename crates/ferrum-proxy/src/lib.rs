@@ -4,6 +4,7 @@ mod balance;
 mod budget;
 mod cors;
 mod health;
+mod killable;
 mod mirror;
 mod operations;
 mod plane;
@@ -675,6 +676,11 @@ impl Gateway {
     }
 }
 
+/// True when a route's own timeout replaces the default deadline armed on request entry.
+fn route_deadline_differs(route_timeout_ms: Option<u64>) -> bool {
+    route_timeout_ms.is_some_and(|ms| ms != DEFAULT_TIMEOUT_MS)
+}
+
 #[async_trait]
 impl ProxyHttp for Gateway {
     type CTX = RequestContext;
@@ -806,10 +812,15 @@ impl ProxyHttp for Gateway {
             }
         }
         let timeout = Duration::from_millis(route.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
-        // The route deadline replaces the default and runs from request start.
+        // The route deadline replaces the default and runs from request start. A route that
+        // keeps the default has the same deadline, so the watchdog armed above stays: spawning
+        // a second timer task per request (and aborting the first) was pure overhead (F-042).
         let started = ctx.started;
         ctx.deadline = started.checked_add(timeout);
-        if let Some(deadline) = ctx.deadline {
+        if let Some(deadline) = ctx
+            .deadline
+            .filter(|_| route_deadline_differs(route.timeout_ms))
+        {
             self.start_watchdog(ctx, deadline);
         }
         ctx.replayable = request.method.is_idempotent() && session.is_body_empty();
@@ -1198,6 +1209,15 @@ impl ProxyHttp for Gateway {
             error.set_retry(false);
             return error;
         }
+        // Endpoint-attributable connect failures are visible on /metrics by kind (bounded
+        // label set); local resource errors returned above are not counted here.
+        self.metrics
+            .record_upstream_connect_failure(match error.etype() {
+                ConnectRefused => ferrum_telemetry::ConnectFailureKind::Refused,
+                ConnectTimedout => ferrum_telemetry::ConnectFailureKind::Timeout,
+                ConnectNoRoute => ferrum_telemetry::ConnectFailureKind::Unreachable,
+                _ => ferrum_telemetry::ConnectFailureKind::Other,
+            });
         let retry = if let (Some(upstream), Some(endpoint)) = (ctx.upstream(), ctx.endpoint) {
             upstream.endpoints.record_connection_failure(endpoint);
             matches!(
@@ -1645,6 +1665,7 @@ pub fn run(
             max_retries: 1 + ferrum_model::MAX_RETRY_ATTEMPTS as usize,
             grace_period_seconds: Some(0),
             graceful_shutdown_timeout_seconds: Some(0),
+            upstream_keepalive_pool_size: budget::upstream_pool_size()?,
             ..ServerConf::default()
         },
     );
@@ -1845,6 +1866,14 @@ mod tests {
             ConnectNoRoute,
             "no route"
         )));
+    }
+
+    #[test]
+    fn f042_default_route_timeout_keeps_the_entry_watchdog() {
+        assert!(!route_deadline_differs(None));
+        assert!(!route_deadline_differs(Some(DEFAULT_TIMEOUT_MS)));
+        assert!(route_deadline_differs(Some(DEFAULT_TIMEOUT_MS + 1)));
+        assert!(route_deadline_differs(Some(1)));
     }
 
     // F-035: a client that went away is not answered (and so not logged) as a 400.

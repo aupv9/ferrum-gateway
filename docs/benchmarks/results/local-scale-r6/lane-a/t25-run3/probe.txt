@@ -1,0 +1,2 @@
+1 up_est=4064 gw_fds_jiffies=104110 3439 sockstat=[TCP: inuse 104059 orphan 0 tw 5039 alloc 208358 mem 1444]
+4 up_est=4064 gw_fds_jiffies=28086 4053 sockstat=[TCP: inuse 24458 orphan 310 tw 65536 alloc 49255 mem 3748]

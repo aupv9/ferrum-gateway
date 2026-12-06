@@ -84,6 +84,7 @@ gate() {
     done
     step python3 -B tests/security/security_suite.py target/debug/ferrum
     step python3 -B tests/security/fd_exhaustion_smoke.py target/debug/ferrum
+    step python3 -B tests/integration/connect_failure_metric_smoke.py target/debug/ferrum
     step cargo build --locked -p ferrum-proxy --example pingora_spike
     step python3 tests/integration/pingora_smoke.py target/debug/examples/pingora_spike
     [ -f tests/integration/v03_routes_smoke.py ] && step python3 -B tests/integration/v03_routes_smoke.py target/debug/ferrum || true

@@ -1,0 +1,26 @@
+{"image": "ferrum-gateway:dev", "leader": "ferrum-controller-6769c9cf7d-df8s6", "event": "start", "t": 1796548021.135811}
+{"label": "baseline", "kind": "controller-follower", "pod": "ferrum-controller-6769c9cf7d-2xwd6", "vmrss_mib": 26.3, "vmhwm_mib": 26.3, "restarts_lastreason": "0,", "event": "sample", "t": 1796548021.287733}
+{"label": "baseline", "kind": "controller-leader", "pod": "ferrum-controller-6769c9cf7d-df8s6", "vmrss_mib": 31.8, "vmhwm_mib": 32.9, "restarts_lastreason": "0,", "event": "sample", "t": 1796548021.379373}
+{"label": "baseline", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-74tc6", "vmrss_mib": 29.1, "vmhwm_mib": 29.1, "event": "sample", "t": 1796548021.462858}
+{"seconds": 36, "counts": [4999, 4999, 0], "event": "base_ready", "t": 1796548058.50492}
+{"attempt": 0, "boundary": "r-04999", "creation_timestamps": ["2026-12-06T09:07:58Z", "2026-12-06T09:07:59Z"], "same_second": false, "event": "same_second_attempt", "t": 1796548080.321356}
+{"attempt": 1, "boundary": "r-05000", "creation_timestamps": ["2026-12-06T09:08:15Z"], "same_second": true, "event": "same_second_attempt", "t": 1796548097.253519}
+{"boundary_name": "r-05000", "boundary": ["True", "Accepted", "2026-12-06T09:08:15Z"], "newcomers": {"a-00000": ["False", "RouteLimitExceeded", "2026-12-06T09:08:15Z"], "a-00001": ["False", "RouteLimitExceeded", "2026-12-06T09:08:15Z"], "a-00002": ["False", "RouteLimitExceeded", "2026-12-06T09:08:15Z"]}, "same_creation_second": true, "counts": [5003, 5000, 3], "secret": "597016", "event": "same_second_newcomers", "t": 1796548125.3256278}
+{"label": "at_cap", "kind": "controller-follower", "pod": "ferrum-controller-6769c9cf7d-2xwd6", "vmrss_mib": 56.3, "vmhwm_mib": 56.3, "restarts_lastreason": "0,", "event": "sample", "t": 1796548165.602796}
+{"label": "at_cap", "kind": "controller-leader", "pod": "ferrum-controller-6769c9cf7d-df8s6", "vmrss_mib": 180.4, "vmhwm_mib": 256.2, "restarts_lastreason": "0,", "event": "sample", "t": 1796548165.681993}
+{"label": "at_cap", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-74tc6", "vmrss_mib": 77.2, "vmhwm_mib": 126.2, "event": "sample", "t": 1796548165.764572}
+{"pod": "ferrum-controller-6769c9cf7d-df8s6", "event": "restart_leader", "t": 1796548165.837625}
+{"leader": "ferrum-controller-6769c9cf7d-l9hgl", "event": "leader_after_restart", "t": 1796548167.143432}
+{"routes": 5003, "changed": 0, "changed_sample": {}, "secret_rv_before": "597016", "secret_rv_after": "597016", "counts": [5003, 5000, 3], "event": "restart_set_comparison", "t": 1796548259.877613}
+{"label": "after_restart", "kind": "controller-follower", "pod": "ferrum-controller-6769c9cf7d-2xwd6", "vmrss_mib": 56.2, "vmhwm_mib": 56.2, "restarts_lastreason": "0,", "event": "sample", "t": 1796548260.030852}
+{"label": "after_restart", "kind": "controller-leader", "pod": "ferrum-controller-6769c9cf7d-l9hgl", "vmrss_mib": 80.5, "vmhwm_mib": 153.9, "restarts_lastreason": "0,", "event": "sample", "t": 1796548260.116288}
+{"label": "after_restart", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-74tc6", "vmrss_mib": 77.2, "vmhwm_mib": 126.2, "event": "sample", "t": 1796548260.201316}
+{"route": "r-00030", "host_code_before": "200", "newcomer_a_00000_admitted": true, "seconds_to_admit": 3.6, "host_code_after": "404", "counts": [5002, 5000, 2], "event": "delete_after_restart", "t": 1796548265.1199338}
+{"before": ["be-a-5fb587bb6c-rmstm"], "after": ["be-a-5fb587bb6c-rmstm", "be-a-5fb587bb6c-x9rpf"], "seconds_to_second_pod": 2.2, "newcomers_still_excluded": ["a-00001", "a-00002"], "event": "endpoint_change", "t": 1796548268.884022}
+{"route": "r-00020", "uid_changed": true, "recreated": ["False", "RouteLimitExceeded", "2026-12-06T09:11:10Z"], "a_00000": ["True", "Accepted", "2026-12-06T09:08:15Z"], "a_00001": ["True", "Accepted", "2026-12-06T09:08:15Z"], "a_00002": ["False", "RouteLimitExceeded", "2026-12-06T09:08:15Z"], "counts": [5002, 5000, 2], "event": "delete_recreate", "t": 1796548303.228374}
+{"counts": [4999, 4999, 0], "event": "before_invalid_test", "t": 1796548324.9001338}
+{"inv_zzx": [["True", "Accepted", "the route is accepted"]], "good": ["False", "RouteLimitExceeded", "2026-12-06T09:12:15Z"], "counts": [5000, 4999, 1], "good_host_code": "404", "event": "invalid_and_valid_newcomers", "t": 1796548363.006874}
+{"label": "final", "kind": "controller-follower", "pod": "ferrum-controller-6769c9cf7d-2xwd6", "vmrss_mib": 56.3, "vmhwm_mib": 56.3, "restarts_lastreason": "0,", "event": "sample", "t": 1796548368.458912}
+{"label": "final", "kind": "controller-leader", "pod": "ferrum-controller-6769c9cf7d-l9hgl", "vmrss_mib": 130.2, "vmhwm_mib": 214.2, "restarts_lastreason": "0,", "event": "sample", "t": 1796548368.586028}
+{"label": "final", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-74tc6", "vmrss_mib": 100.3, "vmhwm_mib": 130.3, "event": "sample", "t": 1796548368.787555}
+{"event": "end", "t": 1796548368.791666}

@@ -194,6 +194,19 @@ pub fn parent_names_gateway(parent_ref: &Value, route_ns: &str, gw: &ObjectKey) 
     id.0 == GATEWAY_GROUP && id.1 == "Gateway" && id.2 == gw.namespace && id.3 == gw.name
 }
 
+/// Does the route `status` hold an entry of `controller` for `gw` with `Accepted=True`? Durable
+/// evidence that the route was admitted (published) on that Gateway: routes left out are written
+/// with `Accepted=False` (see `reconcile::mark_invalid_routes`).
+pub fn status_admits(status: &Value, route_ns: &str, gw: &ObjectKey, controller: &str) -> bool {
+    array_of(&status["parents"]).iter().any(|p| {
+        p["controllerName"].as_str() == Some(controller)
+            && parent_names_gateway(&p["parentRef"], route_ns, gw)
+            && array_of(&p["conditions"])
+                .iter()
+                .any(|c| c["type"] == "Accepted" && c["status"] == "True")
+    })
+}
+
 /// New `status.parents` of a route: our entries for `gw` are replaced (stale ones dropped), entries
 /// of other Gateways and of other controllers are kept verbatim.
 pub fn route_parents(
@@ -557,6 +570,41 @@ mod tests {
             "ns",
             &gw_key()
         ));
+    }
+
+    #[test]
+    fn f036_status_admits_needs_our_accepted_true_entry_for_the_gateway() {
+        let entry = |ctrl: &str, gw: &str, accepted: &str| {
+            json!({"parentRef": {"name": gw}, "controllerName": ctrl,
+                   "conditions": [{"type": "Accepted", "status": accepted}]})
+        };
+        let c = "ferrum.io/gateway-controller";
+        let st = |e: Value| json!({"parents": [e]});
+        assert!(status_admits(
+            &st(entry(c, "gw", "True")),
+            "ns",
+            &gw_key(),
+            c
+        ));
+        assert!(!status_admits(
+            &st(entry(c, "gw", "False")),
+            "ns",
+            &gw_key(),
+            c
+        ));
+        assert!(!status_admits(
+            &st(entry("other/ctrl", "gw", "True")),
+            "ns",
+            &gw_key(),
+            c
+        ));
+        assert!(!status_admits(
+            &st(entry(c, "elsewhere", "True")),
+            "ns",
+            &gw_key(),
+            c
+        ));
+        assert!(!status_admits(&Value::Null, "ns", &gw_key(), c));
     }
 
     #[test]

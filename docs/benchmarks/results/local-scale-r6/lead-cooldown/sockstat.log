@@ -1,0 +1,11 @@
+2026-12-06T13:48:33Z before-run1 lg: TCP: inuse 1 orphan 0 tw 0 alloc 240 mem 284 | gw: TCP: inuse 1 orphan 0 tw 0 alloc 240 mem 284
+20:48  up 31 days, 10:34, 1 user, load averages: 4.24 5.16 5.05
+2026-12-06T13:50:03Z after-run1 lg: TCP: inuse 1 orphan 0 tw 65536 alloc 240 mem 239 | gw: TCP: inuse 1 orphan 0 tw 804 alloc 240 mem 239
+2026-12-06T13:51:33Z before-run2 lg: TCP: inuse 1 orphan 0 tw 0 alloc 240 mem 0 | gw: TCP: inuse 1 orphan 0 tw 0 alloc 240 mem 0
+20:51  up 31 days, 10:37, 1 user, load averages: 3.98 5.24 5.15
+2026-12-06T13:53:04Z after-run2 lg: TCP: inuse 1 orphan 0 tw 65536 alloc 240 mem 203 | gw: TCP: inuse 1 orphan 0 tw 626 alloc 240 mem 203
+2026-12-06T13:54:34Z before-run3 lg: TCP: inuse 1 orphan 0 tw 0 alloc 240 mem 0 | gw: TCP: inuse 1 orphan 0 tw 0 alloc 240 mem 0
+20:54  up 31 days, 10:40, 1 user, load averages: 2.79 4.32 4.79
+2026-12-06T13:56:04Z after-run3 lg: TCP: inuse 1 orphan 0 tw 65536 alloc 240 mem 437 | gw: TCP: inuse 1 orphan 0 tw 643 alloc 240 mem 437
+2026-12-06T13:56:04Z before-run4-nocooldown lg: TCP: inuse 1 orphan 0 tw 65536 alloc 240 mem 437 | gw: TCP: inuse 1 orphan 0 tw 643 alloc 240 mem 437
+2026-12-06T13:58:10Z after-run4 lg: TCP: inuse 1 orphan 0 tw 65536 alloc 240 mem 402 | gw: TCP: inuse 1 orphan 0 tw 3767 alloc 240 mem 402

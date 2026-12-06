@@ -1,0 +1,255 @@
+{
+ "verdict": "PASS",
+ "checks": [
+  {
+   "name": "requests_to_removed_backend_after_window",
+   "value": 0,
+   "threshold": "== 0 (sent >= 5.0s after the endpoint left the valid set)",
+   "pass": true
+  },
+  {
+   "name": "max_removal_convergence_s",
+   "value": 0.2072911262512207,
+   "threshold": "<= 5.0",
+   "pass": true
+  },
+  {
+   "name": "p99_addition_first_seen_s",
+   "value": 0.409,
+   "threshold": "<= 5.0 (sampling-limited upper bound)",
+   "pass": true
+  },
+  {
+   "name": "added_backends_never_seen",
+   "value": 0,
+   "threshold": "== 0 (alive >= window yet never answered)",
+   "pass": true
+  },
+  {
+   "name": "responses_from_unknown_backend",
+   "value": 0,
+   "threshold": "== 0 (never in any valid set, or > 1.0s before the watch saw it)",
+   "pass": true
+  },
+  {
+   "name": "unexplained_error_rate",
+   "value": 0.0,
+   "threshold": "<= 0.001",
+   "pass": true
+  },
+  {
+   "name": "stale_attributable_error_rate",
+   "value": 0.0,
+   "threshold": "<= 0.01",
+   "pass": true
+  },
+  {
+   "name": "service_request_rate_sufficient",
+   "value": "ok",
+   "threshold": ">= 1.0 req/s per Service",
+   "pass": true
+  },
+  {
+   "name": "churn_actions_failed",
+   "value": 0,
+   "threshold": "== 0",
+   "pass": true
+  },
+  {
+   "name": "generator_lag_p99_ms",
+   "value": 1.9,
+   "threshold": "< 250 (open loop held)",
+   "pass": true
+  },
+  {
+   "name": "stale_connect_failures_after_window",
+   "value": 0,
+   "threshold": "== 0 (upstream_connect_failures_total delta in a sample interval entirely after removal + 5.0s window of every dead address)",
+   "pass": true
+  },
+  {
+   "name": "connect_failure_sampling_coverage",
+   "value": 1.0,
+   "threshold": ">= 0.9 of the run covered by sample intervals <= 3 s",
+   "pass": true
+  }
+ ],
+ "window_s": 5.0,
+ "requests": 540000,
+ "span_s": 3600.0,
+ "rate_req_s": 150.0,
+ "requests_per_service": {
+  "be-scale": 135046,
+  "ghost": 134858,
+  "be-static": 135228,
+  "be-ready": 134868
+ },
+ "valid_responses": 539073,
+ "errors": {
+  "total": 0,
+  "stale_attributable": 0,
+  "unexplained": 0,
+  "by_kind": {},
+  "unexplained_sample": []
+ },
+ "stale_responses": {
+  "total": 927,
+  "by_age": {
+   "<0.5s": 927
+  },
+  "max_age_s": 0.207
+ },
+ "early_responses": {
+  "total": 0,
+  "max_s": 0
+ },
+ "removal_convergence_s": {
+  "all": {
+   "n": 803,
+   "min": 0.0,
+   "p50": 0.06,
+   "p90": 0.102,
+   "p99": 0.14,
+   "max": 0.207
+  },
+  "be-static": {
+   "n": 0,
+   "min": null,
+   "p50": null,
+   "p90": null,
+   "p99": null,
+   "max": null
+  },
+  "be-scale": {
+   "n": 404,
+   "min": 0.0,
+   "p50": 0.042,
+   "p90": 0.105,
+   "p99": 0.149,
+   "max": 0.207
+  },
+  "be-ready": {
+   "n": 200,
+   "min": 0.0,
+   "p50": 0.072,
+   "p90": 0.099,
+   "p99": 0.121,
+   "max": 0.129
+  },
+  "ghost": {
+   "n": 199,
+   "min": 0.0,
+   "p50": 0.065,
+   "p90": 0.101,
+   "p99": 0.11,
+   "max": 0.142
+  },
+  "censored_near_end": 0
+ },
+ "addition_first_seen_s": {
+  "all": {
+   "n": 804,
+   "min": 0.107,
+   "p50": 0.171,
+   "p90": 0.282,
+   "p99": 0.409,
+   "max": 0.508
+  },
+  "be-static": {
+   "n": 0,
+   "min": null,
+   "p50": null,
+   "p90": null,
+   "p99": null,
+   "max": null
+  },
+  "be-scale": {
+   "n": 406,
+   "min": 0.113,
+   "p50": 0.204,
+   "p90": 0.325,
+   "p99": 0.432,
+   "max": 0.508
+  },
+  "be-ready": {
+   "n": 199,
+   "min": 0.107,
+   "p50": 0.152,
+   "p90": 0.214,
+   "p99": 0.262,
+   "max": 0.29
+  },
+  "ghost": {
+   "n": 199,
+   "min": 0.108,
+   "p50": 0.148,
+   "p90": 0.215,
+   "p99": 0.328,
+   "max": 0.335
+  }
+ },
+ "never_seen": [],
+ "valid_set_changes": {
+  "be-static": 0,
+  "be-scale": 737,
+  "be-ready": 399,
+  "ghost": 398
+ },
+ "removals": {
+  "be-static": 0,
+  "be-scale": 404,
+  "be-ready": 200,
+  "ghost": 199
+ },
+ "additions": {
+  "be-static": 0,
+  "be-scale": 406,
+  "be-ready": 199,
+  "ghost": 199
+ },
+ "actions": {
+  "ready:off": 200,
+  "ready:on": 199,
+  "scale:": 399,
+  "slice:add": 199,
+  "slice:kill": 131,
+  "slice:remove": 68
+ },
+ "actions_failed_sample": [],
+ "connect_failures": {
+  "samples": 3601,
+  "sample_coverage": 1.0,
+  "gaps_over_max": 0,
+  "counter_resets": 0,
+  "total": {},
+  "in_window": {},
+  "straddling": {},
+  "stale_after_window": {},
+  "stale_after_window_total": 0,
+  "window_coverage_of_run": 0.549,
+  "stale_events_sample": [],
+  "slack_s": 1.0
+ },
+ "latency_ms_200": {
+  "n": 540000,
+  "min": 0.3,
+  "p50": 0.6,
+  "p90": 1.3,
+  "p99": 2.8,
+  "max": 56.2
+ },
+ "generator_lag_ms": {
+  "n": 540000,
+  "min": 0.0,
+  "p50": 0.2,
+  "p90": 0.6,
+  "p99": 1.9,
+  "max": 38.1
+ },
+ "notes": [
+  "one clock (driver pod); valid-set time = EndpointSlice watch receive time, so +-tens of ms of watch latency is inside every delay",
+  "removal delay = last 200 from the removed backend after the change (0 if none), a lower bound on the true convergence time",
+  "addition delay = first 200 from the added backend after the change, bounded below by load-balancer sampling gaps",
+  "kill-type staleness (removed AND dead address still held by the data plane) is masked from clients by connect retries; it is detected through the gateway's upstream_connect_failures_total{kind} (sampled ~1/s). The counter has no per-endpoint label, so a failure is attributed to a stale endpoint only when its sample interval lies entirely outside every removal-of-a-dead-address window (removal or pod death, plus the convergence window and 1 s sampling slack); window_coverage_of_run says how much of the run that excludes. Failures inside the windows are the expected kill-race cost and are reported separately"
+ ]
+}

@@ -115,7 +115,133 @@ fn probe(path: &str, period: u32, failure: u32) -> Value {
     })
 }
 
+/// Default data-plane resources: a request sized from the measured steady state, NO limit.
+/// See docs/benchmarks/memory.md (round 6) for the derivation and the sizing formula.
+pub fn default_data_plane_resources() -> Value {
+    json!({"requests": {"cpu": "25m", "memory": "96Mi"}})
+}
+
+static DATA_PLANE_RESOURCES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+
+/// Install the operator-configured data-plane resources (`--data-plane-resources`). Called once at startup
+/// with a value that passed [`parse_data_plane_resources`]; later calls are ignored.
+pub fn set_data_plane_resources(v: Value) {
+    let _ = DATA_PLANE_RESOURCES.set(v);
+}
+
+fn data_plane_resources() -> Value {
+    DATA_PLANE_RESOURCES
+        .get()
+        .cloned()
+        .unwrap_or_else(default_data_plane_resources)
+}
+
+/// Quantity in milli-units (cpu "250m" = 250, "1" = 1000). Supports the Kubernetes decimal and binary
+/// suffixes and plain or fractional decimals (3 digits); rejects everything else.
+fn quantity_milli(q: &str) -> Option<u128> {
+    let milli = q.strip_suffix('m');
+    let (num, mult): (&str, u128) = if let Some(n) = milli {
+        (n, 0)
+    } else {
+        [
+            ("Ei", 1u128 << 60),
+            ("Pi", 1 << 50),
+            ("Ti", 1 << 40),
+            ("Gi", 1 << 30),
+            ("Mi", 1 << 20),
+            ("Ki", 1 << 10),
+            ("E", 10u128.pow(18)),
+            ("P", 10u128.pow(15)),
+            ("T", 10u128.pow(12)),
+            ("G", 10u128.pow(9)),
+            ("M", 10u128.pow(6)),
+            ("k", 10u128.pow(3)),
+        ]
+        .iter()
+        .find_map(|(suf, m)| q.strip_suffix(suf).map(|n| (n, *m)))
+        .unwrap_or((q, 1))
+    };
+    let (int, frac) = num.split_once('.').unwrap_or((num, ""));
+    if (int.is_empty() && frac.is_empty())
+        || !int.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || int.len() > 18
+        || frac.len() > 3
+    {
+        return None;
+    }
+    let whole: u128 = if int.is_empty() { 0 } else { int.parse().ok()? };
+    if mult == 0 {
+        // "m" suffix: the number is already milli-units; fractions of a milli are rejected
+        return frac.is_empty().then_some(whole);
+    }
+    let mut f: u128 = if frac.is_empty() {
+        0
+    } else {
+        frac.parse().ok()?
+    };
+    for _ in frac.len()..3 {
+        f *= 10;
+    }
+    (whole * 1000 + f).checked_mul(mult)
+}
+
+/// Validate the `--data-plane-resources` JSON: `{"requests": {...}, "limits": {...}}` with only `cpu`,
+/// `memory` and `ephemeral-storage` string quantities, non-zero, and limit >= request per resource.
+pub fn parse_data_plane_resources(raw: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(raw).map_err(|e| format!("not valid JSON: {e}"))?;
+    let obj = v.as_object().ok_or("must be a JSON object")?;
+    let mut out = serde_json::Map::new();
+    for (section, body) in obj {
+        if section != "requests" && section != "limits" {
+            return Err(format!(
+                "unknown key {section:?} (only requests and limits)"
+            ));
+        }
+        let m = body
+            .as_object()
+            .ok_or_else(|| format!("{section} must be an object"))?;
+        let mut clean = serde_json::Map::new();
+        for (res, q) in m {
+            if !["cpu", "memory", "ephemeral-storage"].contains(&res.as_str()) {
+                return Err(format!(
+                    "{section}.{res}: only cpu, memory, ephemeral-storage"
+                ));
+            }
+            let qs = q
+                .as_str()
+                .ok_or_else(|| format!("{section}.{res} must be a string quantity"))?;
+            match quantity_milli(qs) {
+                Some(n) if n > 0 => {}
+                _ => {
+                    return Err(format!(
+                        "{section}.{res}: {qs:?} is not a positive quantity"
+                    ));
+                }
+            }
+            clean.insert(res.clone(), Value::String(qs.to_string()));
+        }
+        if !clean.is_empty() {
+            out.insert(section.clone(), Value::Object(clean));
+        }
+    }
+    if let (Some(r), Some(l)) = (out.get("requests"), out.get("limits")) {
+        for (res, rq) in r.as_object().into_iter().flatten() {
+            if let (Some(lq), Some(rq)) = (l.get(res).and_then(Value::as_str), rq.as_str())
+                && quantity_milli(lq) < quantity_milli(rq)
+            {
+                return Err(format!("limits.{res} {lq} is below requests.{res} {rq}"));
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 pub fn build(spec: &Spec<'_>) -> Objects {
+    build_with_resources(spec, &data_plane_resources())
+}
+
+pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
     let names = ResourceNames::for_gateway(&spec.gw.namespace, &spec.gw.name);
     let sel = selector_labels(spec.gw);
     let labels = all_labels(spec.gw, spec.infra);
@@ -215,7 +341,7 @@ pub fn build(spec: &Spec<'_>) -> Objects {
                             "readOnlyRootFilesystem": true,
                             "capabilities": {"drop": ["ALL"]},
                         },
-                        "resources": {"requests": {"cpu": "25m", "memory": "48Mi"}},
+                        "resources": resources,
                         "volumeMounts": [{"name": "run", "mountPath": MOUNT_PATH}],
                         "readinessProbe": probe("/readyz", 2, 3),
                         "startupProbe": probe("/readyz", 1, 60),
@@ -414,7 +540,7 @@ mod tests {
         assert_eq!(c["readinessProbe"]["exec"]["command"][0], "curl");
         assert_eq!(c["lifecycle"]["preStop"]["exec"]["command"][0], "sleep");
         assert_eq!(c["resources"]["requests"]["cpu"], "25m");
-        assert_eq!(c["resources"]["requests"]["memory"], "48Mi");
+        assert_eq!(c["resources"]["requests"]["memory"], "96Mi");
         let vol = &ps["volumes"][0];
         assert_eq!(vol["emptyDir"]["medium"], "Memory");
         assert_eq!(vol["emptyDir"]["sizeLimit"], "64Mi");
@@ -454,6 +580,68 @@ mod tests {
             o.names.service_account
         );
         assert_eq!(o.role_binding["roleRef"]["name"], o.names.role);
+    }
+
+    fn container_resources(o: &Objects) -> Value {
+        o.deployment["spec"]["template"]["spec"]["containers"][0]["resources"].clone()
+    }
+
+    #[test]
+    fn nfr_dp_resources_default_is_request_only_and_override_rolls_the_deployment() {
+        let o = objects(1, "h");
+        assert_eq!(container_resources(&o), default_data_plane_resources());
+        assert!(container_resources(&o).get("limits").is_none());
+        let g = gw();
+        let p = ports();
+        let inf = Infrastructure::default();
+        let spec = Spec {
+            gw: &g,
+            gw_uid: "uid-1",
+            image: "ferrum:test",
+            replicas: 1,
+            service_type: "ClusterIP",
+            listener_hash: "h",
+            ports: &p,
+            infra: &inf,
+        };
+        let r = parse_data_plane_resources(
+            r#"{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"256Mi"}}"#,
+        )
+        .expect("valid");
+        let o2 = build_with_resources(&spec, &r);
+        assert_eq!(container_resources(&o2), r);
+        // a different value changes the Deployment body, so the apply (keyed on body_hash) rolls it
+        assert_ne!(body_hash(&o.deployment), body_hash(&o2.deployment));
+        let o3 = build_with_resources(&spec, &r);
+        assert_eq!(body_hash(&o2.deployment), body_hash(&o3.deployment));
+    }
+
+    #[test]
+    fn nfr_dp_resources_validation() {
+        for bad in [
+            "",
+            "[]",
+            r#"{"request":{"memory":"1Mi"}}"#,
+            r#"{"requests":{"gpu":"1"}}"#,
+            r#"{"requests":{"memory":128}}"#,
+            r#"{"requests":{"memory":"lots"}}"#,
+            r#"{"requests":{"memory":"0"}}"#,
+            r#"{"requests":{"cpu":"0.5m"}}"#,
+            r#"{"requests":{"memory":"128Mi"},"limits":{"memory":"64Mi"}}"#,
+            r#"{"requests":{"cpu":"1"},"limits":{"cpu":"500m"}}"#,
+        ] {
+            assert!(parse_data_plane_resources(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "{}",
+            r#"{"requests":{"cpu":"0.5","memory":"1Gi"},"limits":{"cpu":"500m","memory":"1024Mi"}}"#,
+            r#"{"limits":{"memory":"256Mi"}}"#,
+        ] {
+            assert!(parse_data_plane_resources(good).is_ok(), "{good}");
+        }
+        assert_eq!(quantity_milli("1Ki"), Some(1_024_000));
+        assert_eq!(quantity_milli("1.5"), Some(1500));
+        assert_eq!(quantity_milli("250m"), Some(250));
     }
 
     fn objects_with_infra(infra: &Infrastructure) -> Objects {

@@ -1,0 +1,436 @@
+{
+ "verdict": "FAIL",
+ "checks": [
+  {
+   "name": "requests_to_removed_backend_after_window",
+   "value": 89,
+   "threshold": "== 0 (sent >= 5.0s after the endpoint left the valid set)",
+   "pass": false
+  },
+  {
+   "name": "max_removal_convergence_s",
+   "value": 25.557219743728638,
+   "threshold": "<= 5.0",
+   "pass": false
+  },
+  {
+   "name": "p99_addition_first_seen_s",
+   "value": 7.419,
+   "threshold": "<= 5.0 (sampling-limited upper bound)",
+   "pass": false
+  },
+  {
+   "name": "added_backends_never_seen",
+   "value": 6,
+   "threshold": "== 0 (alive >= window yet never answered)",
+   "pass": false
+  },
+  {
+   "name": "responses_from_unknown_backend",
+   "value": 0,
+   "threshold": "== 0 (never in any valid set, or > 1.0s before the watch saw it)",
+   "pass": true
+  },
+  {
+   "name": "unexplained_error_rate",
+   "value": 0.004583,
+   "threshold": "<= 0.001",
+   "pass": false
+  },
+  {
+   "name": "stale_attributable_error_rate",
+   "value": 0.002694,
+   "threshold": "<= 0.01",
+   "pass": true
+  },
+  {
+   "name": "service_request_rate_sufficient",
+   "value": "ok",
+   "threshold": ">= 1.0 req/s per Service",
+   "pass": true
+  },
+  {
+   "name": "churn_actions_failed",
+   "value": 0,
+   "threshold": "== 0",
+   "pass": true
+  },
+  {
+   "name": "generator_lag_p99_ms",
+   "value": 32169.5,
+   "threshold": "< 250 (open loop held)",
+   "pass": false
+  },
+  {
+   "name": "stale_connect_failures_after_window",
+   "value": 62,
+   "threshold": "== 0 (upstream_connect_failures_total delta in a sample interval entirely after removal + 5.0s window of every dead address)",
+   "pass": false
+  },
+  {
+   "name": "connect_failure_sampling_coverage",
+   "value": 1.0,
+   "threshold": ">= 0.9 of the run covered by sample intervals <= 3 s",
+   "pass": true
+  }
+ ],
+ "window_s": 5.0,
+ "requests": 36000,
+ "span_s": 240.0,
+ "rate_req_s": 150.0,
+ "requests_per_service": {
+  "be-scale": 9119,
+  "ghost": 8986,
+  "be-static": 8937,
+  "be-ready": 8958
+ },
+ "valid_responses": 35466,
+ "errors": {
+  "total": 262,
+  "stale_attributable": 97,
+  "unexplained": 165,
+  "by_kind": {
+   "timeout": 228,
+   "http504": 18,
+   "http502": 16
+  },
+  "unexplained_sample": [
+   [
+    1796557942.76,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557942.88,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.0,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.1,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.2,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.31,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.48,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.61,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.75,
+    "ghost",
+    "timeout"
+   ],
+   [
+    1796557943.88,
+    "ghost",
+    "timeout"
+   ]
+  ]
+ },
+ "stale_responses": {
+  "total": 272,
+  "by_age": {
+   "<0.5s": 62,
+   "<1s": 22,
+   "<2s": 34,
+   "<5s": 65,
+   ">=5s": 89
+  },
+  "max_age_s": 25.557
+ },
+ "early_responses": {
+  "total": 0,
+  "max_s": 0
+ },
+ "removal_convergence_s": {
+  "all": {
+   "n": 53,
+   "min": 0.0,
+   "p50": 0.071,
+   "p90": 1.912,
+   "p99": 25.557,
+   "max": 25.557
+  },
+  "be-static": {
+   "n": 0,
+   "min": null,
+   "p50": null,
+   "p90": null,
+   "p99": null,
+   "max": null
+  },
+  "be-scale": {
+   "n": 28,
+   "min": 0.0,
+   "p50": 0.002,
+   "p90": 0.105,
+   "p99": 0.126,
+   "max": 0.126
+  },
+  "be-ready": {
+   "n": 13,
+   "min": 0.0,
+   "p50": 0.095,
+   "p90": 8.531,
+   "p99": 25.557,
+   "max": 25.557
+  },
+  "ghost": {
+   "n": 12,
+   "min": 0.0,
+   "p50": 0.109,
+   "p90": 1.912,
+   "p99": 1.913,
+   "max": 1.913
+  },
+  "censored_near_end": 0
+ },
+ "addition_first_seen_s": {
+  "all": {
+   "n": 46,
+   "min": 0.113,
+   "p50": 0.203,
+   "p90": 0.445,
+   "p99": 7.419,
+   "max": 7.419
+  },
+  "be-static": {
+   "n": 0,
+   "min": null,
+   "p50": null,
+   "p90": null,
+   "p99": null,
+   "max": null
+  },
+  "be-scale": {
+   "n": 23,
+   "min": 0.116,
+   "p50": 0.218,
+   "p90": 0.433,
+   "p99": 7.419,
+   "max": 7.419
+  },
+  "be-ready": {
+   "n": 12,
+   "min": 0.123,
+   "p50": 0.2,
+   "p90": 0.45,
+   "p99": 1.094,
+   "max": 1.094
+  },
+  "ghost": {
+   "n": 11,
+   "min": 0.113,
+   "p50": 0.146,
+   "p90": 0.226,
+   "p99": 3.433,
+   "max": 3.433
+  }
+ },
+ "never_seen": [
+  [
+   "be-scale",
+   "10.42.1.21",
+   1796557931.137754,
+   42.7
+  ],
+  [
+   "be-scale",
+   "10.42.1.22",
+   1796557931.146672,
+   16.4
+  ],
+  [
+   "be-scale",
+   "10.42.0.43",
+   1796557931.3646705,
+   8.0
+  ],
+  [
+   "be-scale",
+   "10.42.3.108",
+   1796557931.4675593,
+   16.0
+  ],
+  [
+   "be-scale",
+   "10.42.3.109",
+   1796557956.5352778,
+   8.0
+  ],
+  [
+   "ghost",
+   "10.42.3.105",
+   1796557944.3508527,
+   26.5
+  ]
+ ],
+ "valid_set_changes": {
+  "be-static": 0,
+  "be-scale": 52,
+  "be-ready": 25,
+  "ghost": 24
+ },
+ "removals": {
+  "be-static": 0,
+  "be-scale": 28,
+  "be-ready": 13,
+  "ghost": 12
+ },
+ "additions": {
+  "be-static": 0,
+  "be-scale": 28,
+  "be-ready": 12,
+  "ghost": 12
+ },
+ "actions": {
+  "ready:off": 13,
+  "ready:on": 12,
+  "scale:": 25,
+  "slice:add": 12,
+  "slice:kill": 9,
+  "slice:remove": 3
+ },
+ "actions_failed_sample": [],
+ "connect_failures": {
+  "samples": 252,
+  "sample_coverage": 1.0,
+  "gaps_over_max": 0,
+  "counter_resets": 0,
+  "total": {
+   "refused": 2,
+   "timeout": 270,
+   "unreachable": 16
+  },
+  "in_window": {
+   "refused": 2,
+   "timeout": 186,
+   "unreachable": 3
+  },
+  "straddling": {
+   "timeout": 33,
+   "unreachable": 2
+  },
+  "stale_after_window": {
+   "timeout": 51,
+   "unreachable": 11
+  },
+  "stale_after_window_total": 62,
+  "window_coverage_of_run": 0.564,
+  "stale_events_sample": [
+   {
+    "t0": 1796557958.897,
+    "t1": 1796557959.904,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 7
+   },
+   {
+    "t0": 1796557984.898,
+    "t1": 1796557985.904,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 4
+   },
+   {
+    "t0": 1796557985.904,
+    "t1": 1796557986.921,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 2
+   },
+   {
+    "t0": 1796557986.921,
+    "t1": 1796557987.928,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 6
+   },
+   {
+    "t0": 1796557986.921,
+    "t1": 1796557987.928,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "unreachable",
+    "n": 2
+   },
+   {
+    "t0": 1796557987.928,
+    "t1": 1796557988.941,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 4
+   },
+   {
+    "t0": 1796557987.928,
+    "t1": 1796557988.941,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "unreachable",
+    "n": 4
+   },
+   {
+    "t0": 1796557988.941,
+    "t1": 1796557989.952,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 5
+   },
+   {
+    "t0": 1796557989.952,
+    "t1": 1796557990.959,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "timeout",
+    "n": 3
+   },
+   {
+    "t0": 1796557989.952,
+    "t1": 1796557990.959,
+    "pod": "fg-churn-a0e69c76-8648d9d785-dkzq7",
+    "kind": "unreachable",
+    "n": 2
+   }
+  ],
+  "slack_s": 1.0
+ },
+ "latency_ms_200": {
+  "n": 35738,
+  "min": 0.2,
+  "p50": 0.5,
+  "p90": 1.2,
+  "p99": 2.8,
+  "max": 5003.3
+ },
+ "generator_lag_ms": {
+  "n": 36000,
+  "min": 0.0,
+  "p50": 0.2,
+  "p90": 14802.0,
+  "p99": 32169.5,
+  "max": 33989.4
+ },
+ "notes": [
+  "one clock (driver pod); valid-set time = EndpointSlice watch receive time, so +-tens of ms of watch latency is inside every delay",
+  "removal delay = last 200 from the removed backend after the change (0 if none), a lower bound on the true convergence time",
+  "addition delay = first 200 from the added backend after the change, bounded below by load-balancer sampling gaps",
+  "kill-type staleness (removed AND dead address still held by the data plane) is masked from clients by connect retries; it is detected through the gateway's upstream_connect_failures_total{kind} (sampled ~1/s). The counter has no per-endpoint label, so a failure is attributed to a stale endpoint only when its sample interval lies entirely outside every removal-of-a-dead-address window (removal or pod death, plus the convergence window and 1 s sampling slack); window_coverage_of_run says how much of the run that excludes. Failures inside the windows are the expected kill-race cost and are reported separately"
+ ]
+}

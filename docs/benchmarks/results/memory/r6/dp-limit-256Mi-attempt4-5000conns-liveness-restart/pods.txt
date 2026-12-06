@@ -1,0 +1,1 @@
+fg-scale-d1b60a5c-5fbcb44f76-t7jmg 1 {"terminated": {"containerID": "containerd://fab7d08c38be2c2b04567f901e89d65c4a9edd3dcfeb50e65f53a6d3a6527011", "exitCode": 0, "finishedAt": "2026-12-06T07:47:50Z", "reason": "Completed", "startedAt": "2026-12-06T07:47:06Z"}}

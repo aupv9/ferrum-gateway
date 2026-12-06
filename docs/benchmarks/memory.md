@@ -195,7 +195,7 @@ Findings:
 Validation (run with the 192Mi request; a request does not change memory behaviour, and the 256Mi request was not re-run): with the values installed (`tests/conformance/install.sh`) the 5000-HTTPRoute step ran twice in `k8s-C-final-limits`
 and four times in `k8s-C-cycles` with 0 restarts and no OOMKilled `lastState`. The limit assumes the jemalloc build: the glibc
 leader peaked at 456-466 MiB with the same load, which would be at the edge of 512Mi, so reverting the allocator needs the limit
-back at 1Gi. The data plane has no chart knob (the controller writes a pod template with request 48Mi / 25m, no limit, tmpfs run
+back at 1Gi. (Round 6 added the knob, see the last section; at round 5 the data plane had no chart knob: the controller wrote a pod template with request 48Mi / 25m, no limit, tmpfs run
 dir 64Mi); measured with memC: 26-29 MiB idle, 74 MiB steady and 133-187 MiB peak at the cap, plus about 22 KiB per held client
 connection (docs/benchmarks/local-scale.md). A limit was deliberately not added because connection memory is workload-specific.
 
@@ -233,7 +233,7 @@ Secret per HTTPRoute (8 compiled routes, about 1.26 KB each), `MAX_SECRET_BYTES`
 
 - 72 h / multi-hour soak at the cap (cycle drift not excluded); no heap profiler or counting-allocator build (jemalloc `stats` feature is
   off, so allocated versus resident was inferred from decay-0 runs); standalone cannot reach 10,000 routes (1 MiB cap).
-- Data plane request/limit in the chart (needs a template and a controller flag).
+- Data plane request/limit in the chart: done in round 6 (below).
 
 ## Integration note (round 5)
 
@@ -243,3 +243,111 @@ The data-plane history change recommended above is applied in the tree: `crates/
 tree and the 5000-route step was re-run at the chart limits (request 192Mi / limit 512Mi): see `docs/benchmarks/k8s-scale.md`
 "Round 5" and `docs/benchmarks/results/round5-overflow/events.jsonl` (leader VmHWM 276-298 MiB, data plane peak 189 MiB, 0 restarts).
 The defect ids are F-032 (route overflow), F-033 (this lane) and F-034 (descriptor exhaustion).
+
+## Round 6: data-plane resources, held-connection limit test, controller ramp at the final chart
+
+All numbers: single macOS laptop (Apple M4), colima Linux VM (6 vCPU), k3d cluster `ferrum`; load generator, gateway, backends
+and other lanes' work share it (host load average 4-8 during the runs), so they are **indicative**, not dedicated-host
+results, and say nothing relative to NGINX. Raw files: `docs/benchmarks/results/memory/r6/`. Image `ferrum-gateway:dev`
+(arm64, built by `tests/conformance/build-images.sh --only ferrum` from the shared working tree, other lanes' in-progress
+edits included): `ferrum` sha256 `2885cdcca33c17925d663fc8b3451a43f84857ce3445d0c0421e8246895fd451`, `ferrum-controller`
+sha256 `1488da2ed2bc9a5d5268491cd69f5bbc2e453dbfea5ba46b2f00b4399bb80e78`, image id
+`sha256:53262ca5c9aecd844c9976da6bdfcd53b1dd3ca6aba1f35d0ebb3e037e4e039e`.
+
+### What changed
+
+- `--data-plane-resources` / `FERRUM_DATA_PLANE_RESOURCES` on the controller (JSON `{"requests":{..},"limits":{..}}`; keys cpu,
+  memory, ephemeral-storage; positive Kubernetes quantities; limit >= request; anything else is a startup usage error).
+  Chart value `dataPlane.resources` (rendered with `toJson`). Applied to the provisioned container in
+  `crates/ferrum-controller/src/provision.rs`; the value is part of the Deployment body, so changing it changes the pod template
+  and rolls every data-plane Deployment (observed: `1 old replicas are pending termination` on each helm upgrade below).
+  Tests: `nfr_dp_resources_default_is_request_only_and_override_rolls_the_deployment`, `nfr_dp_resources_validation` (provision.rs),
+  `nfr_dp_resources_flag_is_validated` (config.rs), `tests/integration/helm_dataplane_resources.py` (helm template).
+- Per-Gateway override: **not supported**. The only Gateway-level infrastructure input is `spec.infrastructure` labels and
+  annotations; `infrastructure.parametersRef` is rejected by design (Accepted=False/InvalidParameters, ferrum-gwapi
+  `fr16_infra_invalid_parameters_ref_is_accepted_false_invalid_parameters`), so resources are chart-wide. Documented in the chart README.
+- Default: `requests {cpu: 25m, memory: 96Mi}`, **no limit** (was 25m / 48Mi hard-coded). Derivation, from the measurements in
+  this file and `local-scale.md`: 26-29 MiB idle, 67-74 MiB steady at 5000 HTTPRoutes (10,000 compiled), 133-189 MiB transient peak
+  while a snapshot is applied, and (measured below) about 26 KiB per held proxied connection. A request only drives scheduling, so
+  it is set at the steady state at the cap (about 74 MiB) plus a margin, rounded to 96Mi. No limit by default because the
+  transient peak and the connection term are workload-specific, and an OOMKill under a connection spike (shown below) is worse
+  than an unbounded pod. Sizing formula for operators who want a limit (a heuristic built on these numbers, not a guarantee):
+  `limit = 1.25 * (30 MiB + 16 KiB * compiled routes + 26 KiB * peak concurrent connections) + tmpfs use`. 16 KiB per compiled
+  route is the transient peak ((189-27) MiB / 10,000), the steady value is about 4.7 KiB. The memory-backed `/run/ferrum` tmpfs
+  (sizeLimit 64Mi) is charged to the pod cgroup and therefore counts toward a limit.
+
+### Finding F-039 (fixed): data plane died at about 500 held connections (soft RLIMIT_NOFILE 1024)
+
+The first held-connection attempts did not test memory at all. A data-plane container starts with soft `RLIMIT_NOFILE` 1024
+(`Max open files 1024 524288`, `/proc/1/limits` in the pod; `docker run --entrypoint sh ferrum-gateway:dev -c 'ulimit -n'` also
+prints 1024). Each proxied client connection holds two descriptors (`fd_pairing.py`: 2.00 per connection), so about 500
+concurrent connections exhaust it. Accept then fails with EMFILE on **every** listener, including the operations listener, so
+`/healthz` timed out and the **liveness probe killed the pod** (exit 0, reason Completed, restart count 1). With 2000 clients the
+raw file `dp-limit-256Mi-attempt5-2000conns-nofile1024-liveness-restart/samples.jsonl` shows `/healthz` returning `000` after 5 s
+at t=18-36 s, 1 restart, 0 of 2000 connections established; attempt 4 (5000 clients) restarted the same way. F-034 (round 5)
+made EMFILE a neutral error but nothing raised the limit. Fix: `raise_nofile_limit()` in `crates/ferrum-bin/src/main.rs` raises
+the soft limit to `min(hard, 1,048,576)` for `ferrum run` (both modes) with the safe `nix` API (new direct dependency of
+ferrum-bin with `default-features = false, features = ["resource"]`; `nix 0.31.4` was already in `Cargo.lock` through pingora,
+the lock diff is one line; `cargo deny --all-features check`: advisories, bans, licenses, sources ok), logs the change on stderr,
+warns when the limit stays below 8192. Test: `nfr_nofile_soft_limit_is_raised_to_hard_or_target`. After the fix the same load
+held all 5000 connections with 0 restarts. The k8s data-plane pod cannot raise a limit through the pod spec, which is why this is
+done in the process.
+
+### Data plane with a memory limit: 4999 routes + held connections
+
+Setup (`tests/scale/mem/k8s_dp_limit.sh`): gateway `ferrum-scale/scale`, 1 replica, 4999 HTTPRoutes of the scale shape (2 rules
+each, 9998 compiled) plus one `hold` route (1 rule, 9999 compiled; the 5000th scale route had to be removed because 5000 two-rule
+routes fill the 10,000 cap and the newest route is then left out with `RouteLimitExceeded`, observed). `hold` points at a
+dedicated nginx backend (`worker_connections 65536`, `keepalive_timeout 300s`; kept because it is what the measured runs used). `helm upgrade` with
+`dataPlane.resources.limits.memory=<L>` (this rolls the data plane), then `rollout restart` for a fresh pod, then
+`tests/scale/loadgen.py` in a pod (image `ferrum-scale:local`, imported into k3d and removed again): `--conns 5000 --rate 200
+--duration 90 --touch-idle 10 --procs 2 --ramp-rate 250`, default gateway timeouts. Sampled every 5 s: `/proc/1/status`
+VmRSS/VmHWM, cgroup `memory.current`/`memory.peak`, restartCount/lastState, `/healthz` latency. (The first sample of each run
+can read the outgoing pod; use the `pods.txt` file and the later rows.)
+
+| run | limit | held connections (established / alive at end) | loadgen errors | data plane VmRSS / VmHWM | cgroup memory.peak | restarts / OOMKilled |
+|---|---|---|---|---|---|---|
+| `dp-limit-256Mi-5000conns` | 256Mi | 5000 / 5000 | 0 of 18,000 measured requests (p99 5.35 ms) | 201 / 201 MiB (73 MiB before load) | 211 MiB (82% of the limit) | 0 / no |
+| `dp-limit-128Mi-too-small-5000conns` (controlled failure) | 128Mi | 0 / 0 (4214 dropped, 387 refused, 213 timeouts) | n/a | 113 / 118 MiB at the kill | 109 MiB | 2 / **OOMKilled, exit 137**, twice in 10 s, then crash-looping |
+
+Slope: (201 - 73) MiB / 5000 = about 26 KiB per held proxied connection (RSS; each connection is one client socket plus one
+pooled upstream connection; in-kernel socket memory is charged to the cgroup on top, 211 vs 201 MiB). This is higher than the
+22 KiB in `local-scale.md` (which measured the client side of idle connections through a different harness); both are single-run
+indicative values. The 256Mi limit holds 5000 connections at the cap with 1.2x headroom, so it is **not** a recommended default:
+10,000 connections at the same limit would be expected to OOM (extrapolation, not run). The too-small run was deliberately
+destructive and then restored: `tests/scale/mem/k8s_dp_limit.sh restore` (chart defaults, no limit), namespace `ferrum-scale`
+deleted and waited, imported images removed from the k3d nodes.
+
+Failed attempts kept as evidence of the harness traps (all earlier than the fd fix): `attempt1`/`attempt2` held only
+about 900-1100 of 5000 connections with 503s on the shared busybox backends; I first blamed the backends, but about 1000
+connections is what the 1024-descriptor limit allows and 503 `error_class=internal` is how F-034 reports local EMFILE, so the
+descriptor limit is the likely cause (inferred afterwards, not separately verified), and the dedicated nginx backend and the
+redirect experiment turned out to be unnecessary; `attempt3` used a RequestRedirect route and the gateway answers it with `Connection: close`, so nothing is
+held (an observation, not a defect); `attempt4`/`attempt5` are the descriptor-limit restarts above.
+
+### Controller ramp at the final chart (item 3)
+
+`tests/scale/mem/k8s_mem.sh run docs/benchmarks/results/memory/r6/ramp-default` (1000 -> 5000 -> 1000 HTTPRoutes, 60 s settle,
+chart controller request **256Mi**, limit **512Mi**, data plane at the new default 96Mi request / no limit). Raw:
+`ramp-default/samples.jsonl`. RSS / VmHWM in MiB (`kubectl top` working set in the file):
+
+| step | leader | follower | data plane |
+|---|---|---|---|
+| baseline | 24 / 24 | 23 / 23 | 29 / 29 |
+| 1000 | 63 / 79 | 30 / 30 | 40 / 47 |
+| 2000 | 99 / 180 | 37 / 37 | 51 / 89 |
+| 3000 | 115 / 225 | 42 / 42 | 65 / 116 |
+| 4000 | 164 / 232 | 50 / 50 | 63 / 157 |
+| 5000 | 202 / 284 | 56 / 56 | 67 / 182 |
+| back to 1000 | 139 / 284 | 44 / 55 | 46 / 187 |
+
+Controller restarts 0, no OOMKilled (`restarts_lastreason` `0,` on every row). The leader's peak (284 MiB) is above the 256Mi
+request and 0.55x of the 512Mi limit, consistent with the round-5 range (252-298 MiB). One ramp, one pass: this does not show
+that a longer soak stays flat. No connection load was applied during this ramp; the data-plane column matches the earlier 74 MiB steady / 133-189 MiB peak figures.
+
+### Honest limits
+
+Single runs per cell. The sizing formula's route term (16 KiB) is the transient peak at the cap and its connection term comes
+from one 5000-connection run; neither was measured at other route counts or with TLS. Held connections used the plain HTTP
+listener and a trivial backend. Memory was not sampled with the CPU-contended host quiet; the authoritative numbers belong to a
+later quiet-host run. Not run: a limit test with 10,000+ connections, TLS connections, a lower-bound request-only soak.

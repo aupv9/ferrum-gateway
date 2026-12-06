@@ -1,0 +1,18 @@
+# (iii) data-plane pod fg-scale-d1b60a5c-ccd47497d-74tc6 /metrics (127.0.0.1:9090, in-pod curl), 2026-12-06T09:13:39Z
+# HELP upstream_connect_failures_total Upstream connects that failed against an endpoint, by kind (excludes local resource errors).
+# TYPE upstream_connect_failures_total counter
+upstream_connect_failures_total{kind="refused"} 0
+upstream_connect_failures_total{kind="timeout"} 0
+upstream_connect_failures_total{kind="unreachable"} 0
+upstream_connect_failures_total{kind="other"} 0
+# (ii) provisioned Deployment resources with chart default
+{"requests":{"cpu":"25m","memory":"96Mi"}}
+{"requests":{"cpu":"25m","memory":"96Mi"}}
+# (ii) after helm upgrade --set dataPlane.resources.requests.cpu=30m,requests.memory=128Mi,limits.memory=1Gi (old pod(s): fg-scale-d1b60a5c-ccd47497d-74tc6)
+{"limits":{"memory":"1Gi"},"requests":{"cpu":"30m","memory":"128Mi"}}
+fg-scale-d1b60a5c-78fccd589-4z5zc Running {"limits":{"memory":"1Gi"},"requests":{"cpu":"30m","memory":"128Mi"}}
+# restored to chart defaults:
+{"requests":{"cpu":"25m","memory":"96Mi"}}
+NAME                                 READY   STATUS    RESTARTS   AGE
+ferrum-controller-6769c9cf7d-4fssw   1/1     Running   0          6s
+ferrum-controller-6769c9cf7d-dhw22   1/1     Running   0          6s

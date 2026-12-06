@@ -15,6 +15,37 @@ use std::{env, path::Path, process::ExitCode};
 
 const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum version\n  ferrum [--help | --version]\n\n`run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and\nreports ACK/NACK into the status ConfigMap; it excludes a config path.\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material) exactly as `run` does before serving.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error.";
 
+/// Soft fd limit this process aims for; the hard limit caps it.
+const NOFILE_TARGET: u64 = 1_048_576;
+
+/// Raise the soft `RLIMIT_NOFILE` towards `min(hard, NOFILE_TARGET)`. Returns `(before, after)` soft limits, or
+/// `None` when the limits cannot be read or raised (the process then keeps what it has; never fatal).
+#[cfg(unix)]
+fn raise_nofile_limit() -> Option<(u64, u64)> {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).ok()?;
+    let mut want = hard.min(NOFILE_TARGET);
+    if want <= soft {
+        return Some((soft, soft));
+    }
+    // macOS rejects values above kern.maxfilesperproc even when the hard limit is "infinity": step down.
+    while want > soft {
+        if setrlimit(Resource::RLIMIT_NOFILE, want, hard).is_ok() {
+            return Some((soft, want));
+        }
+        want = soft.max(want / 2);
+        if want == soft {
+            break;
+        }
+    }
+    Some((soft, soft))
+}
+
+#[cfg(not(unix))]
+fn raise_nofile_limit() -> Option<(u64, u64)> {
+    None
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let args: Vec<&std::ffi::OsStr> = args.iter().map(|arg| arg.as_os_str()).collect();
@@ -31,9 +62,13 @@ fn main() -> ExitCode {
             return check(Path::new(path), true);
         }
         [cmd, path] if *cmd == "run" && !path.to_string_lossy().starts_with("--") => {
+            note_nofile(raise_nofile_limit());
             return run(Path::new(path));
         }
-        [cmd, rest @ ..] if *cmd == "run" => return run_kubernetes(rest),
+        [cmd, rest @ ..] if *cmd == "run" => {
+            note_nofile(raise_nofile_limit());
+            return run_kubernetes(rest);
+        }
         _ => {
             eprintln!("{HELP}");
             return ExitCode::from(2);
@@ -41,6 +76,22 @@ fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+fn note_nofile(r: Option<(u64, u64)>) {
+    match r {
+        Some((before, after)) if after > before => {
+            eprintln!("ferrum: raised the open-file soft limit from {before} to {after}");
+        }
+        Some((_, after)) if after < 8192 => {
+            eprintln!(
+                "ferrum: open-file limit is {after}; each proxied connection needs two descriptors, so \
+                 about {} concurrent connections will exhaust it (raise the hard limit, ulimit -Hn)",
+                after / 2
+            );
+        }
+        _ => {}
+    }
 }
 
 fn check(path: &Path, deep: bool) -> ExitCode {
@@ -220,5 +271,34 @@ mod tests {
         assert!(parse(&["--kubernetes-secret"]).is_err());
         assert!(parse(&["--kubernetes-secret", "a/b", "--kubernetes-secret", "a/c"]).is_err());
         assert!(parse(&["--bogus", "x"]).is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod nofile_tests {
+    use super::*;
+
+    #[test]
+    fn nfr_nofile_soft_limit_is_raised_to_hard_or_target() {
+        use nix::sys::resource::{Resource, getrlimit, setrlimit};
+        let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+        // Start from a container-like low soft limit (lowering it is always allowed), so the raise is exercised even
+        // when the test runner already inherits a high one.
+        let low = soft.min(256);
+        setrlimit(Resource::RLIMIT_NOFILE, low, hard).expect("lower the soft limit");
+        let (before, after) = raise_nofile_limit().expect("limits readable");
+        assert_eq!(before, low);
+        if hard > low {
+            assert!(
+                after > before,
+                "soft limit stayed at {before} below hard {hard}"
+            );
+        }
+        let (soft_now, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
+        assert!(after >= before);
+        assert_eq!(soft_now, after);
+        // either the target or the hard limit was reached, or the platform capped it (macOS maxfilesperproc)
+        assert!(after >= before.min(hard));
+        assert!(after >= 256);
     }
 }

@@ -229,6 +229,24 @@ pub enum RetryBudgetResult {
 
 const RETRY_RESULTS: [&str; 2] = ["allowed", "exhausted"];
 
+/// Why an upstream connect failed (`upstream_connect_failures_total{kind}`). The label set is
+/// closed, so the series count is fixed; there is no endpoint or route label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectFailureKind {
+    Refused = 0,
+    Timeout = 1,
+    Unreachable = 2,
+    Other = 3,
+}
+
+const CONNECT_FAILURE_KINDS: [&str; 4] = ["refused", "timeout", "unreachable", "other"];
+
+impl ConnectFailureKind {
+    pub fn as_str(self) -> &'static str {
+        CONNECT_FAILURE_KINDS[self as usize]
+    }
+}
+
 /// Write the mirror families for one scope (`prefix` is `mirror` or `tenant_mirror`, `labels`
 /// is empty or `tenant="<id>",`).
 fn write_mirror_series(output: &mut String, prefix: &str, labels: &str, counts: &[u64; 13]) {
@@ -378,6 +396,7 @@ struct State {
     spans_dropped: [AtomicU64; SPAN_DROP_REASONS.len()],
     mirror: [AtomicU64; MIRROR_OUTCOMES.len()],
     retry_budget: [AtomicU64; RETRY_RESULTS.len()],
+    connect_failures: [AtomicU64; CONNECT_FAILURE_KINDS.len()],
     observations: Mutex<Observations>,
 }
 
@@ -565,6 +584,12 @@ impl Metrics {
     /// Count a retry decision of the retry budget.
     pub fn record_retry_budget(&self, result: RetryBudgetResult) {
         self.0.retry_budget[result as usize].fetch_add(1, Relaxed);
+    }
+
+    /// Count one upstream connect failure that is attributable to the endpoint (not a local
+    /// resource error such as descriptor exhaustion, which has its own counter).
+    pub fn record_upstream_connect_failure(&self, kind: ConnectFailureKind) {
+        self.0.connect_failures[kind as usize].fetch_add(1, Relaxed);
     }
 
     pub fn record_tenant_rejected(&self, tenant: &str, reason: TenantRejectReason) {
@@ -819,6 +844,20 @@ impl Metrics {
             )
             .unwrap();
         }
+        metadata(
+            &mut output,
+            "upstream_connect_failures_total",
+            "counter",
+            "Upstream connects that failed against an endpoint, by kind (excludes local resource errors).",
+        );
+        for (label, count) in CONNECT_FAILURE_KINDS.iter().zip(&self.0.connect_failures) {
+            writeln!(
+                output,
+                "upstream_connect_failures_total{{kind=\"{label}\"}} {}",
+                count.load(Relaxed)
+            )
+            .unwrap();
+        }
         scalar(
             &mut output,
             "otel_spans_exported_total",
@@ -996,6 +1035,26 @@ fn scalar(output: &mut String, name: &str, kind: &str, help: &str, value: &Atomi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn f037_upstream_connect_failures_are_counted_by_bounded_kind() {
+        let metrics = Metrics::new(1);
+        let before = metrics.render_prometheus();
+        assert!(before.contains("upstream_connect_failures_total{kind=\"refused\"} 0"));
+        metrics.record_upstream_connect_failure(ConnectFailureKind::Refused);
+        metrics.record_upstream_connect_failure(ConnectFailureKind::Refused);
+        metrics.record_upstream_connect_failure(ConnectFailureKind::Timeout);
+        let out = metrics.render_prometheus();
+        assert!(out.contains("upstream_connect_failures_total{kind=\"refused\"} 2"));
+        assert!(out.contains("upstream_connect_failures_total{kind=\"timeout\"} 1"));
+        assert!(out.contains("upstream_connect_failures_total{kind=\"unreachable\"} 0"));
+        assert!(out.contains("upstream_connect_failures_total{kind=\"other\"} 0"));
+        assert_eq!(
+            out.matches("upstream_connect_failures_total{").count(),
+            4,
+            "fixed label set, no endpoint or route labels"
+        );
+    }
+
     use super::*;
 
     #[test]

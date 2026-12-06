@@ -1,0 +1,6 @@
+    28.89%  ferrum-l0      
+    24.00%  ferrum-l1      
+    23.06%  ferrum-l3      
+    23.05%  ferrum-l2      
+     0.86%  ferrum-access-l
+     0.15%  Timer thread   

@@ -1,0 +1,7 @@
+[15:06:20] preflight
+[15:06:23] == a) basic routing
+[15:06:25] PASS a: Gateway Programmed
+[15:06:25] PASS a: Gateway status.addresses is the Service ClusterIP
+[15:06:26] PASS a: request through Gateway reaches echo backend
+[15:06:26] PASS a: HTTPRoute Accepted and ResolvedRefs
+[15:06:26] passed=4 failed=0

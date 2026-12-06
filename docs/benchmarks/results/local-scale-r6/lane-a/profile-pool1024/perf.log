@@ -1,0 +1,3 @@
+gateway pid 2726
+[ perf record: Woken up 7 times to write data ]
+[ perf record: Captured and wrote 1.721 MB /out/perf.data (4702 samples) ]

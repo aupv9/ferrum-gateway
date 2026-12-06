@@ -766,6 +766,7 @@ dependencies = [
  "ferrum-tenancy",
  "h2",
  "http",
+ "nix",
  "openssl",
  "serde_json",
  "tempfile",

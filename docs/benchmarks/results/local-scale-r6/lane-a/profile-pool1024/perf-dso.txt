@@ -1,0 +1,5 @@
+    50.55%  ferrum           
+    43.45%  [kernel.kallsyms]
+     4.53%  libc.so.6        
+     1.45%  [vdso]           
+     0.02%  [nf_tables]      

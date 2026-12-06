@@ -1,0 +1,11 @@
+=== conns
+[conns] level 10000 over 1 listener port(s)
+[conns] 10000: established=10000 alive_at_end=10000 held=True gw_rss_peak=282MiB err=0.0
+[conns] level 20000 over 1 listener port(s)
+[conns] 20000: established=20000 alive_at_end=20000 held=True gw_rss_peak=530MiB err=0.0
+[conns] level 50000 over 2 listener port(s)
+[conns] 50000: established=50000 alive_at_end=50000 held=True gw_rss_peak=1288MiB err=0.0
+[conns] level 100000 over 4 listener port(s)
+[conns] 100000: established=100000 alive_at_end=100000 held=True gw_rss_peak=2568MiB err=0.0
+wrote docs/benchmarks/results/local-scale-r6/conns-default-run1/conns.json
+docs/benchmarks/results/local-scale-r6/conns-default-run1

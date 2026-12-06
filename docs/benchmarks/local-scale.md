@@ -50,8 +50,10 @@ prints a WARNING if it could not be read) and `meta` (command, git HEAD and dirt
   F-031 is fixed; `--long-timeouts` (header 120 s, keep-alive 300 s, handshake 30 s) remains as an optional workaround
   and is recorded in the result (`gateway_timeouts`). With default timeouts a connection that is not visited for 30 s is
   closed by design, and open-loop rotation visits each connection only every `level / rate` seconds, so the generator
-  runs with `--touch-idle` (default 10 s, `scale run conns --touch-idle N`, 0 = off): an unmeasured request on any
-  connection idle that long (counted as `connections.keepalive_touches`, excluded from latency and error stats).
+  runs with `--touch-idle` (default 15 s since round 6, `scale run conns --touch-idle N`, 0 = off): an unmeasured request on any
+  connection idle that long (counted as `connections.keepalive_touches`, excluded from latency and error stats). Round 6: every connection carries its own touch deadline (last activity + N, kept in a heap), so touches are
+  spread by the connections' own activity and the worst idle time is N plus timer granularity plus any generator stall, not 1.25 x N as with the former periodic sweep; the result records `touch_gap_max_s`,
+  `touches_later_than_touch_idle_plus_0.5s` and the generator's event-loop stalls over 50 ms (`generator.event_loop_stalls_over_50ms`). `--gw-env KEY=VALUE` (repeatable) adds environment to the gateway process.
   Dry-run proof that this is needed: 500 connections, 10 rps (rotation 50 s), 45 s hold, default timeouts: without
   touch `alive_at_end=290` (held=False), with touch `500` (held=True).
 - **rss (b)**: VmRSS read from `/proc/<pid>/status` after a 10 s idle settle, minimal config and 1000 routes.
@@ -201,7 +203,7 @@ accepted with 0 errors; where the gateway's TLS limit is on 2 cores was not meas
 | PRD target | verdict | evidence / reason |
 |---|---|---|
 | 10k concurrent connections (MVP) | MET (indicative) | 10k held x3, 0 errors, 245 MiB RSS (round 4, timeout workaround); at default timeouts on the final round-5 binary: 10k, 20k, 50k held x3, 0 errors, 279-281 / 528-530 / 1294-1315 MiB peak RSS ("Round 5 final binary") |
-| 100k concurrent connections (stretch, documented OS limits) | MET only WITH the `--long-timeouts` workaround; NOT held at default gateway timeouts (indicative) | with raised timeouts: held 3 of 3 in round 4 and 3 of 3 again in review on the integrated binary, 0 errors, 2.2-2.5 GiB RSS; needs ulimit >= ~200k fds (2 fds/conn) and a port per 30k conns. At default timeouts (post-F-031) the 100k level was held in 2 of 12 runs (10k, 20k and 50k held every time); cause undetermined, see "Review: 100k connections at default timeouts" |
+| 100k concurrent connections (stretch, documented OS limits) | HELD 3 of 3, small n, shared host, NOT a demonstrated rate or a pass of the stretch target: at default gateway timeouts the integrated round-6 binary held 100k in 3 of 3 runs, 0 errors (round 5: 0 of 3); with `--long-timeouts` 1 of 1; see "Round 6 re-measurement on the integrated image" | round-6 re-measurement: 3 of 3 held at default timeouts, 2.56-2.57 GiB peak RSS, about 1.0 fd per client connection (F-040), generator stalls up to 1.9 s so latency is not interpreted; earlier history: with raised timeouts held 3 of 3 in round 4 and again in review; at default timeouts before round 6 held in 2 of 12 runs, cause found in round 6 (gateway-to-upstream connect churn, F-041); a dedicated-host repetition is still pending |
 | Idle RSS <= 50 MiB, minimal config | MET | 22.4 MiB (26.2 MiB with 1000 routes) |
 | Config apply p99 <= 1 s, 1k routes | MET | max 32 ms over 90 applies per mode; excludes distribution |
 | Gateway-caused errors < 0.1% | PRE-FIX: NOT MET at default config in the TLS sweep (0.11-0.25%), 0.012% in the 300 s plain run. POST-FIX (F-031): MET (indicative) | post-fix re-measurement: 0 lost requests of 600,779 in each of 3 x 300 s runs at default timeouts, and 0 errors in all 10 sweep steps (TLS off/on); see "Re-measurement after F-031". Final round-5 binary: 0 errors in 590,000 requests (300 s) and in all 42 sweep runs (7 rates x TLS off/on x 3, 60 s windows); see "Round 5 final binary". Idle recycling at 1000 requests/connection is gateway behaviour, not counted as an error, and is reported separately |
@@ -345,14 +347,14 @@ writes, Nagle plus delayed ACK added about 40 ms per request and the idle client
 
 Findings:
 
-1. **The "2 fds per client connection" of round 4 is not upstream pairing.** It is the connection killer: `crates/ferrum-proxy/src/transport.rs`
-   keeps a `try_clone()` (dup) of every accepted socket so a deadline can close it under a stalled peer. Every client connection costs two
-   descriptors from accept, before any request. Halving it needs a different kill mechanism (not done; a raw-fd `shutdown` would race fd reuse
-   and needs `unsafe`, which product crates forbid). Budget 2 fds per connection plus the pool and the listeners.
+1. **The "2 fds per client connection" of round 4 is not upstream pairing.** It was the connection killer: `crates/ferrum-proxy/src/transport.rs`
+   kept a `try_clone()` (dup) of every accepted socket so a deadline could close it under a stalled peer. Every client connection cost two
+   descriptors from accept, before any request. **Fixed in round 6 (F-040), see the next subsection: 1.00 per connection.** The table above is the round-5 measurement of the old
+   mechanism and is kept as the "before".
 2. **Upstream connections are shared across client connections.** The pool key is the peer (address, TLS settings), not the client:
    1600 sequential requests spread over 400 client connections used one upstream connection (the warm-up one). Concurrency opens connections one-for-one with
    in-flight requests (399 for a 400-request burst in the committed run, 330 in the first ad hoc run).
-3. **Pool bound (Pingora 0.9.1):** one global LRU of idle connections per connector, size `upstream_keepalive_pool_size` (default 128) x `threads`
+3. **Pool bound (Pingora 0.9.1; round 5 measurement, default raised in round 6 to 1024 per listener via `FERRUM_UPSTREAM_POOL_SIZE`, see F-041):** one global LRU of idle connections per connector, size `upstream_keepalive_pool_size` (Pingora default 128) x `threads`
    (default 1) = 128 (`pingora-core-0.9.1/src/connectors/mod.rs:143-145`, `:184-206`; `pingora-pool-0.9.1/src/connection.rs:195-203`). Each listener has its
    own `HttpProxy` and so its own connector and pool (`pingora-proxy-0.9.1/src/lib.rs:222`); Ferrum sets neither `upstream_keepalive_pool_size` nor
    `threads` (`ServerConf` in `crates/ferrum-proxy/src/lib.rs`). Measured 128 idle after a burst (127 in the first, ad hoc run). Idle connections have **no gateway-side idle
@@ -362,6 +364,44 @@ Findings:
 4. **No knob added.** Idle upstream descriptors are already bounded (128 per listener) and active ones by `maxInFlight`; a per-upstream connection cap would
    be a behaviour change (queueing or 503) that needs its own design, tests and ACCEPTANCE entry. Documented instead. Not investigated: HTTP/2 upstreams
    (pool shape differs) and TLS-upstream pool keys.
+
+### Round 6: one descriptor per client connection (F-040)
+
+Mechanism chosen: a killable stream wrapper (`crates/ferrum-proxy/src/killable.rs`) installed by the accept loop between Pingora's L4 `Stream` and the TLS layer. It shares a kill flag and two
+wakers (read, write) with the connection's `ConnState`. `kill()` sets the flag and wakes both; every pending and every later `poll_read`/`poll_write`/`poll_flush`/`poll_shutdown` then fails with
+`ConnectionAborted`, the session ends and drops its stream, and that closes the single socket. All Pingora `IO` traits are delegated to the wrapped stream (`GetSocketDigest` keeps the F-031 peer address,
+timing/proxy digests, `Ssl`, `Peek`, `Shutdown`, `UniqueID`). The fast path costs one atomic load per poll; the waker is registered only when the inner poll returns `Pending`, with a re-check of the flag after
+registration so a kill that races a registration is not lost.
+
+Alternatives compared:
+
+| alternative | verdict |
+|---|---|
+| keep the `dup()` (before) | 2 fds per connection; 100k connections need about 200k descriptors |
+| `libc::shutdown(raw_fd)` or `SockRef` over a stored raw fd | needs `unsafe` (`BorrowedFd::borrow_raw`) and races fd reuse after the session closes the socket; `unsafe` is forbidden in product crates |
+| share the socket in an `Arc` and do I/O through `&TcpStream` (`try_read`/`try_write`) | single fd and a real `shutdown(2)`, but it replaces Pingora's L4 `Stream` (buffering, digests, timing, rx timestamps) and every IO trait would be reimplemented from scratch; larger blast radius for the same effect |
+| **killable wrapper below TLS (chosen)** | safe code, one fd, delegates every Pingora trait, works for plain, TLS and H2 because the failure surfaces at the I/O layer under any protocol |
+
+Semantic difference, stated honestly: the old `shutdown(Both)` sent a FIN at the moment of the kill even if the session task was not polling the socket; the wrapper closes the socket when the session next observes the
+failure (immediately for any pending I/O, which includes the downstream idle/read probe Pingora runs while it waits for an upstream response, and the H2 connection driver). A task stuck outside I/O would hold the
+socket until it returns; the old code would have FIN-ed the client but not freed the task either.
+
+Tests (names carry the defect id; `cargo test -p ferrum-proxy --all-features`): `f040_one_descriptor_per_client_connection` (200 connections, counts `/dev/fd` entries, client and server share the process so 2.0 = one
+per side, the old killer made it 3.0; asserts < 2.5), `f040_kill_interrupts_blocked_read_plain|tls`, `f040_kill_interrupts_blocked_write_plain|tls`, `f040_kill_interrupts_blocked_h2c_preface_peek_plain` (the cleartext HTTP/2 preface peek bypasses `poll_read`; the kill switch races it), (a read that never gets data and a write to a peer that never
+reads are failed within 2 s of `ConnState::kill()`, and are provably still blocked 300 ms before), `f040_header_timeout_still_closes_silent_connection_plain|tls` (header budget unchanged: the peer sees the close
+within 2 s of a 150 ms budget and `header_timeouts_total` is 1); the existing budget tests (`monitor_closes_silent_connection`, `active_request_defers_idle_close_and_watchdog_kills_stall`) and both F-031 peer tests pass
+unchanged in behaviour.
+
+Re-measurement: same script and parameters as the table above (`docs/benchmarks/results/local-scale-r6/lane-a/fd_pairing.json`; binary `/opt/ferrum/ferrum` built from the round-6 working tree, sha256 `275ed57ce495...3755f7` (full value in the file), 400 clients,
+`nofile=1048576`, native arm64 Linux, indicative, single host):
+
+| step | round 5 (dup killer) | round 6 (F-040) |
+|---|---|---|
+| baseline after one warm-up request | 27 fds | 27 fds |
+| 400 idle client connections | 827 fds, **2.00 per connection** | 427 fds, **1.00 per connection** (`fds_per_client` 1.0, delta 400) |
+| 1600 sequential requests over them | 827 fds, 0 new upstream connections | 427 fds, 0 new upstream connections (all 1600 ok) |
+| 400 concurrent requests (0.3 s upstream) | peak 1226 fds, 399 upstream connections | peak 826 fds, 399 upstream connections (all 400 ok) |
+| clients closed, +15 s and +30 s | 154 fds (128 idle pooled upstream connections) | 154 fds (same) |
 
 ## Review: 100k connections at default timeouts (post-F-031, 2026-12-06)
 
@@ -433,9 +473,211 @@ not held at default timeouts, held with `--long-timeouts`).
 Errors (2000 rps, 200 connections, 300 s, default timeouts, healthy nginx): 590,000 ok, 0 errors (client-observed rate 0.0, target < 0.1%), gateway 4xx/5xx metric deltas 0/0, 558 deliberate idle recycles
 (`conn_dropped_idle`, the keep-alive request limit of 1000), gateway RSS 25.3 MiB before and 32.2-33.1 MiB during the run.
 
+## Round 6: why 100k connections collapsed at default timeouts (2026-12-06)
+
+INDICATIVE, same host and CPU split as above, native arm64. Unlike the quiet-host numbers of the earlier rounds **these runs shared the macOS host with three other lanes** (cargo builds, a k3d cluster at up to 100% of a
+vCPU, host load average 4-8 during the runs), which is visible in the data (generator event-loop stalls of up to 4.2 s, see below). They answer "what breaks and why"; they are not capacity numbers, and the authoritative
+re-run belongs on a quiet host. Raw files, one directory per run: `docs/benchmarks/results/local-scale-r6/lane-a/` (`SUMMARY.tsv` has one row per run, `README.txt` the commands and the binary key).
+
+### Facts
+
+1. **A CPU profile of the failing run shows the kernel's outbound `connect()` search, not Ferrum code.** `perf record -F 199 -g` (privileged throwaway container sharing the gateway's pid namespace, no product dependency)
+   during the hold phase of a failing 100k run (`profile100k-hold/perf-*.txt`; pool 128, which was the default then): 86.5% of samples in the kernel, 11.8% in the `ferrum` binary; `__inet_check_established` 31.5%,
+   `__inet_hash_connect` 12.3%, `tcp_twsk_unique` 4.5%, `inet_ehashfn` 4.1% (the ephemeral-port search for `connect()` walking hash chains full of TIME_WAIT sockets), all four listener threads about equally loaded
+   (23-29%). The call stacks lead from `connect()` through Pingora's `inner_connect_with` into the gateway-to-upstream connection path. In the same run nginx saw up to 16,731 established connections from the gateway (`probe.txt`), against about 500 in a healthy one, and the earlier
+   `base100k` run's `ss -s` samples (same configuration) show 14k-46k gateway-side TIME_WAIT sockets.
+2. **Why the gateway creates TIME_WAIT sockets:** Pingora keeps at most 128 idle upstream connections per listener. A burst of concurrent requests wider than that opens one upstream connection per request and then closes the surplus; the
+   side that closes first keeps the TIME_WAIT entry, which is the gateway, and 100k clients over 4 listeners to one upstream address share about 64k ephemeral ports. With a pool of 128 the gateway-side TIME_WAIT count reached 23k-28k in two runs (`ab-pool128-run2`, held anyway; `ab-pool128-run3`, failed). With 1024 the runs that held show 1 to 12.9k (mostly below 1.2k, see `gw_timewait_max` in SUMMARY.tsv); the failing
+   1024 runs show 13k-65k (`t25-run3`: 65,536, the whole port range), so at 1024 a high TIME_WAIT count is a symptom of the in-flight surge in Fact 4 rather than its only cause.
+3. **Removing the TIME_WAIT cost removes that failure:** `net.ipv4.tcp_tw_reuse=1` on the gateway container (`exp-twreuse`, 1 run) and an upstream pool of 2048 (`exp-pool2048`, 1 run, TIME_WAIT 1) both held 100,000 of
+   100,000 connections with 0 errors at default gateway timeouts, where the same configuration with pool 128 and tw_reuse 2 (kernel default) had failed in all 3 runs of this lane on the same build (`base100k`, `profile100k`,
+   `profile100k-hold`; `base100k` with the old toucher). Two single runs are an existence proof, not a rate.
+4. **A second, different failure remains visible at pool 1024:** a profile of a failing run with the 1024 pool (`profile-pool1024/perf-*.txt`, binary `a0cdd442703c`) has no kernel hotspot (50.6% `ferrum`, 43.5% kernel; the
+   top symbols are tokio task wake/drop at 3.4% and 2.1%, `__nf_conntrack_find_get` 3.2%, copy_to_user 3.0%) and nginx still saw 22k established gateway connections: requests were in flight faster than the two gateway cores
+   (plus softirq) completed them, each one holding or opening an upstream connection. That run lost all connections (alive at end 1 of 100,000).
+5. **Harness limits (fixed, measured):** the former toucher swept every `touch_idle/4` seconds, so the worst idle time was 1.25 x `touch_idle` and touches came in bursts; at the former default of 10 s it also doubled the request
+   load at 100k connections (rotation at 5000 rps already visits each connection every 20 s, the extra touches were about 5000 rps on top). 100k connections at a 30 s keep-alive need at least 3.3k requests per second of
+   keep-alive traffic by construction. New toucher: per-connection deadlines, `touch_gap_max_s` 15.16 / 18.31 / 18.08 s in the three final runs at `--touch-idle 15` (the excess over 15 s coincides with generator stalls of
+   0.16-3.1 s), 25.08-29.2 s at `--touch-idle 25` (limit 30 s: a 4.2 s stall in `t25-run2` pushed a connection to 29.2 s).
+6. **The generator stalls:** the new event-loop stall monitor (a 10 ms timer; overshoot over 50 ms counted) recorded 17-231 stalls per run with maxima of 0.16 s in a quiet run and 3-4.2 s in disturbed ones, with generator CPU
+   utilisation of only 0.25-0.47 of its two cores. Whether Python's cyclic GC over 100k transports contributed is NOT isolated (the generator now does `gc.collect(); gc.freeze()` after the ramp, so a generation-2 pass cannot
+   walk the connection set, but no run without it was compared); the correlation with host load is suggestive, not proven.
+
+### What changed in the gateway and the harness
+
+- **F-041 upstream idle pool bound** (`crates/ferrum-proxy/src/budget.rs`, `lib.rs` `ServerConf`): new knob `FERRUM_UPSTREAM_POOL_SIZE` (1..65535), default raised from Pingora's 128 to **1024 per listener**. Cost: up to 1024 idle upstream
+  descriptors per listener (4096 for the 4-listener 100k setup; measured 400 idle upstream connections after a 400-request burst, `fd_pairing.json`). Test `f041_upstream_pool_size_default_and_bounds`. Idle pooled
+  connections still have no gateway-side idle timeout (round 5 finding 3, unchanged).
+- **F-042 redundant per-request watchdog** (`lib.rs`, request filter): every request armed a default-deadline watchdog task on entry and, after routing, replaced it with the route deadline, spawning and aborting a second timer task per
+  request even when the route keeps the default timeout (identical deadline). Now the entry watchdog stays unless the route timeout differs (`route_deadline_differs`, test `f042_default_route_timeout_keeps_the_entry_watchdog`). The
+  profile attributes about 5% of gateway CPU to tokio task wake/drop; how much of that was this spawn is NOT measured.
+- **Harness** (`tests/scale/loadgen.py`, `scale.py`): per-connection touch deadlines, default `--touch-idle` 15 s, touch gap and stall metrics, `gc.freeze()`, `--gw-env`, insertion-ordered idle set (O(1) removal).
+- F-040 (previous section) is not the cause of the 100k collapse and is not claimed to be: fds were never the limit in these runs (`nofile` 1,048,576, 100k connections now cost about 100k descriptors plus upstream).
+
+### Runs (100k level, default gateway timeouts, `--rate 5000 --hold 60`, one row per run; all numbers from `SUMMARY.tsv`)
+
+| configuration (binary key in README.txt) | runs | held | notes |
+|---|---|---|---|
+| F-040 build, pool 128, old toucher, touch 10 | 1 (`base100k`) | 0 | 49,421 established, 0 alive, gateway at up to about 190 jiffies/s (2 cores = 200) |
+| F-040 build, pool 128, new toucher, touch 10 | 2 (`profile100k`, `profile100k-hold`) + 1 tw_reuse | 0 of 2; tw_reuse=1: 1 of 1 | perf runs, see Facts 1 and 3 |
+| pool 2048 (knob), touch 10 | 1 | 1 | gateway TIME_WAIT 1, 6.7k jiffies |
+| pool 1024 default, touch 10 | 3 (+1 perf) | 0 of 4 | upstream connections 20k-34k in flight at the failure |
+| pool 1024, touch 25, before F-042 | 3 | 1 of 3 | stalls up to 4.2 s, TIME_WAIT up to 65,536 in a failing run |
+| touch 25, with F-042, pool 128 | 3 | 2 of 3 | the failing run: alive 15,525, stalls 231 / 4.2 s, TIME_WAIT 28k |
+| touch 25, with F-042, pool 1024 | 3 | 3 of 3 | TIME_WAIT 0.5k-12.9k |
+| **final binary `275ed57ce495`, harness defaults (touch 15, pool 1024)** | **3** | **3 of 3** | 100,000 alive, 0 errors, peak RSS 2551-2585 MiB, gateway 5.5-5.9k jiffies per run, upstream connections 900-4940, TIME_WAIT 1-3.6k |
+
+Reading: the final configuration held 100k at default timeouts in 3 of 3 runs, while earlier configurations on the same host held in 2 of 9 runs at touch 10 (the two single-run experiments, tw_reuse and pool 2048) and 1 of 3 at touch 25 before F-042. The improvement cannot be attributed to a single change from
+these data: the pool size, F-042, the slower touch cadence and the host load all changed between groups, and runs were not repeated enough for a rate. Treat "3 of 3 on a disturbed shared host" as encouraging, not as a pass
+of the stretch target; the PRD verdict stayed "not demonstrated" until the integrated-image repetition in "Round 6 re-measurement on the integrated image" below (3 of 3 again, less disturbed host, still not a dedicated host). The remaining capacity question, why the same 10k requests per second cost about 100-180 us each
+at 100k connections against 40-60 us at 200 connections (RSS about 26 KiB per connection, 2.55 GiB), is open: the profile shows a flat user/kernel mix with no dominant Ferrum function.
+
+## Round 6 re-measurement on the integrated image (2026-12-06)
+
+INDICATIVE, NON-AUTHORITATIVE: one macOS laptop (Apple M4, 10 cores, 24 GiB, macOS 15.3.1), colima Linux VM (6 vCPU), native arm64. Generator (cpus 0,1), gateway (cpus 2,3, so every gateway number is for 2 cores) and nginx 1.27-alpine upstream (cpus 4,5, 1 KiB body) share it. Not a dedicated host, no NGINX-relative claim.
+
+**Binary under test:** `/usr/local/bin/ferrum` of image `ferrum-gateway:dev` (image id `sha256:bcd207b124010a956f03fb76de0f4f523256c6907aa60f71307f518cee94883d`, commit not implied), binary sha256 `6c520ccf28d0271483d7f83b085a9bd54178c4b4c4bacaa3d622b16739f2ca53` (read inside the gateway container and stored in every raw file's `binary_sha256`; it equals the integration round's image binary). This binary contains F-040 (one fd per client connection), F-041 (upstream idle pool 1024 per listener) and F-042 (no redundant watchdog task).
+
+**Host state:** nothing else of ours ran (the k3d cluster `ferrum` was idle and untouched; no cargo builds). It was not a silent machine: at the start `uptime` load averages were 3.8-4.2 and `ps` showed macOS background work (`mediaanalysisd` about 65% of a core, Spotlight `mds_stores` about 42%, the colima VM process about 42%). Round 5 and the round 6 lane A runs had comparable or higher background load, so neither is a dedicated-host result. The generator-limitation flags below are the evidence of how much the host disturbed the 50k and 100k steps.
+
+**Commands** (each under `diskguard.sh 12`; sequential driver, start/end times in `chain.log`; harness defaults left by lane A: `--touch-idle` 15 s, default gateway timeouts header 10 s / keep-alive 30 s / handshake 5 s unless noted):
+
+```
+SCALE_BINARY_IMAGE=ferrum-gateway:dev tests/linux/run.sh scale up
+docker run --rm --user 0 --platform linux/arm64 --ulimit nofile=1048576:1048576 -v ferrum-scale-bin:/opt/ferrum:ro -v "$PWD/tests/scale:/s:ro" \
+  --entrypoint python3 ferrum-scale:local /s/fd_pairing.py /opt/ferrum/ferrum --clients 400 --settle 15      # fd_pairing.json
+tests/linux/run.sh scale run conns --levels 10000,20000,50000,100000 --rate 5000 --hold 60 --out docs/benchmarks/results/local-scale-r6/conns-default-run{1,2,3}
+tests/linux/run.sh scale run conns --levels 100000 --rate 5000 --hold 60 --long-timeouts --out .../conns-longtimeouts-100k
+tests/linux/run.sh scale run sweep --protocol tdd16 --rates 1000,4000,8000 --tls both --conns 200 --out .../sweep-tdd16
+tests/linux/run.sh scale run errors --err-rate 2000 --err-duration 300 --out .../errors
+tests/linux/run.sh scale clean
+```
+
+Raw files: `docs/benchmarks/results/local-scale-r6/` (`fd_pairing.json`, `conns-default-run{1,2,3}/conns.json`, `conns-longtimeouts-100k/conns.json`, `sweep-tdd16/sweep.json`, `errors/errors.json`, `*.log`, `chain.log`). The tables below are generated from those files.
+
+### (a) Descriptors per client connection (400 clients, nofile 1048576)
+
+| step | fds | note |
+|---|---|---|
+| idle gateway after one warm-up request | 27 | |
+| 400 idle clients | 427 | **1.00 fds per client connection** (delta 400); round 5 was 2.00 |
+| 1600 sequential requests | 427 | 1600 ok, 0 new upstream connections |
+| 400 concurrent requests (upstream answers after 0.3 s) | peak 826 | 400 ok, 399 upstream connections opened |
+| after closing all clients (+15 s / +30 s) | 426 / 426 | 400 idle pooled upstream connections (F-041 pool 1024; round 5 kept 128) |
+
+Verdict: one descriptor per client connection is **confirmed** on the integrated binary (equal to lane A's pre-integration measurement, `docs/benchmarks/results/local-scale-r6/lane-a/fd_pairing.json`).
+
+### (b) Concurrent connections at DEFAULT gateway timeouts (3 repetitions), 4000 conn/s ramp, 60 s hold at 5000 rps open-loop rotation, one listener port per 30000 connections
+
+Held = at least 99% established and alive at the end. `peak RSS` is the gateway VmHWM, `peak fds` the largest sampled gateway fd count, `TW` the largest sampled gateway-side TIME_WAIT count, `jiffies` the gateway CPU ticks (1/100 s) over the whole level. Generator columns: event-loop stalls over 50 ms (count / longest), generator CPU utilisation of its 2 cores, dispatch-lag p99, longest gap between keep-alive touches of one connection (limit 30 s).
+
+| run | level | held | established / alive | errors | peak RSS MiB | peak fds | TW | jiffies | latency p50 / p99 ms | stalls (n / max s) | gen util | lag p99 ms | touch gap max s | generator-limited? |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| default 1 | 10000 | yes | 10000 / 10000 | 0 | 281 | 10469 | 1 | 2887 | 0.808 / 2.135 | 0 / 0.00 | 0.145 | 1.513 | 0.0 | no |
+| default 1 | 20000 | yes | 20000 / 20000 | 0 | 530 | 20231 | 439 | 2769 | 0.8 / 2.152 | 0 / 0.00 | 0.139 | 1.491 | 0.0 | no |
+| default 1 | 50000 | yes | 50000 / 50000 | 0 | 1288 | 50867 | 201 | 3974 | 0.816 / 2.503 | 73 / 1.09 | 0.365 | 1.522 | 16.091 | yes: stalls up to 1.1 s, latency NOT interpreted |
+| default 1 | 100000 | yes | 100000 / 100000 | 0 | 2569 | 102892 | 832 | 7447 | 0.932 / 77.945 | 221 / 1.79 | 0.566 | 3.107 | 16.691 | yes: stalls up to 1.8 s, latency NOT interpreted |
+| default 2 | 10000 | yes | 10000 / 10000 | 0 | 278 | 10226 | 2847 | 2744 | 0.8 / 1.98 | 0 / 0.00 | 0.14 | 1.508 | 0.0 | no |
+| default 2 | 20000 | yes | 20000 / 20000 | 0 | 530 | 20231 | 196 | 2905 | 0.797 / 1.996 | 0 / 0.00 | 0.145 | 1.49 | 0.0 | no |
+| default 2 | 50000 | yes | 50000 / 50000 | 0 | 1288 | 51057 | 201 | 3596 | 0.802 / 1.953 | 82 / 0.95 | 0.361 | 1.525 | 15.839 | yes: stalls up to 1.0 s, latency NOT interpreted |
+| default 2 | 100000 | yes | 100000 / 100000 | 0 | 2573 | 103459 | 1022 | 7256 | 0.859 / 49.079 | 223 / 1.86 | 0.564 | 2.148 | 16.482 | yes: stalls up to 1.9 s, latency NOT interpreted |
+| default 3 | 10000 | yes | 10000 / 10000 | 0 | 279 | 10223 | 3414 | 2540 | 0.744 / 1.798 | 0 / 0.00 | 0.13 | 1.284 | 0.0 | no |
+| default 3 | 20000 | yes | 20000 / 20000 | 0 | 530 | 20231 | 193 | 2845 | 0.755 / 1.825 | 0 / 0.00 | 0.142 | 1.298 | 0.0 | no |
+| default 3 | 50000 | yes | 50000 / 50000 | 0 | 1289 | 50984 | 201 | 3674 | 0.769 / 2.052 | 83 / 0.82 | 0.357 | 1.322 | 15.766 | yes: stalls up to 0.8 s, latency NOT interpreted |
+| default 3 | 100000 | yes | 100000 / 100000 | 0 | 2561 | 102251 | 949 | 6831 | 0.895 / 38.194 | 215 / 1.50 | 0.549 | 2.291 | 16.629 | yes: stalls up to 1.5 s, latency NOT interpreted |
+
+100k level, same load but `--long-timeouts` (header 120 s, keep-alive 300 s, handshake 30 s; no keep-alive touches needed), one run, for comparison:
+
+| run | level | held | established / alive | errors | peak RSS MiB | peak fds | TW | jiffies | latency p50 / p99 ms | stalls (n / max s) | gen util | lag p99 ms | touch gap max s | generator-limited? |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| long-timeouts | 100000 | yes | 100000 / 100000 | 0 | 2548 | 100622 | 2206 | 4395 | 0.848 / 3.186 | 83 / 2.11 | 0.48 | 1.528 | 0.0 | yes: stalls up to 2.1 s, latency NOT interpreted |
+
+The `generator-limited?` column is this report's criterion, not a harness flag (`generator_flags` was empty in every run): yes when the generator's own event-loop stall monitor saw a stall of 0.5 s or more. Those steps are not interpreted beyond held/alive/errors/RSS/fds: the p99 values at 100k (38-78 ms, against 2 ms at 10k and 20k) coincide with generator stalls of 1.5-1.9 s and cannot be attributed to the gateway from these data. (Lead verification, below: the stalls follow the generator's TIME_WAIT carryover from the earlier levels; with a clean generator the 100k p99 was 3.5-12 ms.) The 100k keep-alive touch gap stayed below the 30 s keep-alive (max 16.7 s) in all three runs, so no connection was idle long enough for the gateway to be entitled to close it.
+
+Observations (facts from the files): at default timeouts the gateway used 6.8-7.4k jiffies per 100k level against 4.4k with `--long-timeouts`; the difference is the keep-alive touch traffic the default 30 s keep-alive forces (`keepalive_touches` about 299k in 60 s, i.e. about 5k rps on top of the 5k rps rotation). Descriptors at 100k were 102.3-103.5k (about 1.0 per client connection plus upstream; round 4 had about 200.5k), RSS 2.56-2.57 GiB (about 26 KiB per connection, which includes the pooled upstream sockets). Why the pooled-upstream share is larger at default timeouts than with `--long-timeouts` (100.6k fds) is not investigated.
+
+**100k collapse: gone in these runs.** Round 5 on the same host held 0 of 3 (and the review runs 2 of 12) at default timeouts; the integrated binary held 3 of 3 here, with 0 errors, and every step from 10k to 50k also held 3 of 3. By lane A's findings (section "Round 6: why 100k connections collapsed") the likely mechanism is the removed gateway-to-upstream connection churn (F-041 pool 1024 instead of 128: TIME_WAIT peaked at 1.0k at the 100k level here against 23k-65k in failing earlier runs) plus F-042 and the harness fix. These runs cannot attribute the improvement to one change, and 3 of 3 is not a rate; lane A's earlier 3 of 3 on a disturbed host and this 3 of 3 on a less disturbed one agree but are different binaries.
+
+### (c) TDD section 16 timing subset: H1, 1 KiB body, 200 keep-alive connections, TLS off and on, 60 s warmup, 180 s measured window, 5 repetitions per step (`meets_tdd16_timing: true`), default gateway timeouts
+
+Subset of the TDD section 16 matrix: offered rates 1000, 4000, 8000 rps only (the full list 1000-12000 was not run). Median over 5 repetitions, spread min..max. `cpu us/req` is gateway CPU time per ok request from `/proc` (approximate; it includes the idle baseline, so it falls with rate). Every step is `latency_floor_dominated: true` in the file: p99 minus generator dispatch-lag p99 is 0.44-0.62 ms, so the latency columns are close to the generator/VM floor and are indicative only.
+
+| TLS | offered rps | achieved rps (median) | errors (5 reps) | requests ok (5 reps) | p50 ms | p95 ms | p99 ms median (min..max) | generator lag p99 ms | gateway cpu us/req | generator-limited? |
+|---|---|---|---|---|---|---|---|---|---|---|
+| off | 1000 | 1000.0 | 0 | 899990 | 1.122 | 1.779 | 2.211 (2.182..2.274) | 1.587 (1.545..1.598) | 189.1 (185.1..192.4) | no (flags 0, generator CPU <= 0.079) |
+| off | 4000 | 4000.0 | 0 | 3599980 | 0.822 | 1.707 | 2.048 (2.002..2.094) | 1.48 (1.449..1.54) | 99.5 (98.3..99.9) | no (flags 0, generator CPU <= 0.142) |
+| off | 8000 | 8000.0 | 0 | 7199973 | 0.734 | 1.644 | 1.966 (1.933..2.048) | 1.528 (1.433..1.538) | 66.1 (60.8..66.4) | no (flags 0, generator CPU <= 0.185) |
+| on | 1000 | 1000.0 | 0 | 899990 | 1.215 | 1.927 | 2.433 (2.39..2.49) | 1.813 (1.709..1.83) | 212.8 (209.7..213.7) | no (flags 0, generator CPU <= 0.096) |
+| on | 4000 | 4000.0 | 0 | 3599982 | 0.853 | 1.748 | 2.081 (2.035..2.115) | 1.488 (1.462..1.54) | 107.0 (106.6..110.1) | no (flags 0, generator CPU <= 0.181) |
+| on | 8000 | 8000.0 | 0 | 7199986 | 0.785 | 1.85 | 2.192 (2.132..6.192) | 1.589 (1.356..1.596) | 71.2 (67.1..71.9) | no (flags 0, generator CPU <= 0.227) |
+
+Totals: 23,399,901 ok requests over 30 steps, 0 errors, achieved equal to offered in every step up to 8000 rps. The one outlier is TLS on at 8000 rps, repetition 2, p99 6.192 ms (the other four repetitions 2.13-2.37 ms); not explained. Idle recycling of connections after 1000 requests (`dropped_while_open`, 1000/4000/9000 per step group) is gateway behaviour and is not counted as an error. The saturation point was not searched for (8000 rps used about 0.57 of the gateway's two cores).
+
+### (d) Gateway-caused errors: 2000 rps, 200 connections, 300 s, default timeouts, healthy nginx upstream (1 run)
+
+| requests ok via gateway | client-observed errors | error rate | target | gateway 5xx / 4xx delta | generator-limited? | latency p50 / p99 ms | idle recycles (not errors) |
+|---|---|---|---|---|---|---|---|
+| 590,000 | 0 | 0.0 | < 0.001 (0.1%) | 0 / 0 | no (stalls 0, CPU 0.103) | 0.876 / 2.149 | 574 |
+
+`within_target: true`. A single 300 s run; with 0 errors in 590,000 requests the one-sided 95% upper bound on the error rate is about 5e-6 (rule of three), far below 0.1%, but only for this load shape on this host.
+
+### Verdicts for this round (all INDICATIVE, single host)
+
+| PRD / TDD target | verdict | basis |
+|---|---|---|
+| One fd per client connection (F-040) | MET (indicative) | 1.00 fds per client, 400 clients, Linux arm64 |
+| 10k concurrent connections (MVP), default timeouts | MET (indicative) | 3 of 3 held, 0 errors, 278-281 MiB peak RSS; 20k and 50k also 3 of 3 |
+| 100k concurrent connections (stretch), default timeouts | HELD 3 of 3, small n, NOT a demonstrated rate | 3 of 3 held, 0 errors, 2.56-2.57 GiB; the round-5 collapse (0 of 3) did not reproduce. Latency at 100k not interpreted (generator stalls up to 1.9 s). Needs a dedicated host and more repetitions before it is called a rate |
+| Gateway-caused errors < 0.1% | MET (indicative) | 0 of 590,000 (300 s run) and 0 of 23,399,901 across the 30 sweep steps |
+| TDD section 16 timing (60 s warmup, 180 s window, 5 reps) | MEASURED for 3 rates x TLS off/on at 200 connections; NOT MEASURED for 2000 and 12000 rps and other connection counts | achieved = offered up to 8000 rps, p99 about 2.0-2.4 ms at the generator/VM floor |
+| Idle RSS <= 50 MiB, config apply p99 <= 1 s | NOT MEASURED this round | earlier results stand (22.4 MiB; 32 ms max) |
+| p99 / throughput / CPU per request vs NGINX | NOT MEASURED | no NGINX proxy run; NGINX only as upstream |
+| 72h soak, dedicated hosts, amd64 | NOT MEASURED | not run |
+
+Cleanup: `tests/linux/run.sh scale clean` removed the `ferrum-scale-*` containers, network, `ferrum-scale-bin` volume and `ferrum-scale:local` image; nothing else on the Docker daemon or the k3d cluster was touched.
+
+
+## Round 6 lead verification on the final binary (2026-12-06)
+
+INDICATIVE, NON-AUTHORITATIVE: same laptop, VM, CPU split and harness as the section above (generator cpus 0,1; gateway cpus 2,3; nginx cpus 4,5; default gateway timeouts; `--touch-idle` 15 s). Nothing else of ours ran (no cargo, k3d idle); host load averages 2.8-7.3 from macOS background work (`uptime` lines in `lead-cooldown/sockstat.log`).
+
+**Binaries.** Two test-only source edits by the lead after the measurement above (the misplaced F-035 comment in `ferrum-proxy/src/lib.rs` tests, and a stronger `nfr_nofile_soft_limit_is_raised_to_hard_or_target` that lowers the soft limit first so the raise is exercised even when the runner inherits a high one; the old test passed with the raise removed on this host), then a `cargo fmt` of that test. Production code is identical to the measured `6c520ccf...`, but each image rebuild produced a different `ferrum` sha256, so the lead re-ran the checks on each: `8276da7e49618595b50b68cc2c6593f4430a104acd11fbe7a2fbacc0afa94f23` (before the fmt) and the final `ea6f16990ddecd9f404597508ff756b41d1a2d8b300a38f0872aee4f68bc551f` (committed source). Every raw file below carries its `binary_sha256`.
+
+**Descriptors.** `fd_pairing.py --clients 400 --settle 15` on both binaries: 427 fds with 400 idle clients (baseline 27), **1.00 fds per client connection**; 1600 sequential requests open 0 upstream connections; 426 fds after close (400 idle pooled upstream). Raw: `docs/benchmarks/results/local-scale-r6/lead/fd_pairing.json`, `.../lead-final/fd_pairing.json`.
+
+**100k connections at default timeouts** (`conns --levels 100000 --rate 5000 --hold 60`, one level per invocation). `gen TW at start` is the generator container's `/proc/net/sockstat` TIME_WAIT count (sampled only in the cooldown set; "fresh" = first run after `scale up`, "b2b" = started right after the previous 100k run, not sampled). `gw TW max` is the largest sampled gateway-side TIME_WAIT, `jiffies` the gateway CPU ticks over the level, `stalls` the generator event-loop stalls over 50 ms, `conn wall` the time until all connections were established.
+
+| set (raw dir) | run | binary | gen TW at start | held | errors | peak VmHWM MiB | gw TW max | jiffies | p50 / p99 ms | stalls (n / max s) | gen CPU util | conn wall s | touch gap max s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `lead` | 1 | 8276da7e | fresh | yes | 0 | 2549 | 1 | 3839 | 0.757 / 3.473 | 10 / 0.13 | 0.173 | 25.1 | 15.1 |
+| `lead` | 2 | 8276da7e | b2b | yes | 0 | 2569 | 814 | 5443 | 0.846 / 71.543 | 83 / 2.89 | 0.489 | 60.3 | 18.0 |
+| `lead` | 3 | 8276da7e | b2b | yes | 0 | 2646 | 12699 | 8892 | 1.094 / 2554.572 | 74 / 5.05 | 0.524 | 58.7 | 21.3 |
+| `lead-final` | 1 | ea6f1699 | fresh | yes | 0 | 2552 | 1 | 5145 | 0.877 / 12.046 | 12 / 0.17 | 0.204 | 25.2 | 15.2 |
+| `lead-final` | 2 | ea6f1699 | b2b | yes | 0 | 2571 | 1360 | 6401 | 0.891 / 44.543 | 77 / 2.94 | 0.486 | 60.5 | 19.7 |
+| `lead-final` | 3 | ea6f1699 | b2b | yes | 0 | 2571 | 4074 | 6540 | 0.884 / 68.481 | 68 / 3.15 | 0.467 | 59.2 | 20.0 |
+| `lead-cooldown` | 1 | ea6f1699 | 0 | yes | 0 | 2551 | 1 | 5309 | 0.879 / 7.762 | 11 / 0.13 | 0.209 | 25.1 | 15.1 |
+| `lead-cooldown` | 2 (after 90 s pause) | ea6f1699 | 0 | yes | 0 | 2549 | 1 | 4648 | 0.840 / 4.038 | 11 / 0.13 | 0.202 | 25.1 | 15.1 |
+| `lead-cooldown` | 3 (after 90 s pause) | ea6f1699 | 0 | yes | 0 | 2549 | 1 | 4851 | 0.854 / 5.753 | 10 / 0.14 | 0.204 | 25.1 | 15.1 |
+| `lead-cooldown` | 4 (control, no pause) | ea6f1699 | 65536 | yes | 0 | 2576 | 644 | 6150 | 0.908 / 49.673 | 72 / 2.84 | 0.494 | 58.9 | 17.8 |
+
+Raw: `docs/benchmarks/results/local-scale-r6/{lead,lead-final,lead-cooldown}/conns100k-run*/conns.json`, `lead-cooldown/sockstat.log`.
+
+Findings (facts from the files):
+- Every run held 100,000 of 100,000 with 0 errors: 10 of 10 here, 13 of 13 on binaries built from the final production source counting the 3 integrated-image runs above (`6c520ccf`), plus the single `--long-timeouts` run.
+- **Generator TIME_WAIT carryover.** After each 100k run the generator holds 65,536 TIME_WAIT sockets (the count is pinned there, consistent with the kernel's `tcp_max_tw_buckets` cap in its network namespace; not checked). After a 90 s pause it is 0 again. Every run that started with that carryover (b2b) took about 60 s instead of 25 s to establish 100k connections, had generator stalls of 2.8-5.1 s at about 0.5 generator CPU utilisation (0.2 in clean runs), and showed p99 45 ms to 2.55 s. Every run that started clean (fresh or after the pause, 5 runs) established in 25 s with stalls of at most 0.17 s and p99 3.5-12 ms. The control (run 4, no pause) reproduced the degradation on the same binary right after three clean runs.
+- So the degraded 100k tail latency in back-to-back runs is generator-limited: the generator's own `connect()` against 65,536 TIME_WAIT entries (the same kernel port-search cost F-041 removed from the gateway side; the generator was not profiled, so this is the likely mechanism, not a measured one). The integrated-image runs above (100k p99 38-78 ms with generator stalls up to 1.9 s) ran the 100k level right after the 10k/20k/50k levels of the same invocation, which is consistent with the same carryover; their generator TIME_WAIT was not sampled.
+- The gateway side stays clean when the generator does: gateway TIME_WAIT 1 in every clean run. In the worst b2b run (`lead` 3) gateway TIME_WAIT rose to 12,699 and its CPU to 8892 jiffies: the bursts after multi-second generator stalls exceed the 1024-connection upstream pool and re-open the F-041 churn on a smaller scale. That threshold exists by design (a bounded pool); the gateway still held every connection with 0 errors.
+- Harness gap (not fixed this round): `scale.py conns` neither waits for the generator's TIME_WAIT to drain between levels and runs nor reports it, so multi-level and back-to-back runs at 100k measure the generator's TIME_WAIT. The fix is a drain wait (or `tcp_tw_reuse` in the generator namespace) plus a sockstat sample per level.
+
+Verdict for the 100k stretch target on this host: **held in 13 of 13 runs at default timeouts on the final production source, 0 errors; with a clean generator, p99 3.5-12 ms at 5000 rps over 100k connections (5 runs).** Documented OS limits: gateway and generator `nofile` 1,048,576, gateway upstream pool 1024 per listener, generator TIME_WAIT carryover must drain between runs. Still INDICATIVE: one shared laptop, not a dedicated host, no NGINX baseline.
+
+Other lead checks on the final binary `ea6f1699` (controller `d20e975150024243bfdcda54dbc6cab6d915f3f7dfb51d296b2befd7e1fb9d3f`): k8s smoke a-q 136/0 and two conformance runs (all Core and Extended suites succeeded; reports `ferrum-20261206-203702.yaml`, `ferrum-20261206-203833.yaml`); the same on `8276da7e` (`ferrum-20261206-202012.yaml`, `ferrum-20261206-202144.yaml`). Details in ACCEPTANCE 15.9.
+
 ## Unfinished
 
-- 72h soak, NGINX comparison, dedicated host, amd64 not done. No CPU profile: `perf` was not attempted (no profiling run); CPU per request from `/proc/<pid>/stat` only.
+- After the round-6 lead verification: 100k at default timeouts held in 13 of 13 runs on the final production source, and the 100k tail latency and generator stalls in multi-level or back-to-back runs are explained by the generator's own TIME_WAIT carryover (section "Round 6 lead verification"). Still open: the harness drain wait for that carryover, a dedicated-host repetition, a sweep over the remaining TDD section 16 rates (2000, 12000) and connection counts, and the per-request cost growth at 100k connections.
+
+- 72h soak, NGINX comparison, dedicated host, amd64 not done. Round 6 added `perf` profiles of the 100k hold phase (see that section); the sweep rows still use CPU per request from `/proc/<pid>/stat` only.
 - RSS grows from 26 MiB (1000 routes idle) to 58-78 MiB after 33 applies; whether it is allocator retention or a leak was not determined.
 - Connection ceiling above 100k not investigated. The fd pairing question is answered above (killer dup, not upstream pairing).
 - The 100k connection level was re-run at default timeouts (see the review section): it does NOT hold reliably and the cause is undetermined. The sweep was re-run on the

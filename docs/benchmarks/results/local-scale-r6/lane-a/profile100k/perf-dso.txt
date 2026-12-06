@@ -1,0 +1,5 @@
+    50.40%  [kernel.kallsyms]
+    43.80%  ferrum           
+     4.41%  libc.so.6        
+     1.37%  [vdso]           
+     0.01%  libm.so.6        

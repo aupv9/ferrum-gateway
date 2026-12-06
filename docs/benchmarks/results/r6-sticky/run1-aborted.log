@@ -1,0 +1,26 @@
+{"image": "ferrum-gateway:dev", "leader": "ferrum-controller-7cb4f4698d-cg2dn", "event": "start", "t": 1796545818.661727}
+{"label": "baseline", "kind": "controller-leader", "pod": "ferrum-controller-7cb4f4698d-cg2dn", "vmrss_mib": 32.5, "vmhwm_mib": 34.2, "restarts_lastreason": "0,", "event": "sample", "t": 1796545818.823519}
+{"label": "baseline", "kind": "controller-follower", "pod": "ferrum-controller-7cb4f4698d-ldzzn", "vmrss_mib": 26.5, "vmhwm_mib": 26.5, "restarts_lastreason": "0,", "event": "sample", "t": 1796545818.907577}
+{"label": "baseline", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-tkvbd", "vmrss_mib": 29.0, "vmhwm_mib": 29.0, "event": "sample", "t": 1796545818.995917}
+{"seconds": 32, "counts": [4999, 4999, 0], "event": "base_ready", "t": 1796545852.645161}
+{"boundary": ["True", "Accepted", "2026-12-06T08:31:12Z"], "newcomers": {"a-00000": ["False", "RouteLimitExceeded", "2026-12-06T08:31:13Z"], "a-00001": ["False", "RouteLimitExceeded", "2026-12-06T08:31:13Z"], "a-00002": ["False", "RouteLimitExceeded", "2026-12-06T08:31:13Z"]}, "same_creation_second": false, "counts": [5003, 5000, 3], "secret": "554990", "event": "same_second_newcomers", "t": 17965
+{"label": "at_cap", "kind": "controller-leader", "pod": "ferrum-controller-7cb4f4698d-cg2dn", "vmrss_mib": 198.3, "vmhwm_mib": 262.4, "restarts_lastreason": "0,", "event": "sample", "t": 1796545941.6352031}
+{"label": "at_cap", "kind": "controller-follower", "pod": "ferrum-controller-7cb4f4698d-ldzzn", "vmrss_mib": 56.8, "vmhwm_mib": 56.8, "restarts_lastreason": "0,", "event": "sample", "t": 1796545941.724993}
+{"label": "at_cap", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-tkvbd", "vmrss_mib": 73.6, "vmhwm_mib": 129.0, "event": "sample", "t": 1796545941.809823}
+{"pod": "ferrum-controller-7cb4f4698d-cg2dn", "event": "restart_leader", "t": 1796545941.884049}
+{"leader": "ferrum-controller-7cb4f4698d-ldzzn", "event": "leader_after_restart", "t": 1796545945.797306}
+{"routes": 5003, "changed": 0, "changed_sample": {}, "secret_rv_before": "554990", "secret_rv_after": "554990", "counts": [5003, 5000, 3], "event": "restart_set_comparison", "t": 1796546039.0782459}
+{"label": "after_restart", "kind": "controller-leader", "pod": "ferrum-controller-7cb4f4698d-ldzzn", "vmrss_mib": 86.0, "vmhwm_mib": 142.4, "restarts_lastreason": "0,", "event": "sample", "t": 1796546039.2350972}
+{"label": "after_restart", "kind": "controller-follower", "pod": "ferrum-controller-7cb4f4698d-zsqmr", "vmrss_mib": 71.0, "vmhwm_mib": 76.5, "restarts_lastreason": "0,", "event": "sample", "t": 1796546039.326704}
+{"label": "after_restart", "kind": "dataplane", "pod": "fg-scale-d1b60a5c-ccd47497d-tkvbd", "vmrss_mib": 73.6, "vmhwm_mib": 129.0, "event": "sample", "t": 1796546039.413252}
+{"before": ["be-a-5fb587bb6c-j6kk4"], "after": ["be-a-5fb587bb6c-hw7qp", "be-a-5fb587bb6c-j6kk4"], "seconds_to_second_pod": 2.3, "newcomers_still_excluded": ["a-00000", "a-00001", "a-00002"], "event": "endpoint_change", "t": 1796546043.2737112}
+Traceback (most recent call last):
+  File "/Users/auphan/ferrum-gateway/tests/scale/mem/k8s_sticky.py", line 237, in <module>
+    run(sys.argv[2])
+    ~~~^^^^^^^^^^^^^
+  File "/Users/auphan/ferrum-gateway/tests/scale/mem/k8s_sticky.py", line 212, in run
+    ev("delete_recreate", name="r-00020", uid_changed=rt["r-00020"][3] != old_uid, recreated=rt["r-00020"][:3],
+    ~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+       a_00000=rt["a-00000"][:3], a_00001=rt["a-00001"][:3], a_00002=rt["a-00002"][:3], counts=counts())
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: ev() got multiple values for argument 'name'

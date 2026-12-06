@@ -65,6 +65,9 @@ class Env:
         self.gw_host = "127.0.0.1" if self.lg_netns == "gw" else ip_of(GW)
 
 
+GW_ENV_EXTRA = {}   # --gw-env KEY=VALUE, applied to every gateway start (recorded in meta.command)
+
+
 class Gateway:
     def __init__(self, env):
         self.env, self.pid, self.samples, self._stop = env, None, [], threading.Event()
@@ -74,7 +77,7 @@ class Gateway:
         self.stop()
         dx(GW, f"mkdir -p {WORK}; rm -f {WORK}/gw.log; cat > {WORK}/cfg.json", inp=json.dumps(config))
         envs = " ".join(f"{k}={v}" for k, v in {"FERRUM_METRICS_ADDR": f"127.0.0.1:{common.METRICS_PORT}",
-                                                  **(extra_env or {})}.items())
+                                                  **(extra_env or {}), **GW_ENV_EXTRA}.items())
         sh(["docker", "exec", "-d", GW, "sh", "-c",
             f"ulimit -n {nofile}; exec env {envs} {common.GW_BIN} run {WORK}/cfg.json >>{WORK}/gw.log 2>&1"])
         deadline = time.time() + 90
@@ -295,7 +298,7 @@ def touch_idle(a):
     """Seconds of idleness after which the generator touches a connection (0 = never)."""
     if a.touch_idle is not None:
         return a.touch_idle
-    return 0 if a.long_timeouts else 10.0
+    return 0 if a.long_timeouts else 15.0
 
 
 def touch_args(a):
@@ -468,12 +471,17 @@ def main():
     p.add_argument("--rates", default=None)
     p.add_argument("--warmup", type=float, default=None)
     p.add_argument("--long-timeouts", action="store_true", help="conns/errors/sweep: raise header/keepalive budgets (optional; the F-031 workaround, off by default)")
-    p.add_argument("--touch-idle", type=float, default=None, help="conns: generator touches connections idle this long (default 10 s with default timeouts, off with --long-timeouts)")
+    p.add_argument("--touch-idle", type=float, default=None, help="conns: generator touches connections idle this long (default 15 s with default timeouts, off with --long-timeouts; worst idle = this + timer granularity + generator stalls)")
     p.add_argument("--reps", type=int, default=None, help="sweep: repetitions per step (default 1; --protocol tdd16 = 5)")
     p.add_argument("--protocol", default=None, choices=["tdd16"], help="sweep: docs/TDD.md section 16 preset: warmup 60 s, window 180 s, 5 repetitions (explicit --warmup/--duration/--reps still win)")
     p.add_argument("--sweep-conns", default=None, help="sweep: comma list of connection counts to sweep (default: --conns)")
     p.add_argument("--tls", default="both", choices=["on", "off", "both"])
+    p.add_argument("--gw-env", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment for the gateway process (repeatable), e.g. FERRUM_UPSTREAM_POOL_SIZE=2048")
     a = p.parse_args()
+    for item in a.gw_env:
+        key, _, value = item.partition("=")
+        GW_ENV_EXTRA[key] = value
     q = QUICK if a.quick else {}
     full = {"levels": "10000,20000,50000,100000", "rate": 5000, "hold": 60, "starts": 3, "settle": 10, "applies": 30}
     pick = lambda name, key=None: getattr(a, name) if getattr(a, name) is not None else q.get(key or name, full.get(name))  # noqa: E731

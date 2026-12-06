@@ -1,0 +1,45 @@
+{
+  "binary": "/opt/ferrum/ferrum",
+  "binary_sha256": "275ed57ce495517b9176f4b731682225255d73a324c1ee2892503a50939755f7",
+  "clients": 400,
+  "settle_s": 15.0,
+  "label": "INDICATIVE: single host, not a benchmark",
+  "baseline": {
+    "fds": 27,
+    "note": "after one warm-up request (one idle pooled upstream connection included)"
+  },
+  "idle_clients": {
+    "fds": 427,
+    "delta": 400,
+    "fds_per_client": 1.0
+  },
+  "sequential": {
+    "requests": 1600,
+    "ok": 1600,
+    "ok_per_round": [
+      400,
+      400,
+      400,
+      400
+    ],
+    "wall_s": 0.12,
+    "upstream_connections_opened": 0,
+    "fds": 427
+  },
+  "concurrent": {
+    "requests": 400,
+    "ok": 400,
+    "outcomes": {
+      "200": 400
+    },
+    "upstream_delay_s": 0.3,
+    "upstream_connections_opened": 399,
+    "peak_fds": 826
+  },
+  "after_close": {
+    "fds_after_settle": 426,
+    "fds_after_2x_settle": 426,
+    "idle_pooled_upstream_estimate": 400,
+    "note": "estimate = fds minus the idle gateway baseline measured before the warm-up connection"
+  }
+}

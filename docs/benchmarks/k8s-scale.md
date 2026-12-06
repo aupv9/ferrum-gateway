@@ -95,10 +95,27 @@ Cluster verification (5000 HTTPRoutes x 2 rules = 10,000 compiled routes, exactl
 | delete both extra routes | metric 0 within 2 s, `Programmed` message back to "1 of 1 replicas at revision 57", Secret 205,207 B |
 
 (Route `r-00001` was deleted in step 3, so the final set is 4999 routes; the namespace was then deleted and the deletion awaited.)
-A newer route does not evict an established one, with one exception found in review: Kubernetes `creationTimestamp` has one-second
-resolution and ties are ordered by namespace/name, so a new route created in the same second as an established boundary route and sorting
-before it by name takes its place. An older route that appears takes precedence (covered by unit tests
-`f032_*` in `crates/ferrum-controller/src/reconcile.rs`; the same-second tie is documented, not changed). A heavy-shape Secret cap run (about 10 KB per route; byte cap binds near
+**Round 6 admission semantics (F-036, supersedes the oldest-first-only rule above; the cluster steps in the table above were measured under the round-5 rule; the round-6 cluster check is in the paragraph below).**
+Admission is now sticky. A route object currently admitted on a Gateway keeps its slot ahead of any newcomer regardless of
+`creationTimestamp`, so a same-second tie can no longer displace an established boundary route, and an older newcomer no longer evicts
+a newer admitted route (step 3 of the table above is unchanged: deleting `r-00001` frees room, and the oldest newcomer takes it). Newcomers are admitted in (creationTimestamp, namespace/name) order while capacity remains.
+The admitted set is read from (a) the set of route objects (namespace/name plus uid) in the config this process last published, and
+(b) after a restart or leader change, the route's own status: an `Accepted=True` entry of this controller for the Gateway
+(`status::status_admits`). Both are consistent because every route left out is written `Accepted=False`, so the status set equals the published set;
+`observedGeneration` is deliberately not consulted (a spec edit must not demote a route). Consequences, all covered by `f036_*` tests in
+`crates/ferrum-controller/src/reconcile.rs`: a same-second newcomer cannot evict; the same set is kept after the in-memory state is dropped (restart);
+a deleted and recreated route is a new object (new uid, no status) and queues as a newcomer, with the demotion applied the next time the
+Gateway's config is recomputed (an identical config keeps the published set); if an admitted route's spec grows so the admitted set no longer fits, the
+admitted route stays and the newest admitted routes are shed first; invalid routes are filtered out BEFORE the caps, so they never use a slot (the freed slots go to the
+next routes in order, bounded rounds); the byte cap uses the same order (admitted first, then newcomers); endpoint updates of admitted routes keep producing
+revisions. Status reasons and messages are unchanged (the over-limit message still says routes are kept oldest first; within newcomers that is still true,
+among admitted routes it is "admitted first"). Delegated tenant quotas are charged by the translator before this stage and are unaffected.
+Hot spots: see "Reconcile hot spots (F-036)" below.
+
+**Round 6 cluster verification (integrated image, single k3d cluster in colima, indicative; raw `docs/benchmarks/results/r6-sticky/events.jsonl`, driver `tests/scale/mem/k8s_sticky.py`).**
+4999 HTTPRoutes of 2 rules, boundary route `r-05000` (10,000 compiled) and newcomers `a-00000..a-00002` (smaller names) created in the same second: the boundary route kept Accepted=True and all three newcomers were RouteLimitExceeded (5000 admitted of 5003). Restarting the leader left the whole per-route Accepted map and the Secret resourceVersion unchanged. An endpoint change (`be-a` 1 to 2 replicas) reached the data plane in 2.2 s through an admitted route. A deleted and recreated route became a newcomer and lost its slot to the older waiting newcomer (documented behaviour). Leader at the cap: VmRSS 180 MiB, VmHWM 256 MiB (one run; the aborted first run 262 MiB; round 5 had 276-298 MiB; a single-run difference, not a claim). The check also found F-043 (route deletion not propagated on a restarted controller, fixed in `stores.rs`, after the fix `r-00030` was removed from the data plane and a newcomer admitted within 3.6 s). The "invalid route does not consume a slot" case could not be produced on the cluster (a cross-namespace duplicate host/path route was accepted) and rests on the unit test `f036_invalid_routes_do_not_consume_slots`.
+
+A heavy-shape Secret cap run (about 10 KB per route; byte cap binds near
 790 compiled routes) is in [memory.md](memory.md): 99 of 100 routes published at 996,872 B, the rest `RouteLimitExceeded`, 0 restarts.
 
 **Memory at the 5000-route step with the chart limits (F-033).** RSS from `/proc/1/status` in kubectl exec, `top` is metrics-server:
@@ -166,3 +183,28 @@ tests/scale/k8s_churn.sh overflow 2000 4000                          # grows pas
 OUT=/tmp/churn tests/scale/k8s_churn.sh churn 60 ; tests/scale/k8s_churn.sh cleanup
 ```
 Note: deleting thousands of HTTPRoutes is slow here (~5-10 objects/s through finalizer-less delete + controller reconcile); trimming 8000 to 1100 took ~25 minutes.
+
+## Reconcile hot spots at 10,000 compiled routes (F-036)
+
+Read from code in round 5, profiled in round 6 with an `#[ignore]`d harness
+(`reconcile::tests::f036_hotspot_timing_at_10000_routes`: fake API, 10,000 HTTPRoutes of one compiled route each, `reconcile_gateway` on one Gateway;
+"first" = first pass including Secret encode and 10,000 status writes, "steady" = unchanged inputs, "endpoint" = one endpoint change).
+Single-host, indicative: macOS laptop (Apple M4), load average about 14 from three other parallel lanes during the runs, native arm64 release build
+(`cargo test -p ferrum-controller --all-features --release --lib f036_hotspot -- --ignored --nocapture`). Before = HEAD d4373f9 with only the harness added; after = this change.
+Fixes: `write_route_statuses` handed the status writer a full `serde_json::to_value(&route)` per route although the writer reads only `metadata.resourceVersion` and `status`
+(now a slim object with those two); the `outcome_routes.iter().find` per route (O(n^2)) is a `HashMap`; `mark_invalid_routes` no longer copies every route status when nothing is excluded.
+The status writer's other behaviour is unchanged (existing tests pass).
+
+| run (ms) | first, before | first, after | steady, before | steady, after | endpoint, before | endpoint, after |
+|---|---|---|---|---|---|---|
+| 1 | 462 | 191 | 284 | 93 | 308 | 118 |
+| 2 | 365 | 183 | 264 | 87 | 292 | 118 |
+| 3 | 366 | 181 | 271 | 88 | 291 | 121 |
+| 4 | 360 | 374 (load outlier) | 266 | 85 | 295 | 117 |
+| 5 | 376 | 183 | 322 | 92 | 347 | 118 |
+| 6 | 365 | 179 | 266 | 91 | 295 | 121 |
+
+Medians: first 366 to 183 ms, steady 268 to 90 ms, endpoint change 295 to 118 ms (about 2x, 3x, 2.5x). Peak RSS of the whole test process (`/usr/bin/time -l`, includes the
+10,000 seeded objects): 244.5 / 255.4 MB before, 241.8 / 237.1 MB after (two runs each; not a controller VmHWM, the integration run measures that on the cluster).
+The remaining time is JSON serialisation of the config (twice per recompute), whole-config validation, gzip and the 10,000 status comparisons (not further optimised).
+The sticky-set lookup adds one store lookup per route per recompute (included in the "after" numbers).

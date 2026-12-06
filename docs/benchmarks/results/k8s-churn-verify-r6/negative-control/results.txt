@@ -1,0 +1,18 @@
+verdict: FAIL  (36000 requests over 240.0 s = 150.0 req/s, window 5.0 s)
+  [FAIL] requests_to_removed_backend_after_window = 89   (threshold == 0 (sent >= 5.0s after the endpoint left the valid set))
+  [FAIL] max_removal_convergence_s = 25.557219743728638   (threshold <= 5.0)
+  [FAIL] p99_addition_first_seen_s = 7.419   (threshold <= 5.0 (sampling-limited upper bound))
+  [FAIL] added_backends_never_seen = 6   (threshold == 0 (alive >= window yet never answered))
+  [ok] responses_from_unknown_backend = 0   (threshold == 0 (never in any valid set, or > 1.0s before the watch saw it))
+  [FAIL] unexplained_error_rate = 0.004583   (threshold <= 0.001)
+  [ok] stale_attributable_error_rate = 0.002694   (threshold <= 0.01)
+  [ok] service_request_rate_sufficient = ok   (threshold >= 1.0 req/s per Service)
+  [ok] churn_actions_failed = 0   (threshold == 0)
+  [FAIL] generator_lag_p99_ms = 32169.5   (threshold < 250 (open loop held))
+  [FAIL] stale_connect_failures_after_window = 62   (threshold == 0 (upstream_connect_failures_total delta in a sample interval entirely after removal + 5.0s window of every dead address))
+  [ok] connect_failure_sampling_coverage = 1.0   (threshold >= 0.9 of the run covered by sample intervals <= 3 s)
+removal convergence s (all): {"n": 53, "min": 0.0, "p50": 0.071, "p90": 1.912, "p99": 25.557, "max": 25.557}
+addition first-seen s (all): {"n": 46, "min": 0.113, "p50": 0.203, "p90": 0.445, "p99": 7.419, "max": 7.419}
+errors: {"timeout": 228, "http504": 18, "http502": 16} ; stale responses: {"total": 272, "by_age": {"<0.5s": 62, "<1s": 22, "<2s": 34, "<5s": 65, ">=5s": 89}, "max_age_s": 25.557}
+connect failures (data plane counter): total {"refused": 2, "timeout": 270, "unreachable": 16} ; in window {"refused": 2, "timeout": 186, "unreachable": 3} ; straddling {"timeout": 33, "unreachable": 2} ; stale after window {"timeout": 51, "unreachable": 11} ; sample coverage 1.0 ; window coverage 0.564 ; counter resets 0
+actions: {"ready:off": 13, "ready:on": 12, "scale:": 25, "slice:add": 12, "slice:kill": 9, "slice:remove": 3}
