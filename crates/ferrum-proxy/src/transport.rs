@@ -83,6 +83,10 @@ fn bind_socket(local: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
+/// First and longest pause after a failed `accept()`.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(5);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_millis(250);
+
 async fn wait_for_drain(drain: &mut Option<watch::Receiver<bool>>) {
     if let Some(drain) = drain {
         let _ = drain.wait_for(|stopping| *stopping).await;
@@ -113,6 +117,7 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
         if let Some(guards) = &self.guards {
             guards.readiness.listener_started();
         }
+        let mut backoff = ACCEPT_BACKOFF_MIN;
         loop {
             let accepted = tokio::select! {
                 biased;
@@ -121,9 +126,17 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
                 accepted = listener.accept() => accepted,
             };
             let Ok((tcp, peer)) = accepted else {
-                sleep(Duration::from_millis(50)).await;
+                // EMFILE/ENFILE/ENOBUFS and friends: the pending connection stays in the kernel
+                // backlog, so back off (doubling, capped) instead of spinning, and keep serving
+                // the connections already accepted (F-034).
+                if let Some(guards) = &self.guards {
+                    Counters::bump(&guards.counters.accept_errors);
+                }
+                sleep(backoff).await;
+                backoff = (backoff * 2).min(ACCEPT_BACKOFF_MAX);
                 continue;
             };
+            backoff = ACCEPT_BACKOFF_MIN;
             // Admission before any per-connection work (TLS handshake, header parsing).
             let Ok(permit) = self.admission.try_admit() else {
                 if let Some(guards) = &self.guards {
@@ -143,6 +156,11 @@ impl<A: ServerApp + Send + Sync + 'static> ServiceWithDependents for BoundListen
                     .into_std()
                     .and_then(|std| std.try_clone().map(|killer| (std, killer)));
                 let Ok((std, killer)) = killer else {
+                    // dup() ran out of descriptors: the socket closes here, counted like an
+                    // accept failure instead of vanishing (F-034).
+                    if let Some(guards) = &guards {
+                        Counters::bump(&guards.counters.accept_errors);
+                    }
                     return;
                 };
                 let Ok(tcp) = tokio::net::TcpStream::from_std(std) else {

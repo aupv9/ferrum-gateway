@@ -111,6 +111,8 @@ pub(crate) struct Counters {
     pub deadline_expired: AtomicU64,
     pub deadline_kills: AtomicU64,
     pub admission_rejected: AtomicU64,
+    pub accept_errors: AtomicU64,
+    pub upstream_local_errors: AtomicU64,
 }
 
 impl Counters {
@@ -149,6 +151,16 @@ impl Counters {
                 "admission_rejected_total",
                 "Requests rejected with 503 because maxInFlight was reached.",
                 &self.admission_rejected,
+            ),
+            (
+                "accept_errors_total",
+                "accept() failures and accepted sockets dropped for lack of a descriptor (EMFILE/ENFILE); the listener backs off and keeps serving.",
+                &self.accept_errors,
+            ),
+            (
+                "upstream_local_errors_total",
+                "Upstream connects that failed on a local resource (descriptors, buffers, memory) and were answered 503; not charged to the endpoint or its breaker.",
+                &self.upstream_local_errors,
             ),
         ];
         let mut out = String::new();

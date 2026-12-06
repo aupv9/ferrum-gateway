@@ -24,6 +24,12 @@ ferrum-admin = { path = "../ferrum-admin" }
 ferrum-config = { path = "../ferrum-config" }
 ferrum-proxy = { path = "../ferrum-proxy" }
 
+# Linux only: glibc malloc keeps the peak of every reconcile/apply resident (docs/benchmarks/memory.md); jemalloc
+# returns freed pages to the OS (set _RJEM_MALLOC_CONF=background_thread:true for prompt purging when idle).
+# tikv-jemalloc-ctl is deliberately not used: it pulls the unmaintained `paste` proc-macro (RUSTSEC-2024-0436).
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator = "0.7"
+
 [dev-dependencies]
 tempfile = "3"
 bytes = "1"

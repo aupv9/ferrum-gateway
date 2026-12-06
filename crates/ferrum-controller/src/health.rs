@@ -38,6 +38,8 @@ pub struct Metrics {
     tenancy_policy_loaded: AtomicBool,
     /// Gateway -> tenant -> HTTPRoutes refused by tenancy (bounded by gateways x (tenants + 1)).
     tenant_excluded: Mutex<HashMap<String, BTreeMap<String, u64>>>,
+    /// Gateway -> route objects left out because of the route or size limit (F-032).
+    route_overflow: Mutex<HashMap<String, u64>>,
 }
 
 /// Rendered tenant series are bounded regardless of what the translator reports.
@@ -90,7 +92,23 @@ impl Metrics {
             g.insert(gateway.to_string(), lag);
         }
     }
+    /// Route objects of one Gateway left out of its published config (route or size limit).
+    pub fn set_route_overflow(&self, gateway: &str, n: u64) {
+        let mut g = self
+            .route_overflow
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if n == 0 {
+            g.remove(gateway);
+        } else {
+            g.insert(gateway.to_string(), n);
+        }
+    }
     pub fn forget_gateway(&self, gateway: &str) {
+        self.route_overflow
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(gateway);
         self.ack_lag
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -127,6 +145,18 @@ impl Metrics {
         let g = |s: &mut String, name: &str, help: &str, v: u64| {
             let _ = writeln!(s, "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {v}");
         };
+        let excluded: u64 = self
+            .route_overflow
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .sum();
+        g(
+            &mut s,
+            "ferrum_controller_routes_excluded",
+            "Route objects left out of Gateways' published config because of the route (10000) or size (1000000 bytes) limit.",
+            excluded,
+        );
         c(
             &mut s,
             "ferrum_controller_reconcile_total",
@@ -360,6 +390,19 @@ mod tests {
         assert!(body.contains("le=\"+Inf\"} 2"));
         assert!(body.contains("ferrum_controller_ack_lag_revisions 2"));
         assert!(body.contains("ferrum_controller_leader 1"));
+    }
+
+    #[test]
+    fn f032_routes_excluded_gauge_sums_gateways_clears_at_zero_and_on_forget() {
+        let m = Metrics::default();
+        assert!(m.render().contains("ferrum_controller_routes_excluded 0"));
+        m.set_route_overflow("a/g1", 2);
+        m.set_route_overflow("b/g2", 3);
+        assert!(m.render().contains("ferrum_controller_routes_excluded 5"));
+        m.set_route_overflow("a/g1", 0);
+        assert!(m.render().contains("ferrum_controller_routes_excluded 3"));
+        m.forget_gateway("b/g2");
+        assert!(m.render().contains("ferrum_controller_routes_excluded 0"));
     }
 
     #[test]

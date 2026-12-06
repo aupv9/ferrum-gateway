@@ -6,6 +6,7 @@
 #   scale                 apply 1000 HTTPRoutes, then a 100-route burst; prints timings (OUT dir: $OUT)
 #   overflow <counts...>  grow the route set to each count and report Secret size/conditions (default 2000 4000 8000)
 #   churn <minutes>       10 changes/s endpoint churn + continuous traffic, RSS sampled each minute
+#   verify [args]         endpoint-correctness churn soak in its own namespace (ferrum-churn2): k8s/churn_verify.py run [--duration S --rate R ...]
 #   cleanup               delete the namespace (everything this script created)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; GEN="$HERE/k8s/gen_routes.py"
@@ -175,6 +176,8 @@ sample() { # minute leader dppods
   done
   printf '%s\t%s\tsecret\t%s\n' "$m" "$(date +%s)" "$(secret_bytes)" >> "$OUT/rss.tsv"
 }
+
+verify() { python3 "$HERE/k8s/churn_verify.py" run "$@"; }
 
 cleanup() { K delete namespace $NS --wait=true --timeout=600s; }
 

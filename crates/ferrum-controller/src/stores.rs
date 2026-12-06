@@ -718,6 +718,12 @@ fn spawn_watch_optional<K>(
     spawn_watch_inner(name, api, cfg, writer, synced, events, true, h);
 }
 
+/// `metadata.managedFields` is bookkeeping for server-side apply; nothing here reads it and it is often a large share
+/// of an object (docs/benchmarks/memory.md). Dropped before the object enters the store.
+fn strip_managed_fields<K: Resource>(o: &mut K) {
+    o.meta_mut().managed_fields = None;
+}
+
 /// Spawns one informer. `writer` is `Some` when the objects are kept in a store.
 #[allow(clippy::too_many_arguments)]
 fn spawn_watch<K>(
@@ -751,7 +757,9 @@ fn spawn_watch_inner<K>(
 {
     synced.register();
     let (synced, events) = (synced.clone(), events.clone());
-    let stream = watcher::watcher(api, cfg).default_backoff();
+    let stream = watcher::watcher(api, cfg)
+        .default_backoff()
+        .modify(strip_managed_fields);
     tokio::spawn(async move {
         match writer {
             Some(w) => drive(name, reflect_fn(w, stream), synced, events, optional, h).await,
@@ -1308,6 +1316,22 @@ pub(crate) mod testutil {
 mod tests {
     use super::testutil::*;
     use super::*;
+
+    #[test]
+    fn f033_informer_objects_drop_managed_fields_but_keep_identity() {
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::ManagedFieldsEntry;
+        let mut svc = Service::default();
+        svc.metadata.name = Some("s".into());
+        svc.metadata.namespace = Some("n".into());
+        svc.metadata.resource_version = Some("9".into());
+        svc.metadata.labels = Some(BTreeMap::from([("a".to_string(), "b".to_string())]));
+        svc.metadata.managed_fields = Some(vec![ManagedFieldsEntry::default()]);
+        strip_managed_fields(&mut svc);
+        assert!(svc.metadata.managed_fields.is_none());
+        assert_eq!(svc.metadata.resource_version.as_deref(), Some("9"));
+        assert_eq!(svc.metadata.name.as_deref(), Some("s"));
+        assert!(svc.metadata.labels.is_some());
+    }
     use crate::queue::QueueConfig;
     use serde_json::json;
 

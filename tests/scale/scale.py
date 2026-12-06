@@ -5,7 +5,8 @@
   scale.py rss     [--starts 3] [--settle 10] [--routes 1000]
   scale.py apply   [--routes 1000] [--applies 30] [--mode admin|file|both]
   scale.py errors  [--rate 2000] [--duration 300] [--conns 200]
-  scale.py sweep   [--rates 1000,2000,4000,8000,12000] [--duration 30] [--tls both]
+  scale.py sweep   [--rates 1000,2000,4000,8000,12000] [--warmup 5] [--duration 30 (measured window)] [--reps 1]
+                   [--sweep-conns 200] [--tls both] [--protocol tdd16 (60 s warmup, 180 s window, 5 reps)]
   scale.py all     (every scenario; --quick for the small-scale dry run)
 
 Needs `run.sh scale up` first. Writes one JSON per scenario plus meta.json into --out
@@ -192,6 +193,9 @@ def meta(args):
         "git_dirty_paths": out(["git", "-C", ROOT, "status", "--porcelain", "--", "crates", "Cargo.toml", "Cargo.lock"]),
         "build_info": gw("cat /scale/BUILD_INFO"),
         "binary_sha256": gw(f"sha256sum {common.GW_BIN} | cut -d' ' -f1"),
+        "binary_path": common.GW_BIN,
+        "harness_sha256": {n: hashlib.sha256(open(os.path.join(HERE, n), "rb").read()).hexdigest()
+                           for n in ("scale.py", "loadgen.py", "common.py", "gwlocal.py")},
         "ferrum_version": gw(f"{common.GW_BIN} --version"),
         "host": {"model": out(["sysctl", "-n", "machdep.cpu.brand_string"]),
                  "ncpu": out(["sysctl", "-n", "hw.ncpu"]), "mem_bytes": out(["sysctl", "-n", "hw.memsize"]),
@@ -213,7 +217,10 @@ def meta(args):
 
 def write(out_dir, name, env, args, result):
     os.makedirs(out_dir, exist_ok=True)
-    doc = {"scenario": name, "label": common.LABEL, "meta": meta(args), "result": result}
+    m = meta(args)
+    if len(m.get("binary_sha256", "")) != 64:
+        print(f"WARNING: binary sha256 not recorded ({m.get('binary_sha256')!r}); results are not attributable", file=sys.stderr)
+    doc = {"scenario": name, "label": common.LABEL, "binary_sha256": m.get("binary_sha256"), "meta": m, "result": result}
     path = os.path.join(out_dir, f"{name}.json")
     with open(path, "w") as f:
         json.dump(doc, f, indent=1)
@@ -241,14 +248,14 @@ def sc_conns(env, a):
         ports = ports_for(level, a.conns_per_port)
         print(f"[conns] level {level} over {len(ports)} listener port(s)", file=sys.stderr)
         cfg = common.gateway_config(ports, env.upstream, max_conns=int(level * 1.1) + 1000)
-        gw.start(cfg, {"FERRUM_KEEPALIVE_TIMEOUT_MS": "300000", "FERRUM_HEADER_TIMEOUT_MS": "120000",
-                       "FERRUM_HANDSHAKE_TIMEOUT_MS": "30000"}, nofile=a.gw_nofile)
+        # Default gateway budgets unless --long-timeouts (F-031 is fixed, the workaround is optional).
+        gw.start(cfg, dict(CONNS_LONG_ENV) if a.long_timeouts else None, nofile=a.gw_nofile)
         idle = gw.status()
         gw.start_sampling(every=max(3.0, a.hold / 6))
         before = gw.status()
         lg = run_loadgen(env, ["--target", ",".join(f"{env.gw_host}:{p}" for p in ports),
                                "--conns", str(level), "--rate", str(a.rate), "--duration", str(a.hold),
-                               "--ramp-rate", str(a.ramp_rate), "--connect-timeout", "60"],
+                               "--ramp-rate", str(a.ramp_rate), "--connect-timeout", "60"] + touch_args(a),
                          timeout=level / a.ramp_rate + a.hold + 240)
         gw.stop_sampling()
         after = gw.status() if gw.pid else {}
@@ -276,7 +283,24 @@ def sc_conns(env, a):
             break
         gw.stop()
     gw.stop()
-    return {"levels": results, "limit": limit, "rate_rps": a.rate, "hold_s": a.hold}
+    return {"levels": results, "limit": limit, "rate_rps": a.rate, "hold_s": a.hold,
+            "gateway_timeouts": "raised (--long-timeouts workaround)" if a.long_timeouts else "defaults (header 10 s, keep-alive 30 s, handshake 5 s)",
+            "keepalive_touch_idle_s": touch_idle(a),
+            "note": "with default timeouts the generator sends an unmeasured request on any connection idle for "
+                    "keepalive_touch_idle_s, otherwise a level whose rotation period (level / rate) exceeds the "
+                    "gateway keep-alive budget would lose connections by design, not by limit"}
+
+
+def touch_idle(a):
+    """Seconds of idleness after which the generator touches a connection (0 = never)."""
+    if a.touch_idle is not None:
+        return a.touch_idle
+    return 0 if a.long_timeouts else 10.0
+
+
+def touch_args(a):
+    t = touch_idle(a)
+    return ["--touch-idle", str(t)] if t > 0 else []
 
 
 def sc_rss(env, a):
@@ -328,42 +352,94 @@ def sc_errors(env, a, rate, duration):
     return res
 
 
+def _med(vals):
+    vals = sorted(v for v in vals if v is not None)
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else round((vals[mid - 1] + vals[mid]) / 2, 4)
+
+
+def rep_digest(lg, cpu_us):
+    """The numbers of one repetition that the step summary is built from."""
+    r, l = lg.get("requests", {}), lg.get("latency_ms", {})
+    lag = lg.get("generator", {}).get("dispatch_lag_ms", {})
+    return {"achieved_ok_rps": r.get("achieved_ok_rps"), "error_rate": r.get("error_rate"),
+            "p50_ms": l.get("p50"), "p95_ms": l.get("p95"), "p99_ms": l.get("p99"),
+            "generator_lag_p50_ms": lag.get("p50"), "generator_lag_p99_ms": lag.get("p99"),
+            "generator_cpu_utilisation": lg.get("generator", {}).get("cpu_utilisation_of_cores"),
+            "gateway_cpu_us_per_ok_request_approx": cpu_us, "flags": gen_flags(lg) if "error" not in lg else ["loadgen_failed"]}
+
+
+def step_summary(digests):
+    """Median and min..max over the repetitions of one sweep step (TDD section 16: median and variation),
+    with the generator floor (dispatch lag) next to every latency percentile."""
+    out = {"repetitions": len(digests)}
+    for key in ("achieved_ok_rps", "error_rate", "p50_ms", "p95_ms", "p99_ms", "generator_lag_p50_ms",
+                "generator_lag_p99_ms", "gateway_cpu_us_per_ok_request_approx"):
+        vals = [d[key] for d in digests if d.get(key) is not None]
+        out[key] = {"median": _med(vals), "min": min(vals) if vals else None, "max": max(vals) if vals else None}
+    p50, p99 = out["p50_ms"]["median"], out["p99_ms"]["median"]
+    lag50, lag99 = out["generator_lag_p50_ms"]["median"], out["generator_lag_p99_ms"]["median"]
+    # latency within 2x of the generator's own dispatch lag is not interpretable as gateway latency
+    out["latency_floor_dominated"] = bool(p99 is not None and lag99 is not None and p99 <= 2 * max(lag99, 1.0))
+    out["p99_minus_generator_lag_p99_ms"] = round(p99 - lag99, 3) if p99 is not None and lag99 is not None else None
+    out["p50_minus_generator_lag_p50_ms"] = round(p50 - lag50, 3) if p50 is not None and lag50 is not None else None
+    out["flags"] = sorted({f for d in digests for f in d["flags"]})
+    return out
+
+
 def sc_sweep(env, a):
     gw, rows = Gateway(env), []
     modes = ["off", "on"] if a.tls == "both" else [a.tls]
     cert = ensure_cert() if "on" in modes else None
     rates = [float(x) for x in a.rates.split(",")]
+    conn_list = [int(x) for x in (a.sweep_conns or str(a.conns)).split(",")]
     for mode in modes:
         cfg = common.gateway_config([DATA_PORT0], env.upstream, tls=cert if mode == "on" else None, max_conns=10000)
         gw.start(cfg, WORKAROUND_ENV if a.long_timeouts else None)
-        for rate in rates:
-            s0 = gw.status()
-            args = ["--target", f"{env.gw_host}:{DATA_PORT0}", "--conns", str(a.conns), "--rate", str(rate),
-                    "--duration", str(a.duration), "--warmup", str(a.warmup), "--reconnect"]
-            if mode == "on":
-                args.append("--tls")
-            lg = run_loadgen(env, args, timeout=a.duration + 240)
-            s1 = gw.status()
-            ok = lg.get("requests", {}).get("ok", 0)
-            window = lg.get("requests", {}).get("window_s", a.duration)
-            # CPU/request counts the whole run incl. warmup and connection setup; ok counts the window.
-            rows.append({"tls": mode, "offered_rps": rate, "loadgen": lg,
-                         "generator_flags": gen_flags(lg) if "error" not in lg else ["loadgen_failed"],
-                         "gateway_cpu_us_per_ok_request_approx":
-                             round((s1["jiffies"] - s0["jiffies"]) * 10000 / max(1, ok * (a.duration / window)), 1),
-                         "gateway_rss_kib": s1.get("rss_kib")})
-            r = lg.get("requests", {})
-            print(f"[sweep] tls={mode} offered={rate:g} achieved={r.get('achieved_ok_rps')} "
-                  f"p99={lg.get('latency_ms', {}).get('p99')}ms err={r.get('error_rate')}", file=sys.stderr)
+        for conns in conn_list:
+            for rate in rates:
+                reps, digests = [], []
+                for n in range(a.reps):
+                    s0 = gw.status()
+                    args = ["--target", f"{env.gw_host}:{DATA_PORT0}", "--conns", str(conns), "--rate", str(rate),
+                            "--duration", str(a.duration), "--warmup", str(a.warmup), "--reconnect"]
+                    if mode == "on":
+                        args.append("--tls")
+                    lg = run_loadgen(env, args, timeout=a.warmup + a.duration + 240)
+                    s1 = gw.status()
+                    ok = lg.get("requests", {}).get("ok", 0)
+                    window = lg.get("requests", {}).get("window_s", a.duration - a.warmup)
+                    # `duration` includes the warmup; ok counts only the window after it. CPU covers the whole run
+                    # incl. connection setup, so this is an approximation.
+                    cpu_us = round((s1["jiffies"] - s0["jiffies"]) * 10000 / max(1, ok * (a.duration / window)), 1)
+                    reps.append({"rep": n + 1, "loadgen": lg, "gateway_rss_kib": s1.get("rss_kib")})
+                    digests.append(rep_digest(lg, cpu_us))
+                    r = lg.get("requests", {})
+                    lag = lg.get("generator", {}).get("dispatch_lag_ms", {})
+                    print(f"[sweep] tls={mode} conns={conns} offered={rate:g} rep={n + 1}/{a.reps} "
+                          f"achieved={r.get('achieved_ok_rps')} p99={lg.get('latency_ms', {}).get('p99')}ms "
+                          f"lag_p99={lag.get('p99')}ms err={r.get('error_rate')}", file=sys.stderr)
+                rows.append({"tls": mode, "conns": conns, "offered_rps": rate, "summary": step_summary(digests),
+                             "repetition_digests": digests, "repetitions": reps})
         gw.stop()
+    full = a.warmup >= 60 and a.duration - a.warmup >= 180 and a.reps >= 5
     return {"rows": rows, "response_bytes": common.BODY_BYTES, "protocol": "HTTP/1.1 keep-alive, GET, 1 KiB body",
-            "note": "short sweep, not a saturation or repeatability study (docs/TDD.md section 16 asks for 60 s warmup, "
-                    ">=180 s windows, >=5 repetitions)"}
+            "sweep_protocol": {"warmup_s": a.warmup, "measured_window_s": a.duration - a.warmup, "repetitions": a.reps,
+                               "conns": conn_list, "meets_tdd16_timing": full,
+                               "gateway_timeouts": "raised (--long-timeouts)" if a.long_timeouts else "defaults"},
+            "note": ("docs/TDD.md section 16 timing met (60 s warmup, >=180 s window, >=5 repetitions); still a single host, "
+                     "generator and gateway share the VM" if full else
+                     "SHORT sweep, not the TDD section 16 protocol (60 s warmup, >=180 s window, >=5 repetitions; use --protocol tdd16)")}
 
 
 # Workaround for the keep-alive/header-timeout product bug (see docs/benchmarks/local-scale.md):
 # raises the budgets so connections younger than 120 s are not killed. Opt-in, labelled in the results.
 WORKAROUND_ENV = {"FERRUM_HEADER_TIMEOUT_MS": "120000", "FERRUM_KEEPALIVE_TIMEOUT_MS": "300000"}
+CONNS_LONG_ENV = dict(WORKAROUND_ENV, FERRUM_HANDSHAKE_TIMEOUT_MS="30000")
+
+SWEEP_PRESETS = {"tdd16": {"warmup": 60.0, "window": 180.0, "reps": 5}}
 
 QUICK = {"levels": "500", "rate": 500, "hold": 15, "starts": 1, "settle": 3, "applies": 20,
          "errors_rate": 500, "errors_duration": 30, "sweep_rates": "500,1000", "sweep_duration": 8, "sweep_warmup": 2}
@@ -387,11 +463,15 @@ def main():
     p.add_argument("--mode", default="both", choices=["admin", "file", "both"])
     p.add_argument("--err-rate", type=float, default=None, help="errors scenario offered rps (default 2000)")
     p.add_argument("--err-duration", type=float, default=None, help="errors scenario seconds (default 300)")
-    p.add_argument("--duration", type=float, default=None, help="sweep seconds per step (default 30)")
+    p.add_argument("--duration", type=float, default=None, help="sweep: measured window seconds per step, excluding --warmup (default 30)")
     p.add_argument("--conns", type=int, default=200)
     p.add_argument("--rates", default=None)
     p.add_argument("--warmup", type=float, default=None)
-    p.add_argument("--long-timeouts", action="store_true", help="errors/sweep: raise header/keepalive budgets (bug workaround)")
+    p.add_argument("--long-timeouts", action="store_true", help="conns/errors/sweep: raise header/keepalive budgets (optional; the F-031 workaround, off by default)")
+    p.add_argument("--touch-idle", type=float, default=None, help="conns: generator touches connections idle this long (default 10 s with default timeouts, off with --long-timeouts)")
+    p.add_argument("--reps", type=int, default=None, help="sweep: repetitions per step (default 1; --protocol tdd16 = 5)")
+    p.add_argument("--protocol", default=None, choices=["tdd16"], help="sweep: docs/TDD.md section 16 preset: warmup 60 s, window 180 s, 5 repetitions (explicit --warmup/--duration/--reps still win)")
+    p.add_argument("--sweep-conns", default=None, help="sweep: comma list of connection counts to sweep (default: --conns)")
     p.add_argument("--tls", default="both", choices=["on", "off", "both"])
     a = p.parse_args()
     q = QUICK if a.quick else {}
@@ -417,8 +497,12 @@ def main():
                             a.err_duration if a.err_duration is not None else q.get("errors_duration", 300))
         else:
             a.rates = a.rates or q.get("sweep_rates", "1000,2000,4000,8000,12000")
-            a.duration = a.duration if a.duration is not None else q.get("sweep_duration", 30)
-            a.warmup = a.warmup if a.warmup is not None else q.get("sweep_warmup", 5)
+            preset = SWEEP_PRESETS.get(a.protocol or "", {})
+            # `--duration` is the MEASURED WINDOW (as in TDD section 16); the loadgen run lasts warmup + window.
+            window = a.duration if a.duration is not None else preset.get("window", q.get("sweep_duration", 30))
+            a.warmup = a.warmup if a.warmup is not None else preset.get("warmup", q.get("sweep_warmup", 5))
+            a.reps = a.reps if a.reps is not None else preset.get("reps", 1)
+            a.duration = window + a.warmup  # loadgen --duration includes the warmup
             res = sc_sweep(env, a)
         write(out_dir, name, env, a, res)
     print(out_dir)

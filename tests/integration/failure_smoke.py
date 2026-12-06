@@ -216,6 +216,28 @@ def check_connection_limit(binary, config_path):
         print("PASS configured connection cap and slot release")
 
 
+def check_client_abort(binary, config_path):
+    """F-035: a client that hangs up while the upstream is still answering is a cancellation,
+    not a 400 written into the dead connection and counted as a client error."""
+    with fixture("abandoned") as backend:
+        with socket.socket() as listener, socket.socket() as operations:
+            listener.bind((HOST, 0))
+            port = listener.getsockname()[1]
+            operations.bind((HOST, 0))
+            metrics_port = operations.getsockname()[1]
+        replace_config(config_path, config(port, backend.server_port, backend.server_port, backend.server_port))
+        with gateway(binary, config_path, port, metrics_port=metrics_port):
+            with socket.create_connection((HOST, port), timeout=2) as client:
+                client.sendall(b"GET /echo/hold HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assert backend.entered.wait(timeout=3), "the held request never reached the backend"
+            prefix = b'requests_total{route="regular",method_class="read",status_class='
+            recorded = lambda: [line for line in get(metrics_port, "/metrics")[1].splitlines() if line.startswith(prefix)]
+            eventually(lambda: recorded(), "the abandoned request to be recorded")
+            backend.release.set()
+            assert recorded() == [prefix + b'"none"} 1'], recorded()
+    print("PASS a client that abandons its request is recorded as cancelled, not as a 400")
+
+
 def check_bind_conflict(binary, config_path):
     environment = os.environ.copy()
     environment.pop("FERRUM_METRICS_ADDR", None)
@@ -248,4 +270,5 @@ if __name__ == "__main__":
         with fixture("first") as first, fixture("second") as second, fixture("slow") as slow:
             run(binary, config_path, port, refused_port, metrics_port, first, second, slow)
         check_connection_limit(binary, config_path)
+        check_client_abort(binary, config_path)
         check_bind_conflict(binary, config_path)

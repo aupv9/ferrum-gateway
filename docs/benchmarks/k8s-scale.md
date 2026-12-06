@@ -27,10 +27,9 @@ the compiled-route cap (`MAX_ROUTES = 10_000`, crates/ferrum-config/src/lib.rs:3
 Caveats (review finding, accepted): the enforced Secret cap is `MAX_SECRET_BYTES = 1_000_000` bytes
 (crates/ferrum-k8s-contract/src/lib.rs:35), not 1 MiB; the ~12x gzip ratio comes from pseudo-random hostnames with two rules of
 identical shape, and a 10,000-route config with header/query/regex-like matches, long names or TLS material compresses less and could reach
-the byte cap before the route cap. That path is handled by returning `SecretSync::Invalid` (reconcile.rs:759-767) but was NOT exercised
-here. The route cap NACKs the whole Gateway (reconcile.rs:680; the violation is not attributable to one route), so one extra HTTPRoute from
-any namespace that attaches to the Gateway freezes updates for every other route and endpoint on it until the surplus is removed
-(recovery took ~35 s after the 5001st route was deleted).
+the byte cap before the route cap. That path used to return `SecretSync::Invalid`. **Round 4 behaviour (superseded in round 5, F-032):** the route cap NACKed the
+whole Gateway, so one extra HTTPRoute from any namespace froze updates for every other route and endpoint until the surplus was removed
+(recovery took ~35 s). **Since F-032 neither cap NACKs the Gateway any more; see "Round 5" below.**
 
 Resource use (kubectl top, metrics-server): idle controller leader 17 Mi / 1m, data plane 10 Mi; at 1000 routes data plane 68 Mi
 (49m); at 5000 routes data plane 248 Mi, controller leader 142 Mi; at 1100 routes after shrinking from 8000, controller leader
@@ -47,7 +46,7 @@ single reconcile at 1000+ routes is NOT demonstrated <= 1 s (n=26, tail between 
 data plane alone is not separable from the above. Verdict: not shown to meet the target; honest upper bound for the whole
 pipeline at 100-route burst is 4.3 s.
 
-### Route-count limit behaviour (cap bracketing)
+### Route-count limit behaviour (cap bracketing) - ROUND 4, HISTORICAL (superseded by F-032, see Round 5)
 
 | HTTPRoutes (compiled routes) | Gateway condition |
 |---|---|
@@ -59,7 +58,7 @@ pipeline at 100-route burst is 4.3 s.
 The controller NACKs cleanly through a Gateway condition, keeps the last good revision serving, and recovers on its own when the
 set shrinks. No crash from the cap itself.
 
-Finding (bug, resource limit): both controller replicas were OOMKilled (exit 137, `lastState.terminated.reason=OOMKilled`) at the
+Finding (bug, resource limit; ROUND 4, historical: fixed and re-validated in round 5, F-033, see below): both controller replicas were OOMKilled (exit 137, `lastState.terminated.reason=OOMKilled`) at the
 chart's 256Mi memory limit while holding/churning 5k-8k routes (restartCount 4 each, finishedAt 12:02:54Z and 12:43:04Z, i.e. during the
 overflow and shrink phases of this lane; the previous agent's run). The leader sits at 230 Mi after the 8000-route phase, i.e.
 within 26 Mi of the limit even at 1100 routes. The default limit is deploy/helm values.yaml:53 (`limits: {memory: 256Mi}`).
@@ -70,6 +69,49 @@ reconcile (crates/ferrum-controller/src/reconcile.rs, the compile/encode path ne
 MITIGATION only. The 1Gi figure is a headroom guess from this one observation (OOM at 256Mi with 5k-8k routes, 230 Mi retained at 1.1k routes),
 not derived from profiling; it was NOT validated against the maximum 10,000-compiled-route configuration, and the retention in the
 compile/encode path is not investigated. Treat it as unproven until a run at the cap shows the peak working set.
+
+## Round 5: overflow behaviour and memory limits on the integrated image (F-032, F-033)
+
+INDICATIVE, single host (macOS laptop, Apple M4; k3d 1 server + 2 agents in a colima 6 vCPU VM, native arm64; generator,
+gateway, controller and cluster share it). Image `ferrum-gateway:dev` built from the round-5 tree (jemalloc on Linux, proxy snapshot
+history 0). Chart controller resources are now request 50m/256Mi and limit 512Mi (this run was made with a 192Mi request; the request was raised to 256Mi afterwards in review because the leader's steady RSS reached 207-216 MiB, and the limit behaviour was not changed or re-run) (`deploy/helm/ferrum-gateway/values.yaml`; derivation
+and the 4-cycle validation in [memory.md](memory.md)). Command: `tests/scale/mem/k8s_overflow.sh run docs/benchmarks/results/round5-overflow 5000`;
+raw lines in `docs/benchmarks/results/round5-overflow/events.jsonl`.
+
+**Over-cap behaviour (F-032).** Above 10,000 compiled routes, or a Secret above `MAX_SECRET_BYTES` (1,000,000), the Gateway is no
+longer NACKed. The oldest route objects (creationTimestamp, then namespace/name) are published, a route object is never split, and the
+rest get `Accepted=False`, reason `RouteLimitExceeded` (a custom reason; the field is an open string) on every parentRef, with a message
+naming the limit. `Programmed` stays True and its message gains `(WARNING: N route(s) were left out because the Gateway is at its route
+or size limit; ...)`. The controller exposes the gauge `ferrum_controller_routes_excluded` (sum over Gateways). Genuinely unattributable
+invalid configs still NACK and keep the last good revision. Endpoint and route updates of included routes keep flowing.
+
+Cluster verification (5000 HTTPRoutes x 2 rules = 10,000 compiled routes, exactly at the cap, Programmed at revision 53):
+
+| step | observed |
+|---|---|
+| add one newest route `r-05000` (10,002 compiled) | `r-05000`: Accepted=False / RouteLimitExceeded within 2 s ("the Gateway is at its limit of 10000 routes; ... kept oldest first ..."); its host answers 404; oldest `r-00000` and last included `r-04999` stay Accepted=True; Secret and revision 53 unchanged; `Programmed` True with the WARNING for 1 route; metric `ferrum_controller_routes_excluded` 0 to 1 |
+| scale backend `be-a` 1 to 2 replicas while `r-05000` exists | the second pod answered on an included route 4 s later (revision advanced); `r-05000` still excluded |
+| add a second newest route `r-05001` (2 excluded, metric 2), then delete the older `r-00001` | `r-05000` readmitted (Accepted=True, host now served, 503 because its backend has no endpoints by design of the generator) within 2 s; `r-05001` still excluded; metric 1 |
+| delete both extra routes | metric 0 within 2 s, `Programmed` message back to "1 of 1 replicas at revision 57", Secret 205,207 B |
+
+(Route `r-00001` was deleted in step 3, so the final set is 4999 routes; the namespace was then deleted and the deletion awaited.)
+A newer route does not evict an established one, with one exception found in review: Kubernetes `creationTimestamp` has one-second
+resolution and ties are ordered by namespace/name, so a new route created in the same second as an established boundary route and sorting
+before it by name takes its place. An older route that appears takes precedence (covered by unit tests
+`f032_*` in `crates/ferrum-controller/src/reconcile.rs`; the same-second tie is documented, not changed). A heavy-shape Secret cap run (about 10 KB per route; byte cap binds near
+790 compiled routes) is in [memory.md](memory.md): 99 of 100 routes published at 996,872 B, the rest `RouteLimitExceeded`, 0 restarts.
+
+**Memory at the 5000-route step with the chart limits (F-033).** RSS from `/proc/1/status` in kubectl exec, `top` is metrics-server:
+
+| pod | at the cap, after 60 s settle (VmRSS / VmHWM / top) | after the overflow steps, 30 s after recovery |
+|---|---|---|
+| controller leader | 215.6 MiB / 276.0 MiB / 200 Mi | 192.9 MiB / 298.4 MiB / 208 Mi |
+| controller follower | 58.0 MiB / 58.0 MiB / 42 Mi | 58.0 MiB / 58.0 MiB / 42 Mi |
+| data plane | 65.2 MiB / 188.8 MiB / 53 Mi | 67.1 MiB / 188.8 MiB / 55 Mi |
+
+Restart count 0 and no OOMKilled `lastState` on every controller and data-plane pod; the leader peak (VmHWM 298 MiB) is 58% of the
+512Mi limit but above the 192Mi request used in this run (raised to 256Mi in review), so the request is a scheduling hint, not a peak. The data plane has no limit in the
+chart (pod template unchanged; peak 189 MiB observed). One run: a slow drift is not excluded (4 cycles in memory.md; no multi-hour soak).
 
 ## 2. Endpoint-churn soak (command: `OUT=... k8s_churn.sh churn 60`)
 

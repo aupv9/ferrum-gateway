@@ -30,7 +30,7 @@ Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks cont
 | F-011 atomic config and rollback | 4 | F-004,F-005 | FR-09 |
 | F-012 graceful drain | 2 | F-006 | FR-10 |
 | F-013 metrics and logs | 3 | F-006 | FR-11 |
-| F-014 chaos, soak and regression | 6 | F-009–013 | published failure matrix. Partial: failure matrix and ~36 min soaks; 1 h k3d churn soak at 1100 routes (indicative, ACCEPTANCE 13.3); 72 h soak NOT done |
+| F-014 chaos, soak and regression | 6 | F-009–013 | published failure matrix. Partial: failure matrix and ~36 min soaks; 1 h k3d churn soak at 1100 routes (indicative, ACCEPTANCE 13.3); 60 min endpoint-correctness churn soak at 150 req/s, 540,000 requests, 0 errors, worst removal convergence 0.23 s (indicative, single run, kill-type staleness is a documented blind spot, ACCEPTANCE 14.7); 100k connections hold only with the timeout workaround, not at default timeouts (ACCEPTANCE 14.6); 72 h soak NOT done |
 | F-015 security review and fuzz | 5 | F-006,F-010 | no critical findings; fuzz campaign done (8 targets x 10 min, 26.6M execs, 0 findings, `docs/fuzzing.md`; limited by 10 min/target, unpinned runner, no dictionaries). The scale lane found and fixed F-031 (accept loop never recorded the peer; keep-alive killed at the header timeout, shared clientIp bucket), regression tests in `cargo test` and `security_suite.py` |
 | F-016 performance tuning | 5 | F-003,F-013 | target comparison documented. Partial: indicative single-host results vs each PRD target in ACCEPTANCE 13.2 (`docs/benchmarks/local-scale.md`); NGINX-relative and dedicated-host targets NOT measured; no tuning or CPU profile done |
 | F-017 release docs and pilot | 6 | F-014–016 | v0.1 gate |
@@ -48,6 +48,10 @@ Planning baseline: one full-time senior engineer; 32 weeks nominal, 4 weeks cont
 | F-028 Helm and conformance | done (Core) | Helm chart `deploy/helm/ferrum-gateway`; conformance report `ferrum-20261204-224824.yaml`: Core 40/0/0; see ACCEPTANCE section 6. Extended features not claimed |
 | F-029 tenant ownership and budgets | done (alpha, standalone) | `ferrum-config` `tenancy` tests (48), `ferrum-tenancy` (35), `ferrum-admin` `tenants` (22), `ferrum-proxy` `tenant_isolation` (11), `tenant_isolation_smoke.py` (89 PASS); independent review R1-R5 fixed (ACCEPTANCE 7.4). k8s smoke a-p 126/0 and conformance Core 40 / Extended 24 are from before the review fixes (not re-run, disk guard) |
 | F-030 tenant regression/pilot | done (alpha) | `tenant_ssrf_smoke.py` (39), `tenant_security_suite.py` (87), `tests/pilot/tenant_pilot.py` (33), all pre-existing suites green; k8s smoke `n`-`p` green; see ACCEPTANCE section 7 |
+| F-032 route overflow instead of Gateway NACK | done | oldest-first prefix published, rest `Accepted=False/RouteLimitExceeded`, `ferrum_controller_routes_excluded`; `f032_*` tests, cluster check at 10,000 compiled routes; see ACCEPTANCE section 14 |
+| F-033 memory retention at the route cap | done (indicative) | jemalloc, managedFields stripping, slim status cache, proxy snapshot history 0, chart request 256Mi (192Mi when validated) / limit 512Mi; `f033_*` tests, `docs/benchmarks/memory.md`; see ACCEPTANCE section 14 |
+| F-034 fd exhaustion is a gateway fault | done (the round-4 400 is F-035) | local EMFILE no longer ejects endpoints or opens breakers, `accept_errors_total`, `upstream_local_errors_total`; `f034_*` test and `fd_exhaustion_smoke.py`; see ACCEPTANCE section 14 |
+| F-035 abandoned request logged as 400 | done | a client that hangs up mid-request is recorded as `cancelled` with no status instead of a 400 written into the dead socket (`failure_status()` in ferrum-proxy); `f035_*` unit test and `failure_smoke.py` `check_client_abort`; see ACCEPTANCE 14.1 and 14.10 |
 
 Backlog totals approximately 160 engineer days; work can be reprioritized, estimates exclude contingency. Weekly sprint review; no later feature begins if earlier security gate fails.
 

@@ -49,9 +49,16 @@ controller:
     - GatewayInfrastructure
   logLevel: info
   resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    # 256Mi was OOMKilled at 5k-8k HTTPRoutes and sat at 230Mi at 1.1k (docs/benchmarks/k8s-scale.md).
-    limits: {memory: 1Gi}
+    # Derived from the measured leader at the 10,000 compiled-route cap (5000 HTTPRoutes of the scale shape,
+    # jemalloc build; docs/benchmarks/memory.md, ACCEPTANCE section 14): steady RSS 139-216 MiB across runs, VmHWM
+    # peak 252-298 MiB (298 MiB after the overflow steps). The request (256Mi) covers the highest steady reading
+    # seen; the limit (512Mi) is 1.7x the highest peak seen, validated with 0 restarts and no OOMKilled (it was run
+    # with a 192Mi request; a request does not change memory behaviour). Heavier route shapes cost more per route
+    # but are bounded by MAX_CONFIG_BYTES / MAX_SECRET_BYTES, which the controller enforces; the margin was not
+    # measured for other shapes. The old 256Mi limit was OOMKilled at 5k-8k HTTPRoutes with the glibc allocator
+    # (418-466 MiB there), so keep the jemalloc build or raise the limit to 1Gi.
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {memory: 512Mi}
   extraArgs: []
 
 dataPlane:

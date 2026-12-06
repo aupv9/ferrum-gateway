@@ -91,7 +91,7 @@ struct GwState {
     /// Digest of the unfiltered compiled config last seen, and the routes that were excluded
     /// from it, so an unchanged config is not validated again.
     raw_digest: String,
-    excluded: BTreeMap<ObjectKey, String>,
+    excluded: BTreeMap<ObjectKey, Excl>,
     /// resourceVersion of the config Secret as last written or verified by us.
     secret_rv: Option<String>,
     /// kind -> (hash of the desired body, resourceVersion returned by the apply)
@@ -105,7 +105,7 @@ enum SecretSync {
         revision: u64,
         /// HTTPRoutes left out of the published config because they made it invalid (review
         /// finding 3: one tenant's conflicting route must not freeze the Gateway for the others).
-        excluded: BTreeMap<ObjectKey, String>,
+        excluded: BTreeMap<ObjectKey, Excl>,
     },
     /// The compiled config cannot be stored; message for the `Programmed` condition and the
     /// routes the problem is attributable to.
@@ -119,8 +119,36 @@ enum SecretSync {
 struct Provisioned {
     programmed: Condition,
     address: Option<String>,
-    /// Routes whose rules made the compiled config invalid, with the reason.
-    invalid_routes: BTreeMap<ObjectKey, String>,
+    /// Routes left out of the published config (invalid rules, or over the route/size limit).
+    invalid_routes: BTreeMap<ObjectKey, Excl>,
+}
+
+/// Reason of `Accepted=False` on a route that is not published because the Gateway is full
+/// (F-032). Not one of the Gateway API reasons; the field is an open CamelCase string.
+pub const REASON_ROUTE_LIMIT: &str = "RouteLimitExceeded";
+
+/// A route object left out of the published configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Excl {
+    reason: &'static str,
+    message: String,
+}
+
+impl Excl {
+    fn invalid(why: &str) -> Self {
+        Self {
+            reason: "UnsupportedValue",
+            message: format!("the route makes the Gateway configuration invalid: {why}"),
+        }
+    }
+    fn over_limit(limit: String) -> Self {
+        Self {
+            reason: REASON_ROUTE_LIMIT,
+            message: format!(
+                "the Gateway is at its {limit}; this route was left out because routes are kept oldest first (creationTimestamp, then namespace/name); it is published again when room frees up"
+            ),
+        }
+    }
 }
 
 pub struct Reconciler {
@@ -140,6 +168,8 @@ pub struct Reconciler {
     /// Multi-tenancy policy (`None` = tenancy off, the v0.3 translation).
     policy: Option<Arc<PolicyHandle>>,
     state: Mutex<HashMap<ObjectKey, GwState>>,
+    /// Gateway -> route objects currently left out because of the route/size limit (F-032).
+    overflow: Mutex<BTreeMap<String, usize>>,
 }
 
 impl Reconciler {
@@ -169,6 +199,7 @@ impl Reconciler {
             fence: None,
             policy: None,
             state: Mutex::new(HashMap::new()),
+            overflow: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -219,9 +250,167 @@ impl Reconciler {
             .unwrap_or_else(|p| p.into_inner())
             .remove(gw);
         self.index.forget_gateway(gw);
+        self.record_overflow(gw, 0);
         self.metrics
             .forget_gateway(&format!("{}/{}", gw.namespace, gw.name));
         self.sweep_secrets();
+    }
+
+    /// Records how many route objects of `gw` are left out because of the route or size limit.
+    fn record_overflow(&self, gw: &ObjectKey, n: usize) {
+        let label = format!("{}/{}", gw.namespace, gw.name);
+        self.metrics.set_route_overflow(&label, n as u64);
+        let mut g = self.overflow.lock().unwrap_or_else(|p| p.into_inner());
+        if n == 0 {
+            g.remove(&label);
+        } else {
+            g.insert(label, n);
+        }
+    }
+
+    /// Route objects left out of the published configuration because the Gateway is at its
+    /// route or size limit, per `namespace/name` of the Gateway (F-032).
+    pub fn route_overflow(&self) -> BTreeMap<String, usize> {
+        self.overflow
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// `creationTimestamp` of the HTTPRoute or GRPCRoute behind a compiled route key.
+    fn created_at(
+        &self,
+        key: &ObjectKey,
+    ) -> Option<k8s_openapi::apimachinery::pkg::apis::meta::v1::Time> {
+        match grpc_origin(key) {
+            Some(origin) => self
+                .stores
+                .grpc_route(&origin)
+                .and_then(|r| r.metadata.creation_timestamp.clone()),
+            None => self
+                .stores
+                .route(key)
+                .and_then(|r| r.metadata.creation_timestamp.clone()),
+        }
+    }
+
+    /// The route objects of `config` in publication order (oldest `creationTimestamp` first, ties
+    /// by namespace/name: the Gateway API conflict-resolution order, also the translator's), each
+    /// with its number of compiled routes. A newly created route sorts last, so it does not evict
+    /// an established one, EXCEPT within the same second: `creationTimestamp` has one-second
+    /// resolution, so a new route sharing a second with a boundary route and sorting before it by
+    /// namespace/name takes its place (documented, ACCEPTANCE section 14.5). The second value
+    /// counts compiled routes of no known object.
+    fn publication_order(&self, config: &ferrum_model::Config) -> (Vec<(ObjectKey, usize)>, usize) {
+        let mut counts: BTreeMap<ObjectKey, usize> = BTreeMap::new();
+        let mut unkeyed = 0usize;
+        for r in &config.routes {
+            match validate::route_key(r) {
+                Some(k) => *counts.entry(k).or_insert(0) += 1,
+                None => unkeyed += 1,
+            }
+        }
+        let mut v: Vec<_> = counts
+            .into_iter()
+            .map(|(k, n)| (self.created_at(&k), k, n))
+            .collect();
+        // Option<Time>: None (unknown object) sorts first, like the translator's sort.
+        v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        (v.into_iter().map(|(_, k, n)| (k, n)).collect(), unkeyed)
+    }
+
+    /// Keeps the route objects beyond `MAX_ROUTES` compiled routes out (F-032): the longest prefix
+    /// of the publication order that fits. Everything else is published as before.
+    fn cap_route_count(
+        &self,
+        config: &ferrum_model::Config,
+    ) -> (ferrum_model::Config, BTreeMap<ObjectKey, Excl>) {
+        if config.routes.len() <= ferrum_config::MAX_ROUTES {
+            return (config.clone(), BTreeMap::new());
+        }
+        let (order, unkeyed) = self.publication_order(config);
+        let budget = ferrum_config::MAX_ROUTES.saturating_sub(unkeyed);
+        let mut used = 0usize;
+        let mut keep = 0usize;
+        for (_, n) in &order {
+            if used + n > budget {
+                break;
+            }
+            used += n;
+            keep += 1;
+        }
+        let limit = format!("limit of {} routes", ferrum_config::MAX_ROUTES);
+        let excluded = order[keep..]
+            .iter()
+            .map(|(k, _)| (k.clone(), Excl::over_limit(limit.clone())))
+            .collect();
+        (keep_first(config, &order, keep), excluded)
+    }
+
+    /// When the Secret would exceed the size cap, keeps the longest prefix of the publication
+    /// order that encodes under it (binary search, at most ~log2(objects) encodes). Outer `Err`:
+    /// internal failure. Inner `Err`: even no route fits (certificates alone are too large), the
+    /// message for the Gateway condition.
+    #[allow(clippy::type_complexity)]
+    fn cap_secret_bytes(
+        &self,
+        config: ferrum_model::Config,
+        assets: &[ferrum_k8s_contract::Asset],
+    ) -> Result<Result<(ferrum_model::Config, BTreeMap<ObjectKey, Excl>), String>, ReconcileError>
+    {
+        let assets_len: usize = assets.iter().map(|a| a.bytes.len() + a.id.len() + 16).sum();
+        let fits = |cfg: &ferrum_model::Config| -> Result<bool, ReconcileError> {
+            let json = serde_json::to_vec(cfg)
+                .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
+            // gzip never makes a config bigger than this margin: skip the probe for small configs.
+            if json.len() + assets_len + 4096 <= ferrum_k8s_contract::MAX_SECRET_BYTES {
+                return Ok(true);
+            }
+            let meta = SecretMeta {
+                format: FORMAT,
+                revision: u64::MAX,
+                digest: digest(&json, assets),
+                listener_hash: String::new(),
+                generation: i64::MAX,
+            };
+            match encode_secret(&meta, cfg, assets) {
+                Ok(_) => Ok(true),
+                Err(ContractError::TooLarge { .. }) => Ok(false),
+                Err(e) => Err(ReconcileError::Internal(format!(
+                    "encoding config Secret: {e}"
+                ))),
+            }
+        };
+        if fits(&config)? {
+            return Ok(Ok((config, BTreeMap::new())));
+        }
+        let (order, _) = self.publication_order(&config);
+        let n = order.len();
+        if !fits(&keep_first(&config, &order, 0))? {
+            return Ok(Err(format!(
+                "compiled configuration is too large to distribute even without routes (limit {} bytes)",
+                ferrum_k8s_contract::MAX_SECRET_BYTES
+            )));
+        }
+        // Invariant: `lo` objects fit (verified), `hi` do not.
+        let (mut lo, mut hi) = (0usize, n);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if fits(&keep_first(&config, &order, mid))? {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let limit = format!(
+            "configuration size limit of {} bytes",
+            ferrum_k8s_contract::MAX_SECRET_BYTES
+        );
+        let excluded = order[lo..]
+            .iter()
+            .map(|(k, _)| (k.clone(), Excl::over_limit(limit.clone())))
+            .collect();
+        Ok(Ok((keep_first(&config, &order, lo), excluded)))
     }
 
     /// Entry point of the workers.
@@ -340,10 +529,24 @@ impl Reconciler {
         self.sweep_secrets();
 
         let Provisioned {
-            programmed,
+            mut programmed,
             address,
             invalid_routes,
         } = self.provision(gw, &uid, &outcome).await?;
+        let overflow = invalid_routes
+            .values()
+            .filter(|e| e.reason == REASON_ROUTE_LIMIT)
+            .count();
+        self.record_overflow(gw, overflow);
+        if overflow > 0 {
+            programmed.message = sanitize_message(
+                &format!(
+                    "{} (WARNING: {overflow} route(s) were left out because the Gateway is at its route or size limit; see their Accepted condition, reason {REASON_ROUTE_LIMIT})",
+                    programmed.message
+                ),
+                1024,
+            );
+        }
         let live =
             serde_json::to_value(&*gw_obj).map_err(|e| ReconcileError::Internal(e.to_string()))?;
         let first = self
@@ -487,7 +690,7 @@ impl Reconciler {
             bad.extend(untrusted);
         }
 
-        let excluded_routes: BTreeMap<ObjectKey, String>;
+        let excluded_routes: BTreeMap<ObjectKey, Excl>;
         let revision = match self.sync_secret(gw, uid, names, outcome, &acks).await? {
             SecretSync::Ready { revision, excluded } => {
                 excluded_routes = excluded;
@@ -498,7 +701,10 @@ impl Reconciler {
                 return Ok(Provisioned {
                     programmed: programmed(false, "Invalid", message),
                     address: None,
-                    invalid_routes: routes.into_iter().map(|r| (r, reason.clone())).collect(),
+                    invalid_routes: routes
+                        .into_iter()
+                        .map(|r| (r, Excl::invalid(&reason)))
+                        .collect(),
                 });
             }
         };
@@ -667,7 +873,8 @@ impl Reconciler {
         // they cannot apply. A route that makes the config invalid is left out (it gets
         // Accepted=False) so the other tenants' changes keep flowing; an error that cannot be
         // attributed to a route keeps the last good Secret serving.
-        let (config, excluded) = match filter_invalid_routes(&outcome.config) {
+        let (capped, mut excluded) = self.cap_route_count(&outcome.config);
+        let (config, invalid) = match filter_invalid_routes(&capped) {
             Ok(v) => v,
             Err(inv) => {
                 tracing::warn!(
@@ -684,11 +891,22 @@ impl Reconciler {
                 });
             }
         };
+        excluded.extend(invalid.into_iter().map(|(k, why)| (k, Excl::invalid(&why))));
+        let (config, by_size) = match self.cap_secret_bytes(config, &outcome.assets)? {
+            Ok(v) => v,
+            Err(message) => {
+                return Ok(SecretSync::Invalid {
+                    message,
+                    routes: BTreeSet::new(),
+                });
+            }
+        };
+        excluded.extend(by_size);
         if !excluded.is_empty() {
             tracing::warn!(
                 gateway = %format!("{}/{}", gw.namespace, gw.name),
                 routes = excluded.len(),
-                "left routes out of the published configuration because they make it invalid"
+                "left routes out of the published configuration (invalid rules or route/size limit)"
             );
         }
         let config_json = serde_json::to_vec(&config)
@@ -926,6 +1144,39 @@ fn grpc_origin(key: &ObjectKey) -> Option<ObjectKey> {
     })
 }
 
+/// `config` restricted to the first `keep` route objects of `order`; upstreams that only the
+/// dropped routes used are dropped with them (they would otherwise still count towards the size).
+fn keep_first(
+    config: &ferrum_model::Config,
+    order: &[(ObjectKey, usize)],
+    keep: usize,
+) -> ferrum_model::Config {
+    let kept: BTreeSet<&ObjectKey> = order[..keep.min(order.len())]
+        .iter()
+        .map(|(k, _)| k)
+        .collect();
+    let mut cfg = config.clone();
+    let (mut dropped, mut still_used): (BTreeSet<String>, BTreeSet<String>) =
+        (BTreeSet::new(), BTreeSet::new());
+    cfg.routes.retain(|r| {
+        let keep = validate::route_key(r).is_none_or(|k| kept.contains(&k));
+        let ids = std::iter::once(r.upstream.as_str())
+            .chain(r.backends.iter().filter_map(|b| b.upstream.as_deref()))
+            .chain(r.mirrors.iter().map(|m| m.upstream.as_str()))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if keep {
+            still_used.extend(ids);
+        } else {
+            dropped.extend(ids);
+        }
+        keep
+    });
+    cfg.upstreams
+        .retain(|u| !dropped.contains(&u.id) || still_used.contains(&u.id));
+    cfg
+}
+
 /// Validate `config`; while the error is attributable to an HTTPRoute, drop that route's rules
 /// and try again (bounded). Returns the config to publish and the routes that were left out.
 fn filter_invalid_routes(
@@ -956,15 +1207,15 @@ fn filter_invalid_routes(
 
 const MAX_EXCLUSION_ROUNDS: usize = 64;
 
-/// Route status with `Accepted=False/UnsupportedValue` on every parent of the routes that made
-/// the compiled config invalid.
+/// Route status with `Accepted=False` on every parent of the routes that were left out (reason
+/// `UnsupportedValue` for rules that make the config invalid, `RouteLimitExceeded` for overflow).
 fn mark_invalid_routes(
     routes: &[ferrum_gwapi::RouteStatusOut],
-    invalid: &BTreeMap<ObjectKey, String>,
+    invalid: &BTreeMap<ObjectKey, Excl>,
 ) -> Vec<ferrum_gwapi::RouteStatusOut> {
     let mut out = routes.to_vec();
     for r in &mut out {
-        let Some(reason) = invalid.get(&r.route) else {
+        let Some(ex) = invalid.get(&r.route) else {
             continue;
         };
         for p in &mut r.parents {
@@ -974,8 +1225,8 @@ fn mark_invalid_routes(
                 Condition {
                     type_: "Accepted".into(),
                     status: false,
-                    reason: "UnsupportedValue".into(),
-                    message: format!("the route makes the Gateway configuration invalid: {reason}"),
+                    reason: ex.reason.into(),
+                    message: ex.message.clone(),
                 },
             );
         }
@@ -1019,6 +1270,8 @@ mod tests {
         /// Duplicate the first listener (an error no route is to blame for).
         dup_listener: bool,
         infra: ferrum_gwapi::Infrastructure,
+        /// Last octet of the single upstream endpoint (an endpoint change).
+        ep: u8,
     }
 
     struct H {
@@ -1076,7 +1329,7 @@ mod tests {
             config.upstreams = vec![ferrum_model::Upstream {
                 id: "u".into(),
                 endpoints: vec![ferrum_model::Endpoint {
-                    address: std::net::SocketAddr::from(([10, 0, 0, 1], 8080)),
+                    address: std::net::SocketAddr::from(([10, 0, 0, plan.ep], 8080)),
                     weight: 1,
                 }],
                 ..Default::default()
@@ -1218,6 +1471,7 @@ mod tests {
                 cfg_routes: vec![],
                 dup_listener: false,
                 infra: Default::default(),
+                ep: 1,
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -2100,6 +2354,7 @@ mod tests {
                 cfg_routes: vec![],
                 dup_listener: false,
                 infra: Default::default(),
+                ep: 1,
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -2467,5 +2722,360 @@ mod tests {
         });
         h.rec.reconcile_gateway(&gw_key()).await.expect("release");
         assert_eq!(h.rec.secret_cache.len(), 0);
+    }
+
+    // ---- F-032: per-route overflow instead of whole-Gateway NACK -------------------------
+
+    fn seed_route_at(h: &mut H, name: &str, ts: &str) {
+        let cur = h
+            .api
+            .peek(Kind::HttpRoute, Some(NS), name)
+            .map(|v| v["status"]["parents"].clone())
+            .unwrap_or(json!([]));
+        seed_route(h, name, cur);
+        let rv = h
+            .api
+            .peek(Kind::HttpRoute, Some(NS), name)
+            .map(|v| v["metadata"]["resourceVersion"].clone())
+            .unwrap_or_default();
+        put(
+            &mut h.w.routes,
+            obj(json!({
+                "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+                "metadata": {"namespace": NS, "name": name, "generation": 1,
+                    "resourceVersion": rv, "creationTimestamp": ts},
+                "spec": {"parentRefs": [{"name": GW}]}
+            })),
+        );
+    }
+
+    const TS: [(&str, &str); 6] = [
+        ("bulk", "2026-01-01T00:00:00Z"),
+        ("a", "2026-01-02T00:00:00Z"),
+        ("b", "2026-01-03T00:00:00Z"),
+        ("c", "2026-01-04T00:00:00Z"),
+        ("d", "2026-01-05T00:00:00Z"),
+        ("old", "2025-12-31T00:00:00Z"),
+    ];
+
+    /// Refreshes the informer copies of the fixture routes after the controller wrote statuses.
+    fn resync(h: &mut H) {
+        for (n, ts) in TS {
+            if h.api.peek(Kind::HttpRoute, Some(NS), n).is_some() {
+                seed_route_at(h, n, ts);
+            }
+        }
+        sync_gateway(h);
+        echo(h);
+    }
+
+    /// `n` compiled routes of the HTTPRoute `name`, each on its own host.
+    fn bulk_routes(name: &str, n: usize) -> Vec<ferrum_model::Route> {
+        (0..n)
+            .map(|i| {
+                let host = format!("h{i}-{name}.example.com");
+                ferrum_model::Route {
+                    id: format!("{NS}/{name}/r{i}m0/p80/{host}"),
+                    listener: "p80".into(),
+                    host,
+                    path: Some("/".into()),
+                    upstream: "u".into(),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    fn published(h: &H) -> ferrum_model::Config {
+        let v = h
+            .api
+            .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+            .unwrap_or_default();
+        let d = decode_secret(&raw_data(&v)).expect("decodes");
+        serde_json::from_slice(&d.config_json).expect("config")
+    }
+
+    fn published_objects(h: &H) -> BTreeSet<String> {
+        published(h)
+            .routes
+            .iter()
+            .filter_map(|r| validate::route_key(r).map(|k| k.name))
+            .collect()
+    }
+
+    fn accepted_of(h: &H, name: &str) -> Value {
+        h.api
+            .peek(Kind::HttpRoute, Some(NS), name)
+            .map(|v| v["status"]["parents"][0]["conditions"][0].clone())
+            .unwrap_or_default()
+    }
+
+    const BULK: usize = ferrum_config::MAX_ROUTES - 2;
+
+    /// Overflow fixture: `bulk` (oldest, MAX_ROUTES - 2 routes), `a`, `b`, then the newest `c`.
+    fn overflow_start() -> H {
+        let mut h = start();
+        seed_route_at(&mut h, "bulk", "2026-01-01T00:00:00Z");
+        seed_route_at(&mut h, "a", "2026-01-02T00:00:00Z");
+        seed_route_at(&mut h, "b", "2026-01-03T00:00:00Z");
+        seed_route_at(&mut h, "c", "2026-01-04T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes = ["bulk", "a", "b", "c"].map(String::from).to_vec();
+            let mut r = bulk_routes("bulk", BULK);
+            for n in ["a", "b", "c"] {
+                r.extend(bulk_routes(n, 1));
+            }
+            p.cfg_routes = r;
+        });
+        h
+    }
+
+    #[tokio::test]
+    async fn f032_route_count_overflow_publishes_the_oldest_and_reports_the_rest() {
+        let mut h = overflow_start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1), "published, not NACKed");
+        let cfg = published(&h);
+        assert_eq!(cfg.routes.len(), ferrum_config::MAX_ROUTES);
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into()
+        );
+        // the excluded route object: Accepted=False with a reason and a message naming the limit
+        let c = accepted_of(&h, "c");
+        assert_eq!(c["status"], "False");
+        assert_eq!(c["reason"], REASON_ROUTE_LIMIT);
+        let msg = c["message"].as_str().unwrap_or("");
+        assert!(msg.contains("10000 routes"), "{msg}");
+        assert!(msg.contains("oldest first"), "{msg}");
+        assert_eq!(accepted_of(&h, "b")["status"], "True");
+        assert_eq!(accepted_of(&h, "bulk")["status"], "True");
+        // Gateway-level visibility and the counter
+        let p = programmed(&h);
+        assert!(
+            p["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("1 route(s) were left out"),
+            "{p}"
+        );
+        assert_eq!(
+            h.rec.route_overflow(),
+            BTreeMap::from([(format!("{NS}/{GW}"), 1)])
+        );
+    }
+
+    #[tokio::test]
+    async fn f032_a_newer_route_never_evicts_an_established_one() {
+        let mut h = overflow_start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        let before = published_objects(&h);
+
+        // another, newer route appears: published set and revision stay put
+        resync(&mut h);
+        seed_route_at(&mut h, "d", "2026-01-05T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("d".into());
+            p.cfg_routes.extend(bulk_routes("d", 1));
+        });
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0, "nothing rewritten");
+        assert_eq!(secret_rev(&h), Some(1));
+        assert_eq!(published_objects(&h), before);
+        assert_eq!(accepted_of(&h, "d")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(
+            h.rec.route_overflow(),
+            BTreeMap::from([(format!("{NS}/{GW}"), 2)])
+        );
+
+        // an OLDER route does take precedence (Gateway API convention): the newest included
+        // route makes room, deterministically
+        resync(&mut h);
+        seed_route_at(&mut h, "old", "2025-12-31T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("old".into());
+            p.cfg_routes.extend(bulk_routes("old", 1));
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(2));
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "old"].map(String::from).into()
+        );
+        assert_eq!(accepted_of(&h, "b")["reason"], REASON_ROUTE_LIMIT);
+
+        // removing routes frees the room: everything is published again
+        resync(&mut h);
+        set_plan(&h, |p| {
+            p.routes = vec!["bulk".into(), "a".into(), "b".into()];
+            p.cfg_routes = {
+                let mut r = bulk_routes("bulk", BULK);
+                r.extend(bulk_routes("a", 1));
+                r.extend(bulk_routes("b", 1));
+                r
+            };
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(h.rec.route_overflow(), BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn f032_endpoint_change_of_an_included_route_publishes_while_routes_are_excluded() {
+        let mut h = overflow_start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1));
+        set_plan(&h, |p| p.ep = 9);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(2), "the endpoint update flows");
+        let cfg = published(&h);
+        assert_eq!(cfg.routes.len(), ferrum_config::MAX_ROUTES);
+        assert_eq!(
+            cfg.upstreams[0].endpoints[0].address.ip().to_string(),
+            "10.0.0.9"
+        );
+        assert_eq!(accepted_of(&h, "c")["reason"], REASON_ROUTE_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn f032_overflow_with_a_genuinely_invalid_config_keeps_the_last_good_secret() {
+        let mut h = overflow_start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        set_plan(&h, |p| p.dup_listener = true);
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("status");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        assert_eq!(secret_rev(&h), Some(1));
+        let p = programmed(&h);
+        assert_eq!(p["reason"], "Invalid");
+        assert_eq!(h.rec.route_overflow(), BTreeMap::new());
+    }
+
+    /// Incompressible text of `n` bytes (hex of an xorshift stream).
+    fn noise(seed: u64, n: usize) -> String {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut out = String::with_capacity(n + 16);
+        while out.len() < n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            out.push_str(&format!("{x:016x}"));
+        }
+        out.truncate(n);
+        out
+    }
+
+    #[tokio::test]
+    async fn f032_secret_byte_cap_keeps_the_largest_oldest_prefix() {
+        let mut h = start();
+        let names: Vec<String> = (0..12).map(|i| format!("big{i:02}")).collect();
+        for (i, n) in names.iter().enumerate() {
+            seed_route_at(&mut h, n, &format!("2026-01-{:02}T00:00:00Z", i + 1));
+        }
+        // each object carries 400 KB of hex noise (>= 200 KB gzipped under any zlib backend, which differs between per-crate and workspace feature unification): 12 of them exceed 1 MB
+        set_plan(&h, |p| {
+            p.routes = names.clone();
+            p.cfg_routes = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let mut r = bulk_routes(n, 1).remove(0);
+                    r.id = format!("{}/{}", r.id, noise(i as u64 + 1, 400_000));
+                    r
+                })
+                .collect();
+        });
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1), "published, not NACKed");
+        let kept = published_objects(&h);
+        assert!(kept.len() < names.len() && !kept.is_empty(), "{kept:?}");
+        // a strict prefix of the oldest-first order
+        let prefix: BTreeSet<String> = names[..kept.len()].iter().cloned().collect();
+        assert_eq!(kept, prefix);
+        let v = h
+            .api
+            .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+            .unwrap_or_default();
+        assert!(
+            raw_data(&v).values().map(Vec::len).sum::<usize>()
+                <= ferrum_k8s_contract::MAX_SECRET_BYTES
+        );
+        // and it is the LARGEST such prefix: one more object would not fit
+        let one_more = {
+            let (order, _) = h.rec.publication_order(&outcome_cfg(&h));
+            keep_first(&outcome_cfg(&h), &order, kept.len() + 1)
+        };
+        assert!(
+            matches!(
+                h.rec.cap_secret_bytes(one_more, &[]).map(|r| r.map(|(_, e)| e.len())),
+                Ok(Ok(n)) if n > 0
+            ),
+            "one more object must not fit"
+        );
+        let last_out = &names[kept.len()];
+        let acc = accepted_of(&h, last_out);
+        assert_eq!(acc["reason"], REASON_ROUTE_LIMIT);
+        assert!(acc["message"].as_str().unwrap_or("").contains("size limit"));
+        assert_eq!(
+            h.rec.route_overflow()[&format!("{NS}/{GW}")],
+            names.len() - kept.len()
+        );
+        // a stable second pass publishes nothing new
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("again");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+    }
+
+    fn outcome_cfg(h: &H) -> ferrum_model::Config {
+        let p = h.plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut c = config_for(&p.ports);
+        c.routes = p.cfg_routes.clone();
+        c.upstreams = vec![ferrum_model::Upstream {
+            id: "u".into(),
+            endpoints: vec![ferrum_model::Endpoint {
+                address: std::net::SocketAddr::from(([10, 0, 0, p.ep], 8080)),
+                weight: 1,
+            }],
+            ..Default::default()
+        }];
+        c
+    }
+
+    #[test]
+    fn f032_keep_first_drops_upstreams_only_the_dropped_routes_used() {
+        let mut cfg = config_for(&[80]);
+        let mk = |name: &str, up: &str| ferrum_model::Route {
+            id: format!("{NS}/{name}/r0m0/p80/{name}.example.com"),
+            listener: "p80".into(),
+            host: format!("{name}.example.com"),
+            path: Some("/".into()),
+            upstream: up.into(),
+            ..Default::default()
+        };
+        cfg.routes = vec![mk("a", "ua"), mk("b", "ub"), mk("c", "ua")];
+        cfg.upstreams = ["ua", "ub", "idle"]
+            .map(|id| ferrum_model::Upstream {
+                id: id.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let order: Vec<(ObjectKey, usize)> = ["a", "b", "c"]
+            .map(|n| (object_key(Some(NS), n), 1))
+            .to_vec();
+        let kept = keep_first(&cfg, &order, 1);
+        assert_eq!(kept.routes.len(), 1);
+        let ups: Vec<&str> = kept.upstreams.iter().map(|u| u.id.as_str()).collect();
+        assert_eq!(
+            ups,
+            vec!["ua", "idle"],
+            "ub is gone, ua is still used, idle was never used"
+        );
     }
 }

@@ -198,6 +198,12 @@ fn websocket_echo_binary_large_ping_and_close() {
         tempfile::tempdir().unwrap(),
     );
     let mut socket = ws_connect(gateway.port, "/ws").expect("upgrade through the gateway");
+    // The backend counts the handshake on its own thread; under load the counter can lag the
+    // client's upgrade response, so wait briefly for it instead of racing it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while handshakes.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(handshakes.load(Ordering::SeqCst), 1);
 
     socket.send(Message::text("hello")).unwrap();

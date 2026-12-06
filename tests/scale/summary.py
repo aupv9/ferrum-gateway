@@ -61,15 +61,28 @@ def errors(r):
 
 
 def sweep(r):
-    rows = ["| TLS | offered rps | achieved ok rps | p50 ms | p95 ms | p99 ms | error rate | gw CPU us/req (approx) | generator flags |",
-            "|---|---|---|---|---|---|---|---|---|"]
+    sp = r.get("sweep_protocol", {})
+    head = (f"warmup {sp.get('warmup_s')} s, window {sp.get('measured_window_s')} s, repetitions {sp.get('repetitions')}, "
+            f"TDD section 16 timing met: {sp.get('meets_tdd16_timing')}; gateway timeouts: {sp.get('gateway_timeouts')}\n\n") if sp else ""
+    rows = ["| TLS | conns | offered rps | reps | achieved ok rps (median, min..max) | p50 ms | p95 ms | p99 ms (median, min..max) | "
+            "generator lag p50 / p99 ms | latency floor-dominated | error rate (median, max) | gw CPU us/req (approx) | flags |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for x in r["rows"]:
-        lg = x["loadgen"]
-        q, l = lg.get("requests", {}), lg.get("latency_ms", {})
-        rows.append(f"| {x['tls']} | {x['offered_rps']:g} | {q.get('achieved_ok_rps')} | {f(l.get('p50'))} | {f(l.get('p95'))} | "
-                    f"{f(l.get('p99'))} | {f(q.get('error_rate'), 5)} | {x['gateway_cpu_us_per_ok_request_approx']} | "
-                    f"{', '.join(x['generator_flags']) or '-'} |")
-    return "\n".join(rows)
+        if "summary" not in x:  # pre-protocol result files
+            lg = x["loadgen"]
+            q, l = lg.get("requests", {}), lg.get("latency_ms", {})
+            rows.append(f"| {x['tls']} | - | {x['offered_rps']:g} | 1 | {q.get('achieved_ok_rps')} | {f(l.get('p50'))} | {f(l.get('p95'))} | "
+                        f"{f(l.get('p99'))} | n/a | n/a | {f(q.get('error_rate'), 5)} | {x['gateway_cpu_us_per_ok_request_approx']} | "
+                        f"{', '.join(x['generator_flags']) or '-'} |")
+            continue
+        m = x["summary"]
+        rng = lambda k, nd=2: f"{f(m[k]['median'], nd)} ({f(m[k]['min'], nd)}..{f(m[k]['max'], nd)})"  # noqa: E731
+        rows.append(f"| {x['tls']} | {x['conns']} | {x['offered_rps']:g} | {m['repetitions']} | {rng('achieved_ok_rps', 1)} | "
+                    f"{f(m['p50_ms']['median'])} | {f(m['p95_ms']['median'])} | {rng('p99_ms')} | "
+                    f"{f(m['generator_lag_p50_ms']['median'])} / {f(m['generator_lag_p99_ms']['median'])} | "
+                    f"{m['latency_floor_dominated']} | {f(m['error_rate']['median'], 5)}, {f(m['error_rate']['max'], 5)} | "
+                    f"{f(m['gateway_cpu_us_per_ok_request_approx']['median'], 1)} | {', '.join(m['flags']) or '-'} |")
+    return head + "\n".join(rows)
 
 
 RENDER = {"conns": conns, "rss": rss, "apply": apply, "errors": errors, "sweep": sweep}

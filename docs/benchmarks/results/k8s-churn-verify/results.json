@@ -1,0 +1,228 @@
+{
+ "verdict": "PASS",
+ "checks": [
+  {
+   "name": "requests_to_removed_backend_after_window",
+   "value": 0,
+   "threshold": "== 0 (sent >= 5.0s after the endpoint left the valid set)",
+   "pass": true
+  },
+  {
+   "name": "max_removal_convergence_s",
+   "value": 0.23027753829956055,
+   "threshold": "<= 5.0",
+   "pass": true
+  },
+  {
+   "name": "p99_addition_first_seen_s",
+   "value": 0.402,
+   "threshold": "<= 5.0 (sampling-limited upper bound)",
+   "pass": true
+  },
+  {
+   "name": "added_backends_never_seen",
+   "value": 0,
+   "threshold": "== 0 (alive >= window yet never answered)",
+   "pass": true
+  },
+  {
+   "name": "responses_from_unknown_backend",
+   "value": 0,
+   "threshold": "== 0 (never in any valid set, or > 1.0s before the watch saw it)",
+   "pass": true
+  },
+  {
+   "name": "unexplained_error_rate",
+   "value": 0.0,
+   "threshold": "<= 0.001",
+   "pass": true
+  },
+  {
+   "name": "stale_attributable_error_rate",
+   "value": 0.0,
+   "threshold": "<= 0.01",
+   "pass": true
+  },
+  {
+   "name": "service_request_rate_sufficient",
+   "value": "ok",
+   "threshold": ">= 1.0 req/s per Service",
+   "pass": true
+  },
+  {
+   "name": "churn_actions_failed",
+   "value": 0,
+   "threshold": "== 0",
+   "pass": true
+  },
+  {
+   "name": "generator_lag_p99_ms",
+   "value": 1.9,
+   "threshold": "< 250 (open loop held)",
+   "pass": true
+  }
+ ],
+ "window_s": 5.0,
+ "requests": 540000,
+ "span_s": 3600.0,
+ "rate_req_s": 150.0,
+ "requests_per_service": {
+  "be-scale": 135047,
+  "ghost": 134858,
+  "be-static": 135226,
+  "be-ready": 134869
+ },
+ "valid_responses": 539009,
+ "errors": {
+  "total": 0,
+  "stale_attributable": 0,
+  "unexplained": 0,
+  "by_kind": {},
+  "unexplained_sample": []
+ },
+ "stale_responses": {
+  "total": 991,
+  "by_age": {
+   "<0.5s": 991
+  },
+  "max_age_s": 0.23
+ },
+ "early_responses": {
+  "total": 0,
+  "max_s": 0
+ },
+ "removal_convergence_s": {
+  "all": {
+   "n": 807,
+   "min": 0.0,
+   "p50": 0.068,
+   "p90": 0.105,
+   "p99": 0.148,
+   "max": 0.23
+  },
+  "be-static": {
+   "n": 0,
+   "min": null,
+   "p50": null,
+   "p90": null,
+   "p99": null,
+   "max": null
+  },
+  "be-scale": {
+   "n": 407,
+   "min": 0.0,
+   "p50": 0.056,
+   "p90": 0.11,
+   "p99": 0.143,
+   "max": 0.228
+  },
+  "be-ready": {
+   "n": 200,
+   "min": 0.0,
+   "p50": 0.076,
+   "p90": 0.104,
+   "p99": 0.221,
+   "max": 0.23
+  },
+  "ghost": {
+   "n": 200,
+   "min": 0.0,
+   "p50": 0.071,
+   "p90": 0.104,
+   "p99": 0.118,
+   "max": 0.148
+  },
+  "censored_near_end": 0
+ },
+ "addition_first_seen_s": {
+  "all": {
+   "n": 804,
+   "min": 0.007,
+   "p50": 0.168,
+   "p90": 0.279,
+   "p99": 0.402,
+   "max": 0.573
+  },
+  "be-static": {
+   "n": 0,
+   "min": null,
+   "p50": null,
+   "p90": null,
+   "p99": null,
+   "max": null
+  },
+  "be-scale": {
+   "n": 406,
+   "min": 0.087,
+   "p50": 0.192,
+   "p90": 0.316,
+   "p99": 0.416,
+   "max": 0.573
+  },
+  "be-ready": {
+   "n": 199,
+   "min": 0.016,
+   "p50": 0.15,
+   "p90": 0.213,
+   "p99": 0.302,
+   "max": 0.321
+  },
+  "ghost": {
+   "n": 199,
+   "min": 0.007,
+   "p50": 0.153,
+   "p90": 0.231,
+   "p99": 0.35,
+   "max": 0.381
+  }
+ },
+ "never_seen": [],
+ "valid_set_changes": {
+  "be-static": 0,
+  "be-scale": 725,
+  "be-ready": 399,
+  "ghost": 399
+ },
+ "removals": {
+  "be-static": 0,
+  "be-scale": 407,
+  "be-ready": 200,
+  "ghost": 200
+ },
+ "additions": {
+  "be-static": 0,
+  "be-scale": 406,
+  "be-ready": 199,
+  "ghost": 199
+ },
+ "actions": {
+  "ready:off": 200,
+  "ready:on": 199,
+  "scale:": 400,
+  "slice:add": 199,
+  "slice:kill": 131,
+  "slice:remove": 69
+ },
+ "actions_failed_sample": [],
+ "latency_ms_200": {
+  "n": 540000,
+  "min": -116.4,
+  "p50": 0.9,
+  "p90": 1.8,
+  "p99": 4.1,
+  "max": 324.4
+ },
+ "generator_lag_ms": {
+  "n": 540000,
+  "min": -121.4,
+  "p50": 0.2,
+  "p90": 0.5,
+  "p99": 1.9,
+  "max": 220.7
+ },
+ "notes": [
+  "one clock (driver pod); valid-set time = EndpointSlice watch receive time, so +-tens of ms of watch latency is inside every delay",
+  "removal delay = last 200 from the removed backend after the change (0 if none), a lower bound on the true convergence time",
+  "addition delay = first 200 from the added backend after the change, bounded below by load-balancer sampling gaps"
+ ]
+}

@@ -1,0 +1,4 @@
+=== sweep
+[sweep] tls=off conns=200 offered=1000 rep=1/3 achieved=1000.0 p99=21.741ms lag_p99=3.12ms err=0.0
+[sweep] tls=off conns=200 offered=1000 rep=2/3 achieved=1000.0 p99=3.179ms lag_p99=1.307ms err=0.0
+[sweep] tls=off conns=200 offered=1000 rep=3/3 achieved=1000.0 p99=4.174ms lag_p99=1.434ms err=0.0

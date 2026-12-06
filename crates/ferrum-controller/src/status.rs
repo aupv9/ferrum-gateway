@@ -313,6 +313,16 @@ impl std::fmt::Display for StatusError {
 
 type ObjectLock = Arc<tokio::sync::Mutex<()>>;
 
+/// What [`StatusWriter::write`] reads back from a cached own write: `metadata.resourceVersion` and `status`.
+/// Keeping the whole API response (spec, managedFields, annotations) for up to 4096 objects held tens of MiB
+/// (docs/benchmarks/memory.md).
+fn slim_response(resp: &Value) -> Value {
+    json!({
+        "metadata": {"resourceVersion": resp["metadata"]["resourceVersion"].clone()},
+        "status": resp["status"].clone(),
+    })
+}
+
 /// Read-modify-merge-patch writer with a per-object lock and a short-lived cache of our own writes
 /// (so the next write does not conflict with an informer that has not caught up yet).
 pub struct StatusWriter {
@@ -402,7 +412,7 @@ impl StatusWriter {
                 if c.len() > 4096 {
                     c.clear();
                 }
-                c.insert((kind, key.clone()), (rv, resp));
+                c.insert((kind, key.clone()), (rv, slim_response(&resp)));
                 self.metrics.inc_status_write();
                 Ok(true)
             }
@@ -661,6 +671,59 @@ mod tests {
             stored["status"]["parents"][0]["parentRef"]["sectionName"],
             "x"
         );
+    }
+
+    #[test]
+    fn f033_slim_response_keeps_only_resource_version_and_status() {
+        let resp = json!({
+            "metadata": {"resourceVersion": "42", "managedFields": [{"manager": "x"}], "annotations": {"a": "b"}},
+            "spec": {"rules": [{"backendRefs": [{"name": "be"}]}]},
+            "status": {"parents": []},
+        });
+        let slim = slim_response(&resp);
+        assert_eq!(
+            slim,
+            json!({"metadata": {"resourceVersion": "42"}, "status": {"parents": []}})
+        );
+        // an object without status (never written yet) stays well-formed
+        assert_eq!(
+            slim_response(&json!({"metadata": {"resourceVersion": "7"}})),
+            json!({"metadata": {"resourceVersion": "7"}, "status": null})
+        );
+    }
+
+    #[tokio::test]
+    async fn f033_writer_cache_holds_no_spec_or_managed_fields() {
+        let api = Arc::new(FakeApi::new());
+        let w = writer(&api);
+        let key = ObjectKey {
+            namespace: "ns".into(),
+            name: "r".into(),
+        };
+        let mut live = seed_route(&api);
+        live["metadata"]["managedFields"] = json!([{"manager": "kubectl"}]);
+        let build = |old: &Value, now: &str| {
+            route_status(
+                old,
+                "ns",
+                &gw_key(),
+                &[parent(None)],
+                1,
+                "ferrum.io/gateway-controller",
+                now,
+            )
+        };
+        assert!(matches!(
+            w.write(Kind::HttpRoute, &key, live, build).await,
+            Ok(true)
+        ));
+        let c = w.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let (_, cached) = c
+            .get(&(Kind::HttpRoute, key.clone()))
+            .expect("cached write");
+        assert!(cached.get("spec").is_none(), "cache must not keep the spec");
+        assert!(cached["metadata"].get("managedFields").is_none());
+        assert!(cached["status"]["parents"].is_array());
     }
 
     #[tokio::test]

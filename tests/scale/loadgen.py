@@ -45,6 +45,10 @@ def parse_args(argv=None):
     p.add_argument("--request-timeout", type=float, default=10)
     p.add_argument("--max-queue", type=int, default=50000, help="pending requests per process before skipping")
     p.add_argument("--connect-timeout", type=float, default=30)
+    p.add_argument("--touch-idle", type=float, default=0,
+                   help="send an unmeasured request on any connection idle this many seconds (0 = off); keeps "
+                        "connections alive under the gateway's DEFAULT keep-alive budget when the offered rate "
+                        "visits each connection less often than that budget")
     p.add_argument("--hold-after", type=float, default=0,
                    help="extra seconds to keep connections open (with traffic if rate>0) after the window")
     return p.parse_args(argv)
@@ -62,6 +66,8 @@ class Conn(asyncio.Protocol):
         self.prime = prime
         self.dead = False
         self.closing = False
+        self.touch = False
+        self.last = 0.0
 
     def connection_made(self, tr):
         self.tr = tr
@@ -120,7 +126,7 @@ class Worker:
         self.kinds = Counter()
         self.connect_fail = Counter()
         self.connect_ms = array("f")
-        self.sent = self.skipped = self.drops = self.reconnects = 0
+        self.sent = self.skipped = self.drops = self.reconnects = self.touches = 0
         self.stopping = False
         self.measuring = False
         self.t_start = 0.0
@@ -138,7 +144,8 @@ class Worker:
         now = self.loop.time()
         conn.intended, conn.sent, conn.body_left, conn.buf = intended, now, -1, b""
         self.path_i += 1
-        if not conn.prime:
+        conn.last = now
+        if not conn.prime and not conn.touch:
             self.lag.append(min(int((now - intended) * 1e6), 4_000_000_000))
         self.busy.add(conn)
         self.sent += 1
@@ -151,7 +158,13 @@ class Worker:
         now = self.loop.time()
         self.busy.discard(conn)
         lat_us = min(int((now - conn.intended) * 1e6), 4_000_000_000)
-        if conn.prime:
+        conn.last = now
+        if conn.touch:
+            conn.touch = False
+            self.touches += 1
+            if not (200 <= conn.status < 400):
+                self.kinds[f"touch_status_{conn.status}"] += 1
+        elif conn.prime:
             self.prime_lat.append(lat_us)
             conn.prime = False
             if not (200 <= conn.status < 400):
@@ -186,7 +199,7 @@ class Worker:
         self.drops += 1
         if conn in self.busy:
             self.busy.discard(conn)
-            if self.measuring and not conn.prime and conn.intended is not None \
+            if self.measuring and not conn.prime and not conn.touch and conn.intended is not None \
                     and conn.intended >= self.t_start + self.a.warmup:
                 self.kinds["conn_lost_midrequest"] += 1
                 self.err[self.second(self.loop.time())] += 1
@@ -261,6 +274,23 @@ class Worker:
                 nxt += interval
             await asyncio.sleep(max(0.0, min(nxt - self.loop.time(), 0.002)))
 
+    async def toucher(self):
+        """Keep otherwise idle connections inside the gateway's keep-alive budget (--touch-idle)."""
+        every = max(0.5, self.a.touch_idle / 4)
+        while not self.stopping:
+            await asyncio.sleep(every)
+            now = self.loop.time()
+            keep = deque()
+            for c in self.idle:
+                if c.dead:
+                    continue
+                if now - c.last >= self.a.touch_idle and c.tr is not None:
+                    c.touch = True
+                    self.send(c, now)
+                else:
+                    keep.append(c)
+            self.idle = keep
+
     async def sweeper(self, end):
         while self.loop.time() < end + self.a.request_timeout:
             await asyncio.sleep(0.5)
@@ -274,6 +304,7 @@ class Worker:
 
     async def run(self, barrier):
         self.loop = asyncio.get_running_loop()
+        touch_task = self.loop.create_task(self.toucher()) if self.a.touch_idle > 0 else None
         t_connect = self.loop.time()
         await self.connect_all()
         connect_s = self.loop.time() - t_connect
@@ -302,13 +333,15 @@ class Worker:
             if c.tr:
                 c.tr.abort()
         sweep.cancel()
+        if touch_task:
+            touch_task.cancel()
         # requests still pending at the end of the window never got a connection
         unserved = len(self.pending)
         return {
             "established": established, "alive_at_end": alive_at_end, "connect_s": connect_s,
             "connect_fail": dict(self.connect_fail), "connect_ms": self.connect_ms,
             "sent": self.sent, "skipped": self.skipped, "unserved": unserved,
-            "drops": self.drops, "reconnects": self.reconnects,
+            "drops": self.drops, "reconnects": self.reconnects, "touches": self.touches,
             "lat": self.lat, "lag": self.lag, "prime_lat": self.prime_lat,
             "ok": dict(self.ok), "err": dict(self.err), "status": dict(self.status),
             "kinds": dict(self.kinds), "cpu_s": time.process_time(), "cpu_window_start": cpu0,
@@ -386,7 +419,7 @@ def main():
         lat.extend(r["lat"]); lag.extend(r["lag"]); prime.extend(r["prime_lat"]); cms.extend(r["connect_ms"])
         ok.update(r["ok"]); err.update(r["err"]); status.update(r["status"])
         kinds.update(r["kinds"]); cfail.update(r["connect_fail"])
-        for k in ("established", "alive_at_end", "sent", "skipped", "unserved", "drops", "reconnects"):
+        for k in ("established", "alive_at_end", "sent", "skipped", "unserved", "drops", "reconnects", "touches"):
             tot[k] += r[k]
         cpu += r["cpu_s"]
     window = max(0.001, a.duration - a.warmup)
@@ -397,10 +430,10 @@ def main():
     out = {
         "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
         "params": {k: getattr(a, k) for k in ("target", "paths", "conns", "rate", "duration", "warmup",
-                                                "procs", "tls", "reconnect", "hold_after", "host_header")},
+                                                "procs", "tls", "reconnect", "hold_after", "host_header", "touch_idle")},
         "connections": {
             "target": a.conns, "established": tot["established"], "alive_at_end": tot["alive_at_end"],
-            "connect_failures": dict(cfail), "dropped_while_open": tot["drops"],
+            "connect_failures": dict(cfail), "dropped_while_open": tot["drops"], "keepalive_touches": tot["touches"],
             "connect_wall_s_max": round(max(r["connect_s"] for r in results), 2),
             "connect_ms": lat_stats(array("I", [int(x * 1000) for x in cms])),
             "prime_latency_ms": lat_stats(prime),

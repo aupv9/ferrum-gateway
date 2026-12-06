@@ -19,6 +19,12 @@ use ferrum_controller::util::SystemClock;
 use ferrum_gwapi::Options;
 use tracing_subscriber::EnvFilter;
 
+/// Linux: jemalloc instead of glibc malloc. glibc keeps the peak working set of every config apply / reconcile
+/// resident in per-thread arenas (measured in docs/benchmarks/memory.md); jemalloc decays and returns it.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const WORKERS: usize = 4;
 const RESYNC: Duration = Duration::from_secs(600);
 
