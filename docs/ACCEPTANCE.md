@@ -1043,3 +1043,15 @@ The lead re-checked the round on the final tree, changed one thing in the produc
 **Which evidence applies to which binary.** Final `ferrum` = `7d57ec82`: gates, smoke, conformance (16.7), the short sweep and the 100k runs above. `e22d92fe`: the TDD 16 matrix of 16.6 and the cluster checks and churn run of 16.3. `1474b373`: the review-fix pass gates of 16.6. The only product difference between `e22d92fe` and `7d57ec82` is the `serde_json` patch release and the writer backlog change, which does not engage below about 100k log lines per second (every TDD 16 step here is at most 12000 rps).
 
 **Verdict**: round 7 accepted by the lead. Carried open: dedicated or quiet host and NGINX baseline, the full TDD 16 cross product, 1 MiB saturation, h2 at other rates, the 12000 rps latency and 100k tail causes, the F-044 fixes on a real leader loss, a gateway-side protocol metric, R7-7 and R7-9 (16.6); gated on a decision: 72 h soak, amd64 CI (needs a remote), P2 items.
+
+### 16.8 First GitHub CI run: native amd64 and arm64 (2026-12-07)
+
+With the user's approval the repository was pushed to a private GitHub repository (`main` only, commit `45c1902`; history checked first: every commit by the project identity, no private keys or tokens, only test sentinels). The two push-triggered workflows ran for the first time:
+
+| Workflow (run id) | Job | Result |
+|---|---|---|
+| CI (47870142332) | Rust (`ubuntu-24.04`, **native amd64**), 11 min | success: fmt, clippy `-D warnings`, `cargo test --workspace --all-features --locked` **749 passed, 0 failed, 1 ignored**, build, `ferrum --version`, standalone, health, failure, lifecycle, policy, retry, admin, otel, tls_sni, security_suite, pingora_smoke (95 `PASS` lines) |
+| CI (47870142332) | Rust (`ubuntu-24.04-arm`, native arm64), 13 min | success: the same steps, 749 passed, 0 failed, 1 ignored |
+| Supply chain (47870142022) | cargo audit, cargo deny, SBOM per workspace crate plus "release binary links the system OpenSSL" | success (all three) |
+
+This is the first native amd64 evidence. `ferrum-bin/tests/fr15.rs` (WebSocket upgrade and gRPC through the proxy), which failed 9 tests under QEMU amd64 emulation (`docs/release.md`), passes on the amd64 runner (5 of 5 in the current file), so those failures were emulation artefacts. Not run: the release workflow (tag-triggered; ghcr push, keyless signing and attestation remain untested), and every amd64 performance measurement. The supply-chain workflow also runs daily (cron), which uses the private repository's Actions minutes.

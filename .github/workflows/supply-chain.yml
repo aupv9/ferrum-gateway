@@ -1,6 +1,6 @@
 name: Supply chain
 
-# Not yet executed on GitHub (local equivalents were run, see docs/release.md).
+# First executed on GitHub on 2026-12-07 (all jobs green, docs/ACCEPTANCE.md section 16.8).
 'on':
   push:
   pull_request:

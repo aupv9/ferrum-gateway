@@ -29,7 +29,7 @@ arm64 (native, `tests/linux/run.sh gate arm64`, Debian trixie, rustc 1.98.1, deb
   2. `limits`: "chunked body above maxBodyBytes was accepted" (1 of 8): the upstream answered 200 before the body overflow was detected. Needs review by the owner of `crates/ferrum-proxy`/the suite: either the test must accept a racing 200, or the gateway must reject before forwarding.
   Neither was fixed here (not in this lane).
 
-amd64 (QEMU user-mode on the arm64 VM, `tests/linux/run.sh amd64-test`, 60 min cap, never reached: 13 min to compile, 43 s to rerun): 343 passed, 9 failed, all in `ferrum-bin/tests/fr15.rs` (WebSocket upgrade and gRPC tests; the gateway returns 502 for upgrades, `InactiveStreamId` for gRPC). Deterministic under QEMU even with `--test-threads=1`. The same tests pass natively on arm64 and macOS, so QEMU syscall/emulation behaviour is the likely cause, but this is not proven; the ubuntu-24.04 amd64 job in `.github/workflows/ci.yml` is the authority. Treat amd64 as unverified until that job is green.
+amd64 (QEMU user-mode on the arm64 VM, `tests/linux/run.sh amd64-test`, 60 min cap, never reached: 13 min to compile, 43 s to rerun): 343 passed, 9 failed, all in `ferrum-bin/tests/fr15.rs` (WebSocket upgrade and gRPC tests; the gateway returns 502 for upgrades, `InactiveStreamId` for gRPC). Deterministic under QEMU even with `--test-threads=1`. The same tests pass natively on arm64 and macOS, so QEMU syscall/emulation behaviour is the likely cause, but this is not proven; the ubuntu-24.04 amd64 job in `.github/workflows/ci.yml` is the authority. Treat amd64 as unverified until that job is green. *(It is green since 2026-12-07, ACCEPTANCE 16.8.)*
 
 ## 2. SBOM
 
@@ -81,3 +81,5 @@ See `docs/benchmarks/local-indicative.md`: not run.
 ## Not done / follow-ups
 
 Full 2 h soaks, two-platform (amd64) image, benchmark numbers, and every GitHub workflow (never executed). Fix or relax the two intermittent security-suite assertions, and confirm amd64 fr15 on a native runner.
+
+*(Update 2026-12-07, ACCEPTANCE 16.8: the CI and supply-chain workflows ran on GitHub for the first time and passed, including native amd64 (`ubuntu-24.04`): 749 Rust tests passed, and `fr15` passes there, so the QEMU fr15 failures above were emulation artefacts. Still never executed: the release workflow (ghcr push, keyless signing, attestation) and the two-platform image.)*
