@@ -4,8 +4,9 @@ name: Supply chain
 'on':
   push:
   pull_request:
-  schedule:
-    - cron: '17 4 * * *'   # new advisories appear without code changes
+  # No daily schedule (2026-12-08: saves the private repository's Actions minutes). New
+  # advisories appear without code changes, so run it by hand before a release.
+  workflow_dispatch:
 
 permissions:
   contents: read
