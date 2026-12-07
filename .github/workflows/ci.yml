@@ -7,6 +7,14 @@ name: CI
 permissions:
   contents: read
 
+# Without these the debug target of this workspace grows past the hosted runner's free disk
+# (the second amd64 run died with "No space left on device" during `cargo build`); with them
+# it stays around 2 GB, as in the local gates.
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
   check:
     name: Rust (${{ matrix.runner }})
