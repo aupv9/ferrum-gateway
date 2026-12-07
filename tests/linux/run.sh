@@ -64,7 +64,7 @@ run_in() {
     -v "ferrum-linux-src-$arch:/work" \
     -v "ferrum-linux-target-$arch:/work/target" \
     -v "ferrum-linux-cargo-$arch:/usr/local/cargo/registry" \
-    -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_TERM_COLOR=never \
+    -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -e CARGO_TERM_COLOR=never \
     -w /work "$@"
 }
 
@@ -129,7 +129,7 @@ exec_cmd() {
 
 # ---------------------------------------------------------------------------------------------
 # Scale harness: three native-arm64 containers on a private docker network, CPU-pinned apart.
-#   ferrum-scale-up  nginx fixture upstream (1 KiB body, keep-alive)
+#   ferrum-scale-up  nginx fixture upstream (1 KiB body on /, 1 MiB body on /b1m, keep-alive)
 #   ferrum-scale-gw  the release ferrum binary (from the ferrum-scale-bin volume)
 #   ferrum-scale-lg  load generator / driver target (tests/scale/loadgen.py)
 # Knobs (environment): SCALE_CPUS_LG=0,1 SCALE_CPUS_GW=2,3 SCALE_CPUS_UP=4,5 SCALE_NOFILE=1048576
@@ -138,10 +138,13 @@ exec_cmd() {
 #   instead of building the tree> SCALE_LG_NETNS=bridge|gw (gw: loadgen joins the gateway's network
 #   namespace, bypassing veth/conntrack for >60k-connection runs; CPU pinning stays separate).
 # ---------------------------------------------------------------------------------------------
-SCALE_IMAGE=ferrum-scale:local
-SCALE_NET=ferrum-scale-net
-SCALE_BIN_VOL=ferrum-scale-bin
-SC_GW=ferrum-scale-gw; SC_LG=ferrum-scale-lg; SC_UP=ferrum-scale-up
+# SCALE_PREFIX (default ferrum-scale) names every docker object (containers, network, volume, image), so two
+# harness instances can run side by side; scale.py reads the same prefix from FERRUM_SCALE_PREFIX (exported here).
+SCALE_PREFIX="${SCALE_PREFIX:-ferrum-scale}"; export FERRUM_SCALE_PREFIX="$SCALE_PREFIX"
+SCALE_IMAGE=$SCALE_PREFIX:local
+SCALE_NET=$SCALE_PREFIX-net
+SCALE_BIN_VOL=$SCALE_PREFIX-bin
+SC_GW=$SCALE_PREFIX-gw; SC_LG=$SCALE_PREFIX-lg; SC_UP=$SCALE_PREFIX-up
 scale_ctr_exists() { docker inspect "$1" >/dev/null 2>&1; }
 
 scale_sync() {
@@ -188,8 +191,10 @@ scale_up() {
   docker create --name "$SC_UP" --network "$SCALE_NET" --platform linux/arm64 --ulimit "nofile=$nofile:$nofile" \
     --cpuset-cpus "${SCALE_CPUS_UP:-4,5}" --memory "${SCALE_MEM_UP:-1g}" --label scale.cpus="${SCALE_CPUS_UP:-4,5}" \
     nginx:1.27-alpine nginx -c /etc/nginx/ferrum-scale.conf -g 'daemon off;' >/dev/null
-  python3 "$ROOT/tests/scale/common.py" nginx-conf "$workers" > "$LOGS/.scale-nginx.conf"
-  docker cp "$LOGS/.scale-nginx.conf" "$SC_UP:/etc/nginx/ferrum-scale.conf"
+  python3 "$ROOT/tests/scale/common.py" nginx-conf "$workers" > "$LOGS/.$SCALE_PREFIX-nginx.conf"
+  docker cp "$LOGS/.$SCALE_PREFIX-nginx.conf" "$SC_UP:/etc/nginx/ferrum-scale.conf"
+  python3 "$ROOT/tests/scale/common.py" body-file > "$LOGS/.$SCALE_PREFIX-body-1m.bin"
+  docker cp "$LOGS/.$SCALE_PREFIX-body-1m.bin" "$SC_UP:/usr/share/nginx/html/ferrum-scale-1m.bin"
   docker start "$SC_UP" >/dev/null
   scale_sync
   echo "$info" | docker exec -i "$SC_GW" sh -c 'cat > /scale/BUILD_INFO'
@@ -200,7 +205,7 @@ scale_up() {
 scale_down_containers() { docker rm -f "$SC_GW" "$SC_LG" "$SC_UP" >/dev/null 2>&1 || true; }
 scale_down() { scale_down_containers; docker network rm "$SCALE_NET" >/dev/null 2>&1 || true; }
 scale_clean() { scale_down; docker volume rm -f "$SCALE_BIN_VOL" >/dev/null 2>&1 || true; docker rmi -f "$SCALE_IMAGE" >/dev/null 2>&1 || true; }
-scale_status() { docker ps -a --filter name=ferrum-scale --format '{{.Names}} {{.Status}} cpus={{.Label "scale.cpus"}}'; }
+scale_status() { docker ps -a --filter name=$SCALE_PREFIX- --format '{{.Names}} {{.Status}} cpus={{.Label "scale.cpus"}}'; }
 
 scale_cmd() {
   local sub="${1:-}"; shift || true

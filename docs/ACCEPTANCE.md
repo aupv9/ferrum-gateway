@@ -9,7 +9,7 @@ Ubuntu VM). Partial Linux evidence (a QEMU amd64 run at the pre-hardening commit
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked          # 741 tests on the final round-6 tree (section 15.2); 717 on the final round-5 tree (section 14.10; 716 before F-035, 704 on the final tree of section 13; 689 before the F-031 tests; 682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
+cargo test --workspace --all-features --locked          # 749 tests on the final round-7 tree after the lead verification (section 16.7), 748 after the review-fix pass (16.6), 747 after the integration pass (16.2), 741 on the final round-6 tree (section 15.2); 717 on the final round-5 tree (section 14.10; 716 before F-035, 704 on the final tree of section 13; 689 before the F-031 tests; 682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
 cargo build -p ferrum-bin --locked --examples   # no-op: the pingora_spike binary comes from the workspace build
 cd tests/integration
 for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
@@ -234,7 +234,7 @@ The k3d cluster `ferrum` is left running with the chart installed (release `ferr
 ## 5. Not done / out of scope
 
 - **v0.4 multi-tenancy**: alpha foundations are implemented and evidenced for standalone and Kubernetes delegated mode (section 9; k8s smoke a-p 126/126 in 9.5). Per-tenant connection caps exist for tenant-dedicated listeners (per listener and, since section 12, a tenant-wide `budgets.maxConnections` across all of a tenant's dedicated listeners; CLOSED for standalone dedicated listeners). Still not done: a connection bound for Kubernetes delegated tenants on shared listeners (a connection cannot be attributed to a tenant before routing), tenant-authored grants, a CRD policy API, hard (process-level) isolation. Shared process = logical isolation only.
-- **72-hour soak**: NOT done. Evidence so far is ~36 min partial runs plus a 1 h endpoint-churn soak on k3d at 1100 routes (section 13.3; controller and data-plane memory flat, but it started at the high-water mark and the traffic was 4.85 req/s, so it is control-plane stability evidence only). The 72 h run on a dedicated host is pending.
+- **Round 7 status (section 16.6)**: TDD section 16 matrix measured one dimension at a time on one shared host (indicative); NGINX baseline, dedicated hosts and amd64 not measured. **72-hour soak**: NOT done. Evidence so far is ~36 min partial runs plus a 1 h endpoint-churn soak on k3d at 1100 routes (section 13.3; controller and data-plane memory flat, but it started at the high-water mark and the traffic was 4.85 req/s, so it is control-plane stability evidence only). The 72 h run on a dedicated host is pending.
 - **Linux and benchmark evidence**: Linux arm64 (native container) full gate `GATE-OK` on the final round-5 tree (717 tests), with the tenant, security, `failure_smoke` and `fd_exhaustion_smoke` suites passing 3x there and the pilot passing (section 14.10; round 4 in 13.8, round 3 in 12.6); amd64 only via CI (never run). No dedicated-host benchmarks and no NGINX-relative measurement. 10k / 20k / 50k / 100k concurrent connections were held 3 of 3 times with the `--long-timeouts` workaround on one laptop-plus-VM host (indicative, `docs/benchmarks/local-scale.md`, section 13.2); at DEFAULT gateway timeouts after F-031 the 100k level held in only 2 of 12 runs in round 5 (10k to 50k always held); round 6 found the cause (upstream connect churn, F-041) and held 3 of 3 on the integrated binary on a shared host, which is not a demonstrated rate (sections 14.6 and 15.6); idle RSS, 1k-route apply, error rate and a rate sweep (3 x 60 s windows, not the full TDD section 16 timing, section 14.10) are measured on that host only. The PRD NGINX-relative targets and anything needing dedicated hosts remain NOT MEASURED.
 - **Supply chain**: native arm64 image built, SBOM (CycloneDX + SPDX) generated, signed and attested with an ephemeral cosign key and verified by digest (`deploy/docker/release-local.sh`, `docs/release.md`). Keyless signing, ghcr publishing and multi-arch images exist only as CI workflows that have never run. Fuzzing (F-015): 8 cargo-fuzz targets, 10 min each, about 26.6M executions from seed corpora, zero product findings; single run, unpinned runner toolchain, no dictionaries, harness not mutation tested (section 13.1, `docs/fuzzing.md`). It does not establish absence of bugs. Header handling and admin HTTP framing are not fuzz-reachable (only proptests and smoke suites).
 - **Admin**: done (see 3c).
@@ -820,10 +820,10 @@ The namespace was deleted and the deletion awaited; the cluster has the chart at
 
 - 100k connections at default timeouts: round 6 held 3 of 3 on the final lane-A binary on a disturbed shared host (pool 1024, F-042, touch 15 s), but 3 of 3 under disturbance is not a rate and the contributions of the pool size, F-042, the touch cadence and host load are not separated; quiet-host repetition pending (`local-scale.md`, Round 6). The per-request cost growth at 100k connections is unexplained. *(Superseded by 15.9: 13 of 13 held on the final production source, and the tail latency in multi-level runs is the generator's TIME_WAIT carryover; the contributions of the individual changes are still not separated.)*
 - F-037: the negative control and a 60 minute soak with the connect-failure signal were run after the integration pass (15.5). Remaining limit: the counter has no per-endpoint label, the soak's kill-type check is vacuous (0 connect failures over 131 kills, window coverage 0.549), and the control proves detection of a 60 s propagation freeze only, not of a subtle single stale address.
-- The invalid-route-in-prefix case has no cluster evidence (15.3). Tenant quota interplay with the new admission order is untested on a cluster.
+- The invalid-route-in-prefix case has no cluster evidence (15.3). (Superseded in round 7: demonstrated on the cluster with an attributable invalid route; the controller-level filter is unreachable with HTTPRoutes, 16.1.) Tenant quota interplay with the new admission order is untested on a cluster.
 - Chart data-plane resources are chart-wide (no per-Gateway override, `parametersRef` is rejected by design); the sizing formula is a heuristic from single runs; no 10,000+ connection, TLS or soak run against a memory limit.
-- The `OnceLock` used to pass resources from `main.rs` to `provision::build` could be replaced by a field in `reconcile::Settings` (cosmetic).
-- TDD section 16 timing was measured only for 3 rates at 200 connections (15.6); multi-hour or 72 h soak, amd64 (CI only), dedicated hosts and NGINX-relative runs still need a decision or hardware.
+- (Closed in round 7, section 16.) The `OnceLock` used to pass resources from `main.rs` to `provision::build` was replaced by `reconcile::Settings::data_plane_resources`.
+- TDD section 16 timing was measured only for 3 rates at 200 connections (15.6; superseded in round 7, section 16.6); multi-hour or 72 h soak, amd64 (CI only), dedicated hosts and NGINX-relative runs still need a decision or hardware.
 
 ### 15.5 Churn soak and negative control (F-037 evidence, single host, indicative, one run each, one seed)
 
@@ -856,8 +856,8 @@ Binary `ferrum` sha256 `6c520ccf28d0271483d7f83b085a9bd54178c4b4c4bacaa3d622b167
 | 1 | medium | Docs said the F-037 negative control was not run and the 60 minute result predates the signal | Fixed: 15.1, 15.4, ROADMAP and `k8s-churn-verify.md` (sections 10 status, 11) now state both runs and keep the limits (15.5) |
 | 2 | medium | 100k verdict upgraded to "MET" while other docs said "not a rate" | Fixed: the verdict is "held 3 of 3 on a shared host, small n, not a demonstrated rate" in `local-scale.md`, 15.6 and section 13/14 supersede notes; stale "cause undetermined, needs a CPU profile" wording removed; `f040_kill_interrupts_blocked_h2c_preface_peek_plain` added to the test list |
 | 3 | low | `dataPlane.resources=null` rendered `--data-plane-resources=null`, which the controller rejects | Fixed in the chart: the flag is omitted when the value is null or empty (controller built-in default applies); `helm_dataplane_resources.py` asserts it and the `requests.cpu=null` key-drop; README documents that Helm merges maps. Chart-only change, no binary change |
-| 4 | low, plausible | Leader change between the Secret publish and the route status write can evict a just-admitted route | Not fixed, documented as a narrow window (not reproduced): needs the cap, a leader death inside a sub-second window and an older waiting newcomer. Not a critical/high/medium finding |
-| 5 | low, plausible | Invalid config without an attributable route may leave `Accepted=True` on unpublished routes, visible after a restart at the cap | Not fixed, unverified: needs overflow, an unattributable invalid config and a restart together |
+| 4 | low, plausible | Leader change between the Secret publish and the route status write can evict a just-admitted route | Fixed in round 7 (F-044, section 16; unit-tested, not provoked on the cluster). Was: not fixed, documented as a narrow window (not reproduced): needs the cap, a leader death inside a sub-second window and an older waiting newcomer. Not a critical/high/medium finding |
+| 5 | low, plausible | Invalid config without an attributable route may leave `Accepted=True` on unpublished routes, visible after a restart at the cap | Fixed in round 7 (F-044, section 16): reproduced by a unit test, routes not in the last published Secret now read `Accepted=False/Pending`. Was: not fixed, unverified |
 | 6 | low, plausible | Sampler timestamp precedes a 2 s curl while slack is 1 s | Not fixed: bounded effect on window edges only; negative control and soak were not affected (coverage 1.0) |
 | 7 | low | Soak kill-type check is vacuous | Documented (15.5): the PASS is not read as positive evidence for kill-type staleness |
 | 8 | low, plausible | One waker per direction in the kill switch | Not fixed: Pingora drives a session from one task; the FIN-at-drop semantic is documented in `local-scale.md` |
@@ -885,4 +885,161 @@ Run by the lead on the final tree, not by a lane or review agent. Single host, i
 | 100k connections, default timeouts (`local-scale.md`, "Round 6 lead verification") | 10 of 10 held, 0 errors (`8276da7e` 3, `ea6f1699` 7); with the integrated-image runs, **13 of 13 on the final production source**. Runs starting with a clean generator (5): established in 25 s, generator stalls at most 0.17 s, **p99 3.5-12 ms**. Runs started right after another 100k run (5): the generator holds 65,536 TIME_WAIT sockets, establishment takes about 60 s, generator stalls 2.8-5.1 s, p99 45 ms to 2.55 s; a 90 s pause clears it (3 clean runs in a row), and a no-pause control on the same binary reproduces it. The degraded tail is generator-limited, and the integrated-image 100k p99 of 38-78 ms (100k level after 10k/20k/50k in one invocation) is consistent with the same carryover |
 | Hygiene | no `D` entries in `git status`; `.cargo/config.toml` unchanged; no `ferrum-scale-*` container left; the IDE's untracked `.awb/` is not part of the commit |
 
-Verdict: round 6 accepted by the lead. Open after round 6 (carried): the `scale.py` drain wait for generator TIME_WAIT between levels and runs; a dedicated-host repetition and the NGINX baseline; TDD section 16 rates 2000 and 12000 and other connection counts; the per-request cost growth at 100k; the invalid-route-in-prefix cluster case; the two plausible low findings in 15.7 (leader change between Secret publish and status write; unattributable invalid config at the cap); 72 h soak, amd64 and P2 items need a decision.
+Verdict: round 6 accepted by the lead. (Round 7 status of the items below: section 16.6.) Open after round 6 (carried): the `scale.py` drain wait for generator TIME_WAIT between levels and runs; a dedicated-host repetition and the NGINX baseline; TDD section 16 rates 2000 and 12000 and other connection counts; the per-request cost growth at 100k; the invalid-route-in-prefix cluster case; the two plausible low findings in 15.7 (leader change between Secret publish and status write; unattributable invalid config at the cap); 72 h soak, amd64 and P2 items need a decision.
+
+## 16. Round 7: admission edges (F-044), access-log writer (F-045), TDD section 16 harness, per-request cost study (2026-12-07)
+
+Three parallel lanes plus one integration pass. Everything below is single-host and indicative (macOS laptop, Apple M4, colima Linux VM with 6 vCPU, generator, gateway and upstream on the same VM). No dedicated-host or NGINX-relative claim is made.
+
+### 16.1 What changed
+
+| Item | Change | Evidence |
+|---|---|---|
+| F-044 (a) | After a restart or leader change the in-memory admitted set is empty; routes present in the published config Secret now count as established (`reconcile.rs` `Reconciler::established`). Fixes 15.7 #4 (leader change between Secret publish and status write evicting an admitted route). Residual: a route deleted and recreated under the same name inside that window keeps its predecessor's slot until the next recompute, never above the caps | `f044_leader_change_before_status_write_keeps_the_published_routes`, `f044_published_route_recreated_while_the_leader_runs_is_still_a_newcomer` |
+| F-044 (b) | Invalid config with no attributable route: routes not in the last good Secret read `Accepted=False` reason `Pending` instead of the translator's `Accepted=True` (`SecretSync::Invalid.unpublished`). Fixes 15.7 #5 | `f044_unattributable_invalid_config_at_the_cap_leaves_no_accepted_true_on_unpublished_routes` |
+| Cosmetic | `OnceLock` for data-plane resources replaced by `Settings::data_plane_resources` | `fr16_configured_data_plane_resources_reach_the_deployment_via_settings` |
+| F-045 | Access-log writer coalesces for 2 ms and writes batches (one futex wake and one `write(2)` per request before). About 17% of gateway CPU samples at 200 connections; about -17% CPU per request at 200 and 10k connections (interleaved A/B, indicative); no gain claimed at 100k. A line reaches stderr up to about 2 ms later | `f045_access_log_writer_batches_lines_in_order_and_flushes_on_close`, `f045_access_log_writer_counts_each_line_a_failing_output_refuses`; `docs/benchmarks/per-request-cost.md` |
+| Harness | `tests/scale` covers h2, response body sizes, route counts, a TIME_WAIT gate before every level, `--reps`, `--plan`; 10 `test_nfr_tdd16_*` tests. Dry runs only at the time of the integration pass; **superseded (16.6): the measurement pass then ran the matrix at TDD timing** | `local-scale.md` "Round 7 harness", `results/r7-harness-dry/` |
+| Per-request cost | Why a request costs more CPU at 100k connections than at 200: first touch of cold per-connection state in Pingora, tokio and the kernel (profiles), not a defect in ferrum-proxy or ferrum-upstream. Hypotheses are labelled as such in the document | `per-request-cost.md`, `results/r7-cost/` |
+
+ID note: lanes B and C both used F-044 independently; the integration pass kept F-044 for the admission edges and renumbered the access-log writer to F-045 (code, tests, documents).
+
+A route with a rule the config validator rejects and the CRD admits is rejected by the translator (`translate.rs` `invalid_for_ferrum`) before it reaches the compiled config, so it never takes a slot. What reaches the controller's `filter_invalid_routes` is only router conflicts, and the router orders identical host/path routes instead of rejecting them, so with HTTPRoutes that controller-level filter is unreachable on the cluster; it rests on `f036_invalid_routes_do_not_consume_slots`.
+
+### 16.2 Gates (integration pass, final tree)
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all -- --check` | empty output |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `cargo test --workspace --all-features` | 747 passed, 0 failed, 1 ignored (741 before, plus 4 lane B, plus 2 F-045) |
+| `cargo deny --all-features check` | advisories, bans, licenses, sources ok |
+| Python | all `tests/integration/*_smoke.py` (incl. failure and connect_failure_metric), helm_ack_policy, helm_dataplane_resources, pingora_smoke (with `pingora_spike`), security_suite, tenant_security_suite, fd_exhaustion_smoke, tenant_pilot, `test_churn_verify_analysis.py`, `tests/scale/test_harness.py` (1 skipped: no python3-h2 on the host): rc 0 |
+| Mutation checks | each fix disabled once, its test failed, then restored: established fallback (`f044_leader_change...` FAILED), unpublished marking (`f044_unattributable...` FAILED), batching (`f045_..._batches_lines...` FAILED), settings resources (`fr16_configured...` FAILED) |
+| Image | `ferrum` sha256 `e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6`, `ferrum-controller` sha256 `cb41bd32de001abc16e30a1188bd1444b83b545019c32327ddaa374d4db14ba1` (`ferrum-gateway:dev`, arm64). The `ferrum` sha differs from round 6 (`ea6f1699...`) because of F-045 |
+| Kubernetes smoke a-q | passed=136 failed=0 |
+| Conformance, two consecutive runs | `ferrum-20261206-234649.yaml` and `ferrum-20261206-234833.yaml`: GATEWAY-HTTP Core 40/0/0, Extended 33/0/0; GATEWAY-GRPC Core 17/0/0, Extended 2/0/0 (passed/failed/skipped). The `Pending` reason is therefore not contradicted by the suite |
+| Linux arm64 gate | see 16.4 |
+
+### 16.3 Cluster checks on the integrated image (single k3d cluster in colima, indicative)
+
+Raw: `docs/benchmarks/results/r7-integrated-sticky/` (`events.jsonl`, `run.log`) and `docs/benchmarks/results/r7-churn-verify/`. Driver `tests/scale/mem/k8s_sticky.py` at the 10,000 compiled-route cap.
+
+- Boundary route `r-04999` kept `Accepted=True` against 3 same-second newcomers (first attempt landed in the same second).
+- Leader restart: 5003 routes, 0 changed, Secret resourceVersion unchanged (721325).
+- Delete after restart: `r-00030` returned 404 and a waiting newcomer was admitted in 3.9 s. Endpoint change reached the data plane in 2.4 s. A deleted and recreated route became a newcomer.
+- Invalid route in the kept prefix (`r-00010` edited to a non-ASCII header value): `UnsupportedValue`, its slots went to the waiting `w-07002` (counts 5001/5000/1 to 5001/5000/0, host 200 to 404 for `r-00010`, 404 to 200 for `w-07002`). A new invalid route at the full cap read `UnsupportedValue`, not `RouteLimitExceeded`.
+- Leader VmRSS 172.2 MiB and VmHWM 239.0 MiB at the cap, 177.1 / 231.5 MiB at the end of the run (`r7-integrated-sticky/events.jsonl`; the new leader after the restart read 99.1 / 167.5 MiB). Controllers 0 restarts. (Superseded text, review fix R7-2: this line used to read 177-186 / 232-279 MiB, mixing in the 186.4 / 278.6 MiB of the separate lane run in `r7-sticky/events.jsonl`.)
+- NOT exercised on the cluster: the F-044 leader-change fix. The window between the Secret publish and the status write is sub-second and cannot be timed reliably; it is covered by the unit test only.
+- Endpoint churn regression signal (`churn_verify.py run --duration 900`, default rate 150 req/s, 100 routes, 135,000 requests): verdict PASS; worst removal convergence 0.238 s, p99 addition first seen 0.433 s, 0 errors, 0 stale connect failures, connect-failure sampling coverage 0.991. One 15 minute run, not a replacement for the 60 minute soak in 14.7.
+- Cleanup: namespaces `ferrum-scale` and `ferrum-churn2` deleted and confirmed gone; `tests/k8s/run.sh a` run afterwards.
+
+### 16.4 Linux arm64 gate
+
+Run: `tests/linux/run.sh gate arm64` (native arm64, colima) ended with `GATE-OK` (log kept outside the repository). It ran on the tree that contains the F-044 and F-045 changes; docs were edited afterwards, no code.
+
+### 16.5 Open after round 7
+
+- Dedicated-host repetition and the NGINX baseline. (Superseded by 16.6: TDD section 16 runs at TDD timing were done for one dimension at a time; what is still open is the full 108-step cross product, about 38 h, a quiet AC-powered or dedicated host for the 12000 rps latency and the 100k tail, a 1 MiB saturation point and h2 at other rates and above 50 connections.)
+- The F-044 leader-change fix on a real leader loss; the controller-level `filter_invalid_routes` is unreachable with HTTPRoutes (16.1).
+- Monitor wake-ups at the default 30 s budget with connections used every 20 s (not measured); Pingora shutdown-waiter cost at 100k needs an upstream pingora-proxy change; `thp:always` showed 2 pairs only and was not adopted; notrack/conntrack experiment not done.
+- A gateway-side protocol metric would strengthen the h2 verification (client side only today).
+- 72 h soak, amd64 and P2 items need a decision.
+
+### 16.6 Round 7 measurement pass and review-fix pass (2026-12-07)
+
+This section supersedes parts of 16.1, 16.3 and 16.5 where stated. Everything is single-host and indicative (macOS laptop, Apple M4, colima VM with 6 vCPU, generator, gateway and upstream on the same VM, host not quiet and on battery for most steps).
+
+**TDD section 16 matrix at TDD timing (60 s warmup, 180 s window, 5 repetitions)**, measurement pass, binary `ferrum` sha256 `e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6`; method, raw files and per-step tables in `docs/benchmarks/local-scale.md` "Round 7: TDD section 16 timing runs on one host" and `docs/benchmarks/results/local-scale-r7/`:
+
+| TDD 16 dimension | Result vs target | Verdict |
+|---|---|---|
+| Gateway-caused errors < 0.1% | 0 errors in 47,401,881 ok requests over 12 sweep steps (60 repetitions) and in three 100k runs | MET (indicative) |
+| H1 1 KiB, 200 connections, TLS off/on, 1000-8000 rps | achieved = offered, p99 about 2-3.4 ms; the 1000/4000/8000 rows are round 6 on binary `ea6f1699`, 2000 rps is round 7 | MEASURED (two binaries, 16.6 R7-5) |
+| 12000 rps | achieved = offered, 0 errors; latency stalls (3 of 5 TLS-off and 5 of 5 TLS-on repetitions flagged) reproduce on an awake host, also with TLS off; cause undetermined, no gateway defect identified | THROUGHPUT only, latency NOT interpreted |
+| 1 MiB bodies | 400 rps (419 MB/s), TLS off/on, p99 about 4 ms, one probe-chosen rate | MEASURED at one rate; saturation NOT measured |
+| H2 | 4000 rps, 50 connections x 10 streams, h2c and h2 over TLS, negotiation verified on every repetition, client leg only. Gateway CPU 64.4 / 71.7 us per request; **no h2-vs-H1 CPU claim**: the earlier comparison against round-6 H1 rows used a different binary and was withdrawn (R7-3); on the same binary H1 TLS off costs 65.1 us | MEASURED at one rate |
+| 10 / 100 / 1000 routes | 4000 rps TLS off, no route-count effect above noise; 1000-route coverage proven from the generator side only (128-label metric cap) | MEASURED |
+| 1000 connections | 4000 rps, p99 1.9 ms, RSS 54.5 MiB | MEASURED |
+| 100k connections, default timeouts | 3 of 3 held, 0 errors, 2.49-2.51 GiB; run 1 started with 1000/311 TIME_WAIT and run 2 and 3 started at 0/0 after a gate wait of 58.4 s and 56.9 s; latency not interpreted (and run 1 is not interpreted at all, R7-4) | HELD 3 of 3, small n, not a rate |
+| NGINX-relative targets, dedicated hosts, 72 h soak, amd64, idle RSS and config-apply p99 re-measure | not run | NOT MEASURED |
+
+**Per-request cost (lane C, `per-request-cost.md`)**: the access-log writer defect (F-045) is fixed, about -17% CPU per request at 200 and 10k connections; the growth from 200 to 100k connections is first touch of cold per-connection state in Pingora, tokio and the kernel (profiles), documented, not fixable in ferrum-proxy or ferrum-upstream. Hypotheses are labelled in that document.
+
+**Independent review of the integrated tree: findings and disposition**
+
+| # | Finding (severity) | Verdict | Disposition |
+|---|---|---|---|
+| R7-1 | ACCEPTANCE 16.1/16.5 contradicted `local-scale.md` (medium) | CONFIRMED | Fixed: 16.1 harness row, 16.5 first bullet, sections 1, 5, 15.4 and the 15.9 verdict line now carry supersede notes pointing here; ROADMAP F-014 row updated. Nothing was silently rewritten |
+| R7-2 | 16.3 leader RSS/HWM mixed in another run (low) | CONFIRMED | Fixed: 16.3 now quotes `r7-integrated-sticky/events.jsonl` (172.2 / 239.0 MiB at the cap, 177.1 / 231.5 at the end); the old text is kept as a superseded note |
+| R7-3 | h2 vs H1 CPU compared across binaries (low) | CONFIRMED | Fixed in `local-scale.md` item 5: comparison withdrawn, same-binary H1 (65.1 us) is equal to h2c (64.4 us), no h2 claim |
+| R7-4 | 100k run 1 interpreted despite a non-drained start (low) | CONFIRMED | Fixed: "lowest tail" removed, run 1 is not interpreted; the gate threshold of 1000 admits a start up to 1000 sockets dirty |
+| R7-5 | Coverage statement mixed binaries (low) | CONFIRMED | Fixed: statement and verdict row name `ea6f1699` (round 6) and `e22d92fe` (round 7) |
+| R7-6 | Writer line-integrity claim without raw evidence (low) | CONFIRMED | Fixed: the unrecorded 100,197-line run is labelled "not evidence" in `per-request-cost.md`; new test `f045_access_log_writer_keeps_every_line_whole_under_concurrent_producers` (8 producers x 500 lines, 64-slot queue); mutation check: with the writer changed to reorder each batch, this test and `f045_..._batches_lines_in_order...` FAILED, restored byte-identical, 3 of 3 pass |
+| R7-7 | Queued access-log lines lost at process exit for up to 2 ms plus the queue (low) | PLAUSIBLE, not fixed | Not reproduced. The writer thread was never joined, so the old per-line writer could also lose queued lines at exit; the new window is up to about 2 ms plus at most 1024 queued lines. Accepted as a documented low risk (not critical/high/medium) |
+| R7-8 | F-044(b) credited with cluster evidence it lacks (low) | PLAUSIBLE, accepted | Fixed in text: ROADMAP F-044 row now says the cluster step used an attributable, translator-rejected route and that (a) and (b) are unit-tested only; conformance never exercises `Pending` |
+| R7-9 | A Gateway recreated under the same name could inherit stale admission from an uncollected Secret (low) | PLAUSIBLE, not fixed | Not reproduced; ordering only, bounded by the caps; adds to the F-044 residual (route recreation inside the leader-change window). Documented here |
+| R7-10 | TIME_WAIT gate covers the generator and gateway namespaces, not the nginx upstream's (low) | PLAUSIBLE, documented | Noted in `local-scale.md` item 6; the gateway is the usual closer |
+| R7-11 | Above 128 routes the spread check proves ok responses per path only (low) | PLAUSIBLE, documented | Noted in `local-scale.md` item 6 |
+
+**Dependency advisory found by the final gate (new defect-class item, not a code defect)**: `cargo deny` failed on RUSTSEC-2026-0649 (`serde_json` 1.0.154, RawValue deserialized from a `Map` skips validation). The advisory is newer than the integration pass. No ferrum crate uses `RawValue` (grep over `crates` and `tests`), so the code was not exposed, but the gate is fail-closed: `Cargo.lock` was updated to `serde_json` 1.0.157 (`cargo update -p serde_json --precise 1.0.157`, two lines in `Cargo.lock`, `Cargo.toml` unchanged, no new dependency). This changes the shipped binaries.
+
+**Final tree**
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all -- --check` | empty output, rc 0 |
+| `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | **748 passed, 0 failed, 1 ignored** (747 plus the R7-6 test) |
+| `cargo deny --all-features check` | advisories ok, bans ok, licenses ok, sources ok (failed before the `serde_json` update) |
+| Python | all `tests/integration` smokes (standalone, health, failure, connect_failure_metric, lifecycle, policy, admin, admin_hardening, otel, retry, tls_sni, v03_routes, tenant_isolation, tenant_listener, tenant_ssrf), helm_ack_policy, helm_dataplane_resources, pingora_smoke (with `pingora_spike`), security_suite, tenant_security_suite (96), fd_exhaustion_smoke, tenant_pilot (37), `test_churn_verify_analysis.py`, `tests/scale/test_harness.py` (10 tests, 1 skipped: no python3-h2 on the host): rc 0 |
+| Final image | `ferrum` sha256 `1474b373cb31b70e32bedd5b97cffe79cf464331f24f7c893164eadba8c95cb9`, `ferrum-controller` sha256 `d4a05e08d2febdebbe704946ca8bcafc70d5a01997caaeae3e7f63e5831532c4` (`ferrum-gateway:dev`, arm64, built with `tests/conformance/build-images.sh --only ferrum`, installed with `tests/conformance/install.sh`, controllers rolled and the controller sha read inside the pod). *(Superseded by 16.7: the lead's writer follow-up changed the final `ferrum` binary to `7d57ec82...`; the controller is unchanged)* |
+| Kubernetes smoke a-q | **136 passed, 0 failed**, from two invocations: the full run gave 134 passed / 2 failed, both failures in scenario q because the `nginx:1.27-alpine` image was missing from the cluster nodes; after importing it, `tests/k8s/run.sh q` gave 7 passed / 0 failed. a-p were clean in the full run |
+| Conformance, two consecutive runs | `ferrum-20261207-165841.yaml` and `ferrum-20261207-170122.yaml` (added; existing reports untouched): GATEWAY-HTTP Core 40/0/0, Extended 33/0/0; GATEWAY-GRPC Core 17/0/0, Extended 2/0/0 (passed/failed/skipped) |
+| Linux arm64 gate | `tests/linux/run.sh gate arm64` (native arm64, colima): `GATE-OK` on the final tree (log kept outside the repository) |
+
+**Environment repair (not a product issue)**: at the start of this pass the k3d cluster `ferrum` could not pull any image (coredns, local-path-provisioner, metrics-server, busybox and the conformance runner were missing from the nodes and in-cluster DNS was down since a colima VM restart, about 13:52 local, which the measurement pass also saw). `k3d image import` reported success without loading the images; I loaded the images from the host (or between nodes) with `ctr -n k8s.io images import` into the three `k3d-ferrum-*` nodes and re-created the kube-system pods. Only cluster `ferrum` was touched; the cluster `pos`/`hrm` and other containers were not. The first smoke attempt (no DNS) was discarded and is not counted.
+
+**Which measurements no longer apply to the final binary**: the final `ferrum` sha256 is `1474b373...`; the same source plus `serde_json` 1.0.157 and no code change except a test. All round-7 measurements (the TDD 16 runs, the 100k runs, the 12000 rps investigation in `local-scale-r7/`, and the round-7 harness dry runs) ran on `e22d92fe...` (or `ea6f1699...` for the round-6 rows) and were **not re-run**; the cluster checks in 16.3 and `r7-churn-verify/` ran on `ferrum` `e22d92fe...` with controller `cb41bd32...`, also not re-run, and the per-request cost study used its own builds `b38ca5a8...` and `8f5ad961...`. Whether the `serde_json` bump changes any figure is not measured (hypothesis: no, the bump is a patch release of a parser used on control paths). Regression coverage on the final binary is the gates above only.
+
+**Not done after round 7**: dedicated or quiet AC-powered host, NGINX baseline, the full 108-step cross product, 1 MiB saturation, h2 at other rates, 72 h soak, amd64; the F-044 leader-change fix and the `Pending` marking on a real cluster; a gateway-side protocol metric; R7-7 and R7-9 as above.
+
+### 16.7 Lead verification (2026-12-07)
+
+The lead re-checked the round on the final tree, changed one thing in the product (below), and re-ran every gate and the cluster and scale checks on the resulting binary. Everything is single-host and indicative, as above.
+
+**Lead changes**
+
+| Change | Why | Evidence |
+|---|---|---|
+| F-045 follow-up (`crates/ferrum-telemetry/src/access.rs`, `write_batches`): the writer no longer sleeps `LOG_COALESCE` after a batch that filled the 64 KiB cap | With the 2 ms sleep before every batch the writer could write at most one 64 KiB batch per 2 ms, about 100k-160k lines/s for 200-300 byte lines; above that rate the bounded queue fills and lines are dropped (counted in `access_log_dropped_total`), which the old per-line writer did not do. Behaviour below that rate is unchanged | New test `f045_access_log_writer_drains_a_backlog_without_sleeping_per_batch` (4000 queued 1 KiB lines, 100 ms coalesce): 0.11 s with the fix; with the sleep restored before every batch (mutation) it took 6.47 s and FAILED; restored byte-identical |
+| `tests/linux/run.sh`: the Linux gate container also gets `CARGO_INCREMENTAL=0` | The gate's target volume had grown to 16.5 GB, 8.5 GB of it incremental-build cache; that filled the colima VM disk (see the environment note below) | Harness only; the cache was deleted (`ferrum-linux-target-arm64/debug/incremental`, Ferrum's own volume) |
+| Docs: ROADMAP F-045 row and `per-request-cost.md` describe the follow-up | | |
+
+**Mutation checks by the lead** (each mutant built and the `f044` tests run; every mutant was caught; the file was restored byte-identical and checked with `cmp`): (1) drop the published-Secret fallback in `established()` -> `f044_leader_change_before_status_write_keeps_the_published_routes` FAILED; (2) never mark unpublished routes `Pending` -> `f044_unattributable_invalid_config_at_the_cap_leaves_no_accepted_true_on_unpublished_routes` FAILED; (3) use the Secret fallback even with in-memory state -> `f044_published_route_recreated_while_the_leader_runs_is_still_a_newcomer` FAILED. Plus the F-045 backlog mutant above.
+
+**Gates on the final tree**
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all -- --check` | empty output (read in full) |
+| `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `cargo test --workspace --all-features --locked` | **749 passed, 0 failed, 1 ignored** (748 plus the backlog test) |
+| `cargo deny --all-features check` | advisories ok, bans ok, licenses ok, sources ok |
+| Python on the host (`target/debug/ferrum` of the final tree) | all rc 0: standalone, health, failure, lifecycle, policy, retry, admin (13), admin_hardening, otel, tls_sni, v03_routes (23), tenant_isolation (89), tenant_ssrf (39), tenant_listener (34), connect_failure_metric, pingora_smoke, helm_ack_policy, helm_dataplane_resources, `test_churn_verify_analysis.py`, `tests/scale/test_harness.py` (1 skipped, no python3-h2 on the host), security_suite, tenant_security_suite (96), fd_exhaustion_smoke, tenant_pilot (37) |
+| Image (`tests/conformance/build-images.sh --only ferrum`) | **final `ferrum` sha256 `7d57ec828985e735de4b6ba739bdd29e4f1b9bcda93db3e4678bca70b6ba6533`**, `ferrum-controller` sha256 `d4a05e08d2febdebbe704946ca8bcafc70d5a01997caaeae3e7f63e5831532c4` (unchanged from 16.6); the sha inside a running data-plane pod and inside a controller pod was read and matches |
+| Kubernetes smoke a-q | **136 passed, 0 failed** in one invocation (4 min), after the environment repair below. The first invocation gave 134/2 (c and e: the background traffic loop's result file never appeared, 120 retries of a slow `kubectl exec`) and a second attempt was stopped after a, b and d failed with the data-plane pod in `ImagePullBackOff` on node `k3d-ferrum-server-0`; both are attributed to the environment, not the product: see below |
+| Conformance, two consecutive runs | `ferrum-20261207-215856.yaml` and `ferrum-20261207-220038.yaml` (added): GATEWAY-HTTP Core 40/0/0, Extended 33/0/0; GATEWAY-GRPC Core 17/0/0, Extended 2/0/0. They ran before the image repair; every data-plane pod that ran used the final image (the only `ferrum-gateway:dev` on the nodes, sha checked inside a pod) |
+| Linux arm64 gate | `tests/linux/run.sh gate arm64`: `GATE-OK` on the final tree (before the harness-only `CARGO_INCREMENTAL=0` edit). Extra suites in the container: failure (7), connect_failure_metric, tenant_isolation (89), tenant_ssrf (39), tenant_listener (34), security_suite (19), tenant_security_suite (96), fd_exhaustion_smoke, tenant_pilot (37): all rc 0 |
+
+**Environment repair (not a product issue).** The colima VM's Docker disk (59 GB, shared with the user's other projects) was at 83-85% used. Above 85% the kubelet's image garbage collection deletes unused images (`FreeDiskSpaceFailed` events on all three nodes), so `k3d image import` "succeeded" but `ferrum-gateway:dev` was missing on `k3d-ferrum-server-0` (this is also what the review-fix pass saw after the VM restart). Fix: the lead deleted the incremental-build cache inside Ferrum's own Linux gate volume (8.5 GB; nothing else touched), the VM disk went to 68%, the image was re-imported and confirmed on all three nodes with `crictl images` before and after the final smoke run.
+
+**Scale checks on the final binary `7d57ec82`, on AC power** (`docs/benchmarks/local-scale.md` "Round 7 lead verification on the final binary", raw `results/local-scale-r7/lead-final/` and `lead-ab/`):
+
+- Short sweep (10 s warmup, 60 s window, 3 repetitions, not TDD timing), H1 1 KiB, 200 connections, TLS off: 4000 rps p99 2.243 ms median; 12000 rps achieved 12000, 0 errors, p99 5.119 ms median (2.495..25.251), **0 of 3 repetitions flagged** (3 of 5 flagged in the measurement pass on battery). Not enough to close the 12000 rps question; consistent with host state contributing.
+- 100k connections at default timeouts, TIME_WAIT 0/0 at every start: **held 3 of 3**, 0 errors, p99 38.6-56.9 ms, RSS peak 2.49 GiB.
+- Because that tail is higher than the round-6 cooldown runs (4-8 ms), the lead ran an **interleaved A/B at 100k** (order A B B A A B, same harness, same host state): A = round-6 source `fa6bdb2`, B = final tree, both `cargo build --locked --release -p ferrum-bin` in `ferrum-linux-ci:local-arm64` (A `b38ca5a8...`, identical to lane C's `ferrum-base`; B `f661eef2...`). All 6 runs held 100,000 connections with 0 errors; A: CPU 5850 jiffies mean, p99 14.1-60.3 ms; B: CPU 5596 jiffies mean, p99 15.1-41.6 ms. **No regression from round 6 to round 7**; the 100k tail varies 14-60 ms run to run on this host for both binaries (cause undetermined; a ~100k-entry conntrack carryover is not it, run 1 started with 433 entries and had the highest p99).
+
+**Which evidence applies to which binary.** Final `ferrum` = `7d57ec82`: gates, smoke, conformance (16.7), the short sweep and the 100k runs above. `e22d92fe`: the TDD 16 matrix of 16.6 and the cluster checks and churn run of 16.3. `1474b373`: the review-fix pass gates of 16.6. The only product difference between `e22d92fe` and `7d57ec82` is the `serde_json` patch release and the writer backlog change, which does not engage below about 100k log lines per second (every TDD 16 step here is at most 12000 rps).
+
+**Verdict**: round 7 accepted by the lead. Carried open: dedicated or quiet host and NGINX baseline, the full TDD 16 cross product, 1 MiB saturation, h2 at other rates, the 12000 rps latency and 100k tail causes, the F-044 fixes on a real leader loss, a gateway-side protocol metric, R7-7 and R7-9 (16.6); gated on a decision: 72 h soak, amd64 CI (needs a remote), P2 items.

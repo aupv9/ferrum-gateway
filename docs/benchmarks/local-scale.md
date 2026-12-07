@@ -629,7 +629,7 @@ Totals: 23,399,901 ok requests over 30 steps, 0 errors, achieved equal to offere
 | 10k concurrent connections (MVP), default timeouts | MET (indicative) | 3 of 3 held, 0 errors, 278-281 MiB peak RSS; 20k and 50k also 3 of 3 |
 | 100k concurrent connections (stretch), default timeouts | HELD 3 of 3, small n, NOT a demonstrated rate | 3 of 3 held, 0 errors, 2.56-2.57 GiB; the round-5 collapse (0 of 3) did not reproduce. Latency at 100k not interpreted (generator stalls up to 1.9 s). Needs a dedicated host and more repetitions before it is called a rate |
 | Gateway-caused errors < 0.1% | MET (indicative) | 0 of 590,000 (300 s run) and 0 of 23,399,901 across the 30 sweep steps |
-| TDD section 16 timing (60 s warmup, 180 s window, 5 reps) | MEASURED for 3 rates x TLS off/on at 200 connections; NOT MEASURED for 2000 and 12000 rps and other connection counts | achieved = offered up to 8000 rps, p99 about 2.0-2.4 ms at the generator/VM floor |
+| TDD section 16 timing (60 s warmup, 180 s window, 5 reps) | MEASURED for 3 rates x TLS off/on at 200 connections; 2000 and 12000 rps and the other dimensions were measured in round 7 (section "Round 7: TDD section 16 timing runs on one host") | achieved = offered up to 8000 rps, p99 about 2.0-2.4 ms at the generator/VM floor |
 | Idle RSS <= 50 MiB, config apply p99 <= 1 s | NOT MEASURED this round | earlier results stand (22.4 MiB; 32 ms max) |
 | p99 / throughput / CPU per request vs NGINX | NOT MEASURED | no NGINX proxy run; NGINX only as upstream |
 | 72h soak, dedicated hosts, amd64 | NOT MEASURED | not run |
@@ -673,8 +673,270 @@ Verdict for the 100k stretch target on this host: **held in 13 of 13 runs at def
 
 Other lead checks on the final binary `ea6f1699` (controller `d20e975150024243bfdcda54dbc6cab6d915f3f7dfb51d296b2befd7e1fb9d3f`): k8s smoke a-q 136/0 and two conformance runs (all Core and Extended suites succeeded; reports `ferrum-20261206-203702.yaml`, `ferrum-20261206-203833.yaml`); the same on `8276da7e` (`ferrum-20261206-202012.yaml`, `ferrum-20261206-202144.yaml`). Details in ACCEPTANCE 15.9.
 
+## Round 7 harness: the TDD section 16 matrix on one host (method; dry runs only)
+
+> INDICATIVE, NON-AUTHORITATIVE like everything on this page: one macOS laptop (Apple M4), colima Linux VM with 6 vCPU, generator, gateway and upstream share it. This section documents the harness options and shows short dry runs that prove each dimension works. **No number in it is a measurement result**; the authoritative run comes later on a quiet host. The dry runs below ran while two other lanes (image builds, profiling) shared the VM CPU, with 2-8 s windows.
+
+What TDD section 16 asks for and what the harness now covers on a single host:
+
+| TDD 16 item | How |
+|---|---|
+| warm up 60 s, measure >= 180 s, >= 5 repetitions, median and variation, open loop | `sweep --protocol tdd16` (unchanged); `rep_digest`/`step_summary` give median and min..max; the generator is open loop (latency from the intended send time, HTTP/1.1 and HTTP/2) |
+| sweep concurrency and offered rps | `--sweep-conns`, `--rates` (unchanged) |
+| achieved throughput, errors, p50/p95/p99 | unchanged, plus achieved response-body MB/s (`achieved_ok_body_MBps`) |
+| CPU/request, RSS, connection reuse | gateway CPU per ok request (approximation, `/proc/<pid>/stat` jiffies over warmup + window), gateway RSS and HWM, client connections opened and requests per client connection (generator), **new upstream connections opened during the run** (gateway metric `upstream_connect_duration_seconds_count` delta) and requests per upstream connection |
+| 1 KiB and 1 MiB responses | `--body-sizes 1k,1m` (nginx fixture serves 1 MiB at `/b1m`; `--rates-1m` sets the offered rps for the 1 MiB rows because rps x 1 MiB is bytes/s) |
+| TLS on/off | `--tls on|off|both` (unchanged) |
+| H1/H2 | `--protos h1,h2`: h2 over TLS selects ALPN `h2`, with `--tls off` it is prior-knowledge h2c; `--streams N` concurrent streams per connection (default 10, capped by the gateway's SETTINGS, which was 100 in the dry runs) |
+| 10/100/1000 routes | `--sweep-routes 10,100,1000` (gateway restarted per count with `common.gateway_config(routes=N)`; the generator rotates uniformly over `/svc00000/ .. /svc<N-1>/`) |
+| raw configs and commit hashes | every sweep JSON carries `result.configs` (sha256 -> exact gateway config JSON and the exact nginx.conf), and every row has `binary_sha256`, `harness_git` (HEAD and a dirty flag with the dirty paths), `gateway_config_sha256`, `nginx_conf_sha256`; `meta` also has the nginx version and the python3-h2 package version |
+
+### TIME_WAIT drain (round-6 finding)
+
+Before every conns level and repetition and before every sweep repetition the harness reads `/proc/net/sockstat` in the generator's and the gateway's network namespaces (`docker exec`) and waits (poll every 2 s) until TIME_WAIT (`tcp_tw`) is at most `--tw-threshold` (default 1000, -1 disables the wait) in both, for at most `--tw-timeout` seconds (default 150, longer than the 60 s TIME_WAIT lifetime). On timeout it prints a `[tw] TIMEOUT ...` line and starts the run anyway, flagged `started_above_time_wait_threshold:<namespaces>` in `generator_flags` (conns) or the step's `flags` (sweep). Each run records `time_wait.before_wait`, `.start`, `.end` (both namespaces, plus `generator_shares_gateway_netns` for `SCALE_LG_NETNS=gw`), `waited_s`, `timed_out`, `started_above_threshold`. `conns` also takes `--reps N` (repetitions per level, default 1). Defaults are unchanged except this wait; a 100k run leaves 65,536 TIME_WAIT sockets in the generator and the wait therefore takes up to about a minute before the next level.
+
+### Options (all new; every default keeps the old behaviour)
+
+```
+scale.py sweep  --protos h1,h2  --body-sizes 1k,1m  --rates-1m 50,100,200  --sweep-routes 10,100,1000
+                --streams 10  --tls both  --sweep-conns 200  --protocol tdd16  [--plan]
+scale.py conns  --reps N
+both            --tw-threshold 1000  --tw-timeout 150
+loadgen.py      --h2 --streams N --h2-window BYTES --route-paths N --path-suffix SUFFIX   (loadgen is driven by scale.py)
+tests/linux/run.sh: SCALE_PREFIX=name   names every docker object (containers, network, volume, image) so two harness
+                    instances can coexist; scale.py follows via FERRUM_SCALE_PREFIX (exported by run.sh)
+```
+
+`--plan` prints the step list and a wall-time estimate without touching docker. The full cross product at TDD timing is 37.8 h for `--protos h1,h2 --body-sizes 1k,1m --sweep-routes 10,100,1000` x TLS on/off x 5 rates (1 KiB) / 4 rates (1 MiB) at one connection count (`--plan`: 108 steps x 5 repetitions x 240 s, without TIME_WAIT waits), so the matrix procedure below varies one axis at a time around a baseline cell instead.
+
+### HTTP/2 generator
+
+`loadgen.py --h2` keeps the open-loop scheduler of the HTTP/1.1 path and speaks HTTP/2 with the Debian package `python3-h2` (4.2.0 in trixie, with its `hpack`/`hyperframe` dependencies; added to `tests/scale/Dockerfile`; imported only for `--h2`, so HTTP/1.1 stays stdlib only). Justification: hand-writing HPACK and flow control would be a larger and less trustworthy tool than the maintained state machine; no closed-loop tool (h2load, wrk) is used for latency. Streams are scheduled at fixed intended times, up to `--streams` per connection (rotated across connections with free slots), latency is intended send to END_STREAM of the response, a stream older than the request timeout aborts its connection and counts as a timeout, a connection lost with streams in flight counts one `conn_lost_midrequest` per measured stream. Stream window 1 MiB (`--h2-window`), connection window 16 MiB, so 1 MiB responses are not window-limited by the generator.
+
+Verification that the gateway really negotiated the protocol (`common.verify_protocol`, stored per repetition as `protocol_verified` / `protocol_verification`, a failure adds a `protocol_not_verified:...` flag to the step): with TLS the generator records the ALPN protocol the gateway selected for every connection (`loadgen.protocol.alpn`; the HTTP/1.1 runs now offer and record `http/1.1`), and for h2 it counts the frames the gateway sent (`loadgen.protocol.frames`: one SETTINGS frame per connection must have arrived, plus headers/data/window_update/rst_stream/goaway counts and any h2 protocol error). The gateway has no per-protocol metric, so this is client-side evidence: ALPN is chosen by the gateway's TLS acceptor, and for h2c a gateway that did not speak h2 could not have produced SETTINGS frames the h2 state machine accepts. Only the client-to-gateway leg is h2; gateway to nginx is HTTP/1.1 (the harness upstream is nginx without h2c).
+
+### Route counts and the gateway's 128-label metric cap
+
+Per repetition the harness records the per-route `requests_total` delta (`gateway_route_requests_delta`, ordered by route index) and a spread summary, and the generator's own per-path ok counts (`loadgen.requests.per_path_ok`). The gateway folds route labels beyond `MAX_ROUTE_LABELS = 128` (`crates/ferrum-telemetry/src/metrics.rs:16`) into `<overflow>`, so with 1000 routes only 128 routes appear in the metric: the harness reports `metric_label_cap_hit` and `overflow_label_requests` and then relies on the generator's per-path counts for coverage (flag `route_spread:...` if a route got no ok response, or the metric shows an unexpected route or fewer routes than configured while it is not capped). This was found in the 1000-route dry run, not assumed.
+
+### Matrix procedure (to run later on a quiet host)
+
+Setup: `SCALE_BINARY_IMAGE=<image> tests/linux/run.sh scale up` (or the working tree build), `FERRUM_LINUX_LOGS` default; check `df -k /System/Volumes/Data` first and wrap long runs in `diskguard.sh 12`. Pick a baseline cell, then vary one axis at a time (each command is `tests/linux/run.sh scale run sweep --protocol tdd16 --out docs/benchmarks/results/<run>/<name> ...`; `--plan` shows the duration):
+
+| axis | command options (rest at baseline: `--tls off --protos h1 --body-sizes 1k --sweep-conns 200`) |
+|---|---|
+| baseline rates | `--rates 1000,2000,4000,8000,12000` |
+| TLS | `--tls both` |
+| H1 vs H2 | `--protos h1,h2 --tls both --sweep-conns 50 --streams 10 --rates 1000,4000,8000` |
+| body size | `--body-sizes 1k,1m --rates 1000,4000 --rates-1m 50,100,200,400` |
+| routes | `--sweep-routes 10,100,1000 --rates 4000` |
+| connections | `--sweep-conns 50,200,1000 --rates 4000` |
+
+Report each row with median and min..max over 5 repetitions, the generator floor (dispatch lag p50/p99) beside the latency, and read `flags` before using a row (`generator_cpu>85%`, `dispatch_lag_p99`, `started_above_time_wait_threshold`, `protocol_not_verified`, `route_spread`). For the 1 MiB rows check generator CPU and the MB/s the VM can copy before reading the gateway into the numbers. The upstream-connections-opened number is per run and the upstream pool lives as long as one gateway start (one per TLS mode and route count), so only the first run after a start shows the pool filling; later steps show reuse (0 new connections).
+
+### Dry runs (2-8 s windows, shared CPU: they prove the mechanics, not performance)
+
+Environment: second harness instance (`SCALE_PREFIX=ferrum-scale-a`), binary copied from the local image `ferrum-gateway:dev` (file sha256 `ea6f16990ddecd9f404597508ff756b41d1a2d8b300a38f0872aee4f68bc551f`, source commit not implied), harness commit `fa6bdb21b105eb4ad5844d821b748d3fb9024e48` + uncommitted working tree (`harness_git.dirty: true` in every file), nginx 1.27.5, python3-h2 4.2.0-1. Raw files: `docs/benchmarks/results/r7-harness-dry/`.
+
+1. **Matrix of dimensions** (`matrix-tls-proto-body-10routes/sweep.json`; `scale.py sweep --tls both --protos h1,h2 --body-sizes 1k,1m --sweep-routes 10 --rates 300 --rates-1m 20 --warmup 2 --duration 6 --reps 1 --sweep-conns 20 --streams 5`): 8 steps, every one with 0 errors, all 8 `protocol_verified: true`, all 10 routes hit in every step (per-route gateway delta 242 per route for 1 KiB, 18 for 1 MiB; generator 180 / 12 per path). Evidence of what was spoken:
+
+| TLS | proto | body | achieved rps / MB/s | ALPN selected (20 conns) | SETTINGS frames seen | gateway CPU us/req (approx) | upstream conns opened |
+|---|---|---|---|---|---|---|---|
+| off | h1 | 1k | 300 / 0.31 | n/a | n/a | 154 | 15 |
+| off | h1 | 1m | 20 / 20.97 | n/a | n/a | 1375 | 5 |
+| off | h2c | 1k | 300 / 0.31 | n/a | 20 | 158 | 0 |
+| off | h2c | 1m | 20 / 20.97 | n/a | 20 | 1500 | 0 |
+| on | h1 | 1k | 300 / 0.31 | http/1.1 x 20 | n/a | 246 | 20 |
+| on | h1 | 1m | 20 / 20.97 | http/1.1 x 20 | n/a | 2188 | 0 |
+| on | h2 | 1k | 300 / 0.31 | h2 x 20 | 20 | 275 | 0 |
+| on | h2 | 1m | 20 / 20.97 | h2 x 20 | 20 | 1938 | 0 |
+
+   (20.97 MB/s = 20 rps x 1,048,576 bytes: the 1 MiB body was delivered whole. The server advertised `MAX_CONCURRENT_STREAMS` 100 in every h2 run. CPU per request here is a few-second approximation including connection setup and is not a result.) The `upstream conns opened` zeros are pool reuse from the earlier steps of the same gateway start, as described above.
+2. **TIME_WAIT drain** (`conns-tw-drain/conns.json`; `scale.py conns --levels 300 --rate 200 --hold 8 --reps 2 --tw-threshold 20`): rep 1 found generator/gateway TIME_WAIT 80/52 from the earlier runs, waited 48.1 s and started at 0/0; rep 2 found 300/201 (left by rep 1), waited 64.8 s, started at 0/0; both held 300 of 300. The end-of-run sockstat (generator 300) shows why the wait is needed. **Timeout path** (`conns-tw-timeout/conns.json`; `--tw-threshold 0 --tw-timeout 6`): started after 6.2 s with generator/gateway TIME_WAIT 300/163, `timed_out: true`, `generator_flags: ["started_above_time_wait_threshold:gateway+generator"]`.
+3. **Route counts** (`routes-100-1000-tls-off/sweep.json`, h1 and h2c, 40 connections, 1000 rps): 100 routes: all 100 hit per gateway metric (100..101 requests each), no flags. 1000 routes: the gateway metric shows 128 labelled routes plus `<overflow>`, the harness reported `metric_label_cap_hit` and, from the generator, 1000 of 1000 paths with 7..8 ok responses each, no flag (before the label-cap handling was added the same run raised a false `route_spread:128/1000` flag; fixed in `common.spread_flags`). `routes-1000-h2-tls-2reps/sweep.json`: h2 over TLS, 1000 routes, 20 streams per connection, 2 repetitions (ALPN h2, 1000/1000 paths with 12 ok responses each, 0 errors, overflow label 13,012 requests in both repetitions).
+4. **Unit tests** (`tests/scale/test_harness.py`, names `test_nfr_tdd16_*`): 9 pure tests on the host, plus in the scale image an HTTP/2 loopback test that drives `loadgen.py --h2` against a local h2c server (honours the server's `MAX_CONCURRENT_STREAMS` 4 with `--streams 8`, 0 errors, 100,000-byte bodies counted exactly, 5 of 5 paths covered). Outputs: `unit-tests-host.txt` (10 tests, 1 skipped without python3-h2) and `unit-tests-in-scale-image.txt` (10 tests, OK). Run inside the image with `docker exec <prefix>-lg python3 -B /scale/test_harness.py`.
+
+What the dry runs do NOT show: any throughput, latency or CPU claim; behaviour at TDD timing; behaviour above 1000 connections with h2; the generator's ceiling at 1 MiB (not probed beyond 20 rps); whether `latency_floor_dominated` and the generator CPU flag are sufficient for h2 at high stream counts (the generator was at 0.03-0.08 of its two cores in these runs, at 300 rps only).
+
+## Round 7: TDD section 16 timing runs on one host (2026-12-07)
+
+> INDICATIVE, NON-AUTHORITATIVE: one macOS laptop (Apple M4, 10 cores), colima Linux VM with 6 vCPU, load generator (cpuset 0,1), gateway (cpuset 2,3) and nginx upstream (cpuset 4,5) in three containers on one docker bridge. Not a dedicated host, not comparable to any NGINX or production result, and the host was **not quiet** (see "Host conditions"). Raw files: `docs/benchmarks/results/local-scale-r7/` (tables below are generated from them by `tables.py`; `tables.md` is its output).
+
+### Method and environment
+
+- Gateway binary: `/opt/ferrum/ferrum` from the local image `ferrum-gateway:dev` (sha256 of the file `e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6`, identical to the round-7 integration image; checked with `sha256sum` in the gateway container after `scale up`, and recorded in every result file). Source commit is not implied: the binary was built from the round-7 working tree on top of `fa6bdb21`.
+- Harness: HEAD `fa6bdb21` plus the uncommitted round-7 working tree (`harness_git.dirty: true` in every file); `scale.py` sha256 `c985e945...`, `loadgen.py` sha256 `a0637491...` (full values in each file's `meta.harness_sha256`). nginx 1.27.5, fixture config sha256 `975ef69c...`; gateway configs are embedded in each file under `result.configs`.
+- Protocol for every sweep step: `--protocol tdd16` = 60 s warmup, 180 s measured window, 5 repetitions, open-loop generator, default gateway timeouts, TIME_WAIT gate before every repetition (`--tw-threshold 1000`, a start above it would be flagged; none was). `meets_tdd16_timing: true` in all five sweep files.
+- Commands (all through `SCALE_BINARY_IMAGE=ferrum-gateway:dev diskguard.sh 12 tests/linux/run.sh scale up`, then `diskguard.sh 12 tests/linux/run.sh scale run ... --out docs/benchmarks/results/local-scale-r7/<dir>`; chain scripts `chain-1.sh`/`chain-2.sh`, logs `chain-2.log`, `failed-vm-restart/chain-1.log`):
+
+| dir | command (after `scale run`) |
+|---|---|
+| `a-h1-1k` | `sweep --protocol tdd16 --tls both --rates 2000,12000 --sweep-conns 200` |
+| `b-h1-1m` | `sweep --protocol tdd16 --tls both --body-sizes 1m --rates 100 --rates-1m 400 --sweep-conns 200` (probe: `b-probe`) |
+| `c-h2` | `sweep --protocol tdd16 --tls both --protos h2 --rates 4000 --sweep-conns 50 --streams 10` |
+| `d-routes` | `sweep --protocol tdd16 --tls off --sweep-routes 10,100,1000 --rates 4000 --sweep-conns 200` |
+| `e-conns1000` | `sweep --protocol tdd16 --tls off --rates 4000 --sweep-conns 1000` |
+| `f-100k-run1..3` | `conns --levels 100000 --rate 5000 --hold 60` (default gateway timeouts, one process per run) |
+| `g-investigate-12000` | `sweep --tls on|off --rates 12000 --sweep-conns 200 --warmup 20 --duration 80 --reps 1`, A/B/A/B, with a 1 s `/proc/stat` sampler |
+
+- Step (b) probe: `b-probe/sweep.json` (binary `e22d92fe...`, 20 s steps, 1 repetition, run before the host slept on 2026-12-06): 1 MiB at 100, 200, 400, 800, 1200 rps. TLS off was clean up to 1200 rps (1.26 GB/s, generator lag p99 1.3 ms). TLS on was clean at 100-400 rps (generator lag p99 1.5-2.0 ms) and generator-limited from 800 rps (generator lag p99 267 ms at 800, 278 ms at 1200). 400 rps (419 MB/s) was chosen as a rate below saturation for both modes; the true saturation point was not searched.
+- Response size: 1 KiB steps use the 1 KiB nginx fixture, (b) uses the 1 MiB file at `/b1m`. h2 is client side only: the gateway-to-nginx leg is HTTP/1.1.
+
+### Validity: sleeps, clock drift, a VM restart (what was discarded)
+
+Every step was bracketed by `date` and the VM `/proc/uptime` (`<dir>/sleepcheck.txt`); a step was to be discarded when wall time exceeded VM uptime by more than 5 s. What happened, all of it kept in the results directory and none of it used in the tables:
+
+- First attempt (earlier, before this session of runs): the Mac slept overnight; that attempt's partial step is invalid and was not kept (the lead killed it).
+- `a-h1-1k` first run: wall minus uptime was -16.6 s, i.e. the VM clock ran 16.6 s fast over 80 min; no sleep (pmset shows none, `caffeinate -ims` was holding the machine). My chain script wrongly tested `|gap| > 5`, discarded it and started a repeat; I stopped the repeat after 2 minutes, fixed the test to the one-sided rule, and restored the first run. Later steps show the same drift (-10 to -32 s per 40-80 min), so the 5 s bound is tighter than the VM clock accuracy; I therefore also checked `pmset -g log` for sleep/wake events inside each kept step's window and found none.
+- `b-h1-1m.discarded-try1` (wall minus uptime +9.8 s) and `c-h2.discarded-try1` (+25.4 s) overlap real sleeps: `pmset` shows clamshell sleeps at 11:46:22 (17 s, on battery at 15%) and 13:03 / 13:14 (2 s and 42 s) local time. They were re-run. `c-h2.discarded-try2` died when the colima VM restarted at about 13:52 local (not by this work; uptime reset, containers exited 137): no data. `failed-vm-restart/` holds the failed chain's logs. After the restart `scale clean` + `scale up` were repeated and the binary sha256 was re-verified (`e22d92fe...`).
+- Kept data: `a-h1-1k` (02:59-04:20Z), `b-h1-1m` try 2, `c-h2` run after the restart, `d-routes`, `e-conns1000`, `f-100k-run1..3`. `a-h1-1k` ran on battery power (66% down to 15%), `b-h1-1m` try 2 on AC (charging), `c` to `g` on battery (87% down to 36%). Whether battery power changes the M4's sustained performance was not tested.
+
+### Host conditions
+
+The host was in use: Microsoft Edge (audio, WebRTC, video wake lock) and IntelliJ were running, and `uptime` load averages at the polls were 2.4-6.4 (the k3d `ferrum` cluster, idle, shares the VM). So the "quiet host" requirement was not met. This matters only where a result is flagged below; the unflagged steps are tight (5 repetitions, p99 spread within about 1 ms).
+
+### Results
+
+#### a-h1-1k (binary e22d92feb4c7, 2026-12-07T04:19:57+00:00, harness HEAD fa6bdb21 dirty=True, meets_tdd16_timing=True)
+
+| TLS | proto | routes | body | conns | offered rps | achieved rps | errors / ok (5 reps) | p50 ms | p95 ms | p99 ms median (min..max) | gen lag p99 ms (max) | gw cpu us/req | gw RSS MiB | MB/s | client reconnects / rep | req per upstream conn | flagged reps | protocol verified |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | h1 | 1 | 1k | 200 | 2000 | 2000 (2000..2000) | 0 / 1799998 | 0.768 | 1.45 | 2.206 (1.882..4.204) | 1.253 (1.454) | 100.4 (99.6..103.9) | 33.6 | 2.05 | 400..400 | 2403.0 | 0/5  | 5/5 |
+| off | h1 | 1 | 1k | 200 | 12000 | 11999.9 (11999.9..12000) | 0 / 10799955 | 0.684 | 1.634 | 17.388 (9.588..112.443) | 14.867 (84.598) | 40.7 (40.4..41.3) | 34.1 | 12.29 | 2800..2800 | None | 3/5 dispatch_lag_p99,dispatch_lag_p99,dispatch_lag_p99 | 5/5 |
+| on | h1 | 1 | 1k | 200 | 2000 | 2000 (2000..2000) | 0 / 1799998 | 0.788 | 1.506 | 3.393 (2.43..5.904) | 1.332 (1.522) | 106.4 (105.1..111.5) | 45.2 | 2.05 | 400..400 | 2403.0 | 0/5  | 5/5 |
+| on | h1 | 1 | 1k | 200 | 12000 | 12000 (11344.4..12000) | 0 / 10681968 | 0.859 | 260.643 | 853.643 (260.492..16285.637) | 606.388 (16077.548) | 55.4 (50.1..76.9) | 46.2 | 12.29 | 2600..2800 | None | 5/5 dispatch_lag_p99,dispatch_lag_p99,dispatch_lag_p99,dispatch_lag_p99,dispatch_lag_p99,generator_queue_overflow | 5/5 |
+
+#### b-h1-1m (binary e22d92feb4c7, 2026-12-07T05:41:14+00:00, harness HEAD fa6bdb21 dirty=True, meets_tdd16_timing=True)
+
+| TLS | proto | routes | body | conns | offered rps | achieved rps | errors / ok (5 reps) | p50 ms | p95 ms | p99 ms median (min..max) | gen lag p99 ms (max) | gw cpu us/req | gw RSS MiB | MB/s | client reconnects / rep | req per upstream conn | flagged reps | protocol verified |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | h1 | 1 | 1m | 200 | 400 | 400 (400..400) | 0 / 360000 | 1.857 | 3.126 | 4.077 (3.936..4.123) | 1.941 (1.963) | 672.2 (648.9..680.0) | 39.3 | 419.43 | 0..0 | 481.0 | 0/5  | 5/5 |
+| on | h1 | 1 | 1m | 200 | 400 | 400 (400..400) | 0 / 360000 | 2.265 | 3.328 | 3.806 (3.729..3.953) | 1.854 (1.88) | 950.3 (946.7..961.9) | 51.4 | 419.43 | 0..0 | 481.0 | 0/5  | 5/5 |
+
+#### c-h2 (binary e22d92feb4c7, 2026-12-07T07:36:00+00:00, harness HEAD fa6bdb21 dirty=True, meets_tdd16_timing=True)
+
+| TLS | proto | routes | body | conns | offered rps | achieved rps | errors / ok (5 reps) | p50 ms | p95 ms | p99 ms median (min..max) | gen lag p99 ms (max) | gw cpu us/req | gw RSS MiB | MB/s | client reconnects / rep | req per upstream conn | flagged reps | protocol verified |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | h2/h2c prior knowledge | 1 | 1k | 50 | 4000 | 4000 (4000..4000) | 0 / 3599989 | 0.866 | 1.695 | 2.036 (1.924..2.711) | 1.352 (1.364) | 64.4 (60.3..66.4) | 32.2 | 4.1 | 0..0 | 3779.7 | 0/5  | 5/5 |
+| on | h2/h2 over TLS (ALPN) | 1 | 1k | 50 | 4000 | 4000 (4000..4000) | 0 / 3599994 | 0.88 | 1.744 | 2.417 (2.074..3.607) | 1.364 (1.37) | 71.7 (68.3..73.9) | 36.3 | 4.1 | 0..0 | 3779.7 | 0/5  | 5/5 |
+
+#### d-routes (binary e22d92feb4c7, 2026-12-07T08:35:45+00:00, harness HEAD fa6bdb21 dirty=True, meets_tdd16_timing=True)
+
+| TLS | proto | routes | body | conns | offered rps | achieved rps | errors / ok (5 reps) | p50 ms | p95 ms | p99 ms median (min..max) | gen lag p99 ms (max) | gw cpu us/req | gw RSS MiB | MB/s | client reconnects / rep | req per upstream conn | flagged reps | protocol verified |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | h1 | 10 | 1k | 200 | 4000 | 4000 (4000..4000) | 0 / 3599992 | 0.745 | 1.459 | 1.951 (1.692..2.214) | 1.283 (1.317) | 65.1 (62.3..72.7) | 33.7 | 4.1 | 800..800 | 4805.0 | 0/5  | 5/5 |
+| off | h1 | 100 | 1k | 200 | 4000 | 4000 (4000..4000) | 0 / 3599994 | 0.745 | 1.486 | 1.772 (1.636..1.828) | 1.291 (1.305) | 75.0 (70.2..77.5) | 34.1 | 4.1 | 800..800 | 5139.0 | 0/5  | 5/5 |
+| off | h1 | 1000 | 1k | 200 | 4000 | 4000 (4000..4000) | 0 / 3599999 | 0.763 | 1.495 | 1.93 (1.711..2.909) | 1.309 (1.33) | 75.2 (65.5..76.4) | 38.0 | 4.1 | 800..800 | 4805.0 | 0/5  | 5/5 |
+
+#### e-conns1000 (binary e22d92feb4c7, 2026-12-07T08:55:42+00:00, harness HEAD fa6bdb21 dirty=True, meets_tdd16_timing=True)
+
+| TLS | proto | routes | body | conns | offered rps | achieved rps | errors / ok (5 reps) | p50 ms | p95 ms | p99 ms median (min..max) | gen lag p99 ms (max) | gw cpu us/req | gw RSS MiB | MB/s | client reconnects / rep | req per upstream conn | flagged reps | protocol verified |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | h1 | 1 | 1k | 1000 | 4000 | 4000 (4000..4000) | 0 / 3599994 | 0.75 | 1.485 | 1.898 (1.739..2.332) | 1.295 (1.323) | 77.7 (63.3..81.1) | 54.5 | 4.1 | 0..0 | 9907.2 | 0/5  | 5/5 |
+
+#### 100k connections, default gateway timeouts, `--levels 100000 --rate 5000 --hold 60`
+
+| run | start TIME_WAIT gen/gw (after drain) | waited s | established / alive at end | errors | ok in window | p50 ms | p95 ms | p99 ms | max ms | gen lag p99 ms | gen stalls >50 ms (n, total s) | gw RSS peak MiB | gw cpu jiffies (total) | connect p99 ms | generator flags |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1000/311 (before drain 1000/311) | 0.0 | 100000 / 100000 | 0 | 299997 | 0.806 | 2.586 | 20.873 | 242.931 | 1.876 | 15, 1.72 | 2554 | 4412 | 27.283 | [] |
+| 2 | 0/0 (before drain 65536/898) | 58.4 | 100000 / 100000 | 0 | 299998 | 1.542 | 83.455 | 368.386 | 1140.97 | 27.543 | 43, 4.92 | 2566 | 7256 | 76.769 | ['dispatch_lag_p99=27.543ms'] |
+| 3 | 0/0 (before drain 65536/2597) | 56.9 | 100000 / 100000 | 0 | 299998 | 0.877 | 6.224 | 44.204 | 271.49 | 4.069 | 52, 6.13 | 2554 | 6075 | 210.537 | [] |
+
+Notes on the columns: `gw cpu us/req` is gateway CPU per ok request from `/proc` jiffies over warmup and window (approximate, includes the idle baseline); `flagged reps` counts repetitions with a harness flag (`dispatch_lag_p99` = generator dispatch lag p99 above the harness limit, `generator_queue_overflow`); `req per upstream conn` is requests divided by new upstream connections opened in the step, which is only meaningful for the first step after a gateway start (later steps reuse the pool: `n/a`/`None`); `client reconnects / rep` is the generator's reconnect count after the gateway closed a connection (the `keepalive_request_limit = 1000` recycle, `crates/ferrum-proxy/src/lib.rs:1752`, also why the 200-connection steps show 400, 800 or 2800 reconnects per repetition: 2, 4 and 14 recycles per connection at 2000, 4000 and 12000 rps; 1000 connections at 4000 rps send 960 requests per connection and never reach the limit; h2 and the 1 MiB steps do not reach it either). Those recycles are not errors and no request was lost. TLS-off and TLS-on rows of one dir ran back to back with the gateway restarted per TLS mode.
+
+What the tables show (and what they do not):
+
+1. **Errors**: 0 errors in 47,401,881 ok requests over the 12 sweep steps (60 repetitions), plus 0 errors in each of the three 100k runs. In one repetition (TLS on, 12000 rps, rep 3) the generator itself skipped 118,005 sends (`skipped_generator_queue_full`, flagged `generator_queue_overflow`): that is generator back-pressure, not a gateway error.
+2. **2000 rps, 1 KiB, 200 connections** (new): achieved = offered, p99 2.2 ms (TLS off) and 3.4 ms (TLS on), generator lag p99 1.3 ms, gateway cpu about 100 us and 106 us per request. Not flagged. Consistent with the round-6 rows at 1000 and 4000 rps.
+3. **12000 rps, 1 KiB** (new): achieved = offered in every repetition and 0 errors, but latency is **NOT INTERPRETED** here: 3 of 5 TLS-off and 5 of 5 TLS-on repetitions are flagged (generator dispatch lag p99 15-85 ms off, 226 ms to 16.1 s on; the generator's lag p99 is of the same size as the latency p99, so the delay was before the request left the generator). The first measurement of this step in the invalid overnight attempt (p99 326 and 732 ms) was suspected of being a sleep artefact. **It reproduces on an awake host**, see "12000 rps investigation". The gateway cpu values at 12000 rps (40.7 us TLS off, 55.4 us TLS on) are shown for completeness and are not used for any claim.
+4. **1 MiB responses at 400 rps (419.43 MB/s)** (new): achieved = offered, 0 errors, p99 4.1 ms (TLS off) and 3.8 ms (TLS on), generator lag p99 about 1.9 ms, not flagged; gateway cpu about 672 us and 950 us per request; gateway RSS 39 and 51 MiB. 400 rps was one probe-chosen rate; the saturation rate for 1 MiB responses was not determined (see the probe above).
+5. **HTTP/2 at 4000 rps, 50 connections x 10 streams** (new): achieved = offered, 0 errors, p99 2.0 ms (h2c prior knowledge) and 2.4 ms (h2 over TLS); gateway cpu 64.4 us and 71.7 us per request, (review fix R7-3: the earlier text compared this with the round-6 H1 rows of 99.5 and 107.0 us, which ran binary `ea6f1699` before the F-045 access-log change, so that comparison is confounded by the binary and by the connection count and is withdrawn. On the same binary `e22d92fe`, H1 TLS off at 4000 rps and 200 connections in step d, 10 routes, costs 65.1 us, essentially equal to h2c at 64.4 us: **no h2 advantage or disadvantage in gateway CPU per request is shown by these data**; no same-binary H1 TLS-on row at 4000 rps exists, so the h2 over TLS figure of 71.7 us has no matching H1 baseline). **h2 was verified negotiated on all 5 repetitions of both rows**: TLS row ALPN `h2` on the 50 connections of each repetition, h2c row 50 SETTINGS and 50 SETTINGS_ACK frames per repetition, server `MAX_CONCURRENT_STREAMS` seen 100 (`c-h2/sweep.json`, `protocol_verified: true`). The clients' request count per connection (19,201) shows no connection recycling on h2.
+6. **Route counts 10, 100, 1000 at 4000 rps** (new): achieved = offered, 0 errors, p99 1.95, 1.77 and 1.93 ms, gateway cpu 65.1, 75.0 and 75.2 us, RSS 33.7, 34.1 and 38.0 MiB. Every route received traffic: with 10 and 100 routes the gateway's per-route counters show all routes (min..max requests 96,098..96,100 and 9,609..9,610 per route per repetition); with 1000 routes the gateway metric holds only 128 labelled routes plus `<overflow>` (`MAX_ROUTE_LABELS`, `crates/ferrum-telemetry/src/metrics.rs:16`; 837,908 of 961,000 requests in `<overflow>`), so the per-route proof comes from the generator (review note R7-11: that check proves each path got an ok response, not that each path reached its intended route; it is weaker than the server-side check used with 10 and 100 routes. The harness also gates and records TIME_WAIT only in the generator and gateway namespaces, not in the nginx upstream's, R7-10): 1000 of 1000 paths served, 716..722 ok per path, `paths_with_zero_ok: 0`. The cpu per request differences (65 vs 75 us) are within the 62-77 us spread of repeated steps and are not a demonstrated route-count effect. Route lookup cost is not visible at this resolution.
+7. **1000 connections at 4000 rps** (new): achieved = offered, 0 errors, p99 1.9 ms (1.74..2.33), generator lag p99 1.3 ms, gateway cpu 77.7 us (63.3..81.1), RSS 54.5 MiB (200 connections: 33.7 MiB). Not flagged.
+8. **100k connections at default gateway timeouts** (3 runs, one process each, `--levels 100000 --rate 5000 --hold 60`, 60 s of open-loop rotation at 5000 rps over 4 listener ports): **100,000 of 100,000 established and alive at the end in 3 of 3 runs, 0 errors**, gateway RSS peak 2,554-2,566 MiB (2.49-2.51 GiB), 100.9k-102.6k gateway fds for 100,000 connections (about one per connection plus listeners and the upstream pool, as in round 6). Runs 2 and 3 waited 58.4 s and 56.9 s for the generator's 65,536 TIME_WAIT sockets of the previous run to drain and started at 0/0. **Run 1 started at generator TIME_WAIT 1000 / gateway 311 (the gate's threshold, not zero; left over from step e)**, so it is not a clean start either. **Run 1 is therefore not interpreted** (review fix R7-4: an earlier version of this note called its tail the lowest; no comparison is drawn from a run that started with carryover, and the gate threshold of 1000 admits a start that is up to 1000 sockets dirty). Its numbers are listed only for completeness. The tail differs a lot between runs (p99 20.9, 368, 44.2 ms; max 243, 1141, 271 ms; gateway cpu 4,412, 7,256 and 6,075 jiffies); run 2 is flagged `dispatch_lag_p99=27.5ms` and its latency is not interpreted. With one run of each kind and 15-52 generator stalls over 50 ms (1.7-6.1 s in total) per run, I cannot say whether the run-to-run spread is gateway behaviour or host/generator noise. It is shown, not explained. Latency at 100k remains not interpreted.
+
+### 12000 rps investigation (the lead asked: does it reproduce on an awake host, and why)
+
+Reproduction: yes. In `a-h1-1k` (host awake, no sleep event) TLS on at 12000 rps had p99 3.3 s, 854 ms, 16.3 s, 262 ms and 260 ms in the five repetitions, and TLS off 17, 22, 9.6, 17 and 112 ms. The gateway-side TIME_WAIT the lead suspected (about 800 at the start of several repetitions) is below the 1000 gate threshold and is the gateway side of the 2800 recycles per repetition, not a limit being hit; it did not correlate with the bad repetitions (TLS on had 2-20 and the worst latencies).
+
+A/B/A/B follow-up, `g-investigate-12000/` (TLS on, off, on, off, 20 s warmup, 60 s window, 1 repetition each, all started below the 1000 TIME_WAIT gate, host on battery at 36-40%, host load average 2.4-5.7), with a 1 s `/proc/stat` sample of every VM cpu (`vm-proc-stat.txt`, summarised by `analyze_steal.py` into `steal-summary.json`):
+
+| run | TLS | p50 / p99 / p99.9 ms | generator lag p99 ms | generator cpu utilisation (fraction of its 2 cores) | gateway cpus 2,3 busy mean / worst 1 s | VM steal |
+|---|---|---|---|---|---|---|
+| 1 | on | 0.713 / 144.3 / 204.2 | 109.5 | 0.255 | 29.1% / 88.0% | 0.0% |
+| 2 | off | 0.658 / 1.78 / 4.43 | 1.34 | 0.185 | 23.7% / 44.1% | 0.0% |
+| 3 | on | 0.707 / 78.6 / 238.1 | 161.2 | 0.267 | 28.6% / 95.9% | 0.0% |
+| 4 | off | 0.781 / 252.1 / 400.6 | 353.5 | 0.238 | 37.3% / 100% | 0.0% |
+
+Facts: (a) the degradation appears with TLS off too (run 4: p99 252 ms; run 2 clean), so it is not specific to TLS; (b) the generator's dispatch lag p99 is the same size as, or larger than, the latency p99, so requests were waiting before they were sent (the generator's open loop sends at the intended time only while a connection is free; waiting for a free connection is counted as delay); (c) no VM cpu was saturated on average (generator cpus 18-33% busy, gateway cpus 24-37%, upstream cpus 10-21%), the VM reports 0 steal, and the generator's own event-loop stalls over 50 ms total 0-0.33 s; (d) a 1 s peak of 88-100% on the gateway cpus occurs in runs 1, 3 and 4, i.e. in the bad runs; run 2 (clean) peaked at 44%. Hypotheses (not tested): the stalls are scheduling stalls of the whole VM caused by the busy, battery-powered host (Apple's virtualisation does not report steal to the guest), or short gateway bursts at the 1000-request recycle that line up across the 200 connections; the data cannot separate them, and no gateway defect was identified. Not claimed: that 12000 rps is or is not sustainable on this stack. The matching evidence for the claim would be a repeat on a quiet, AC-powered host or a dedicated machine.
+
+### Verdicts for this round (all INDICATIVE, single host)
+
+| PRD / TDD target | verdict | basis |
+|---|---|---|
+| Gateway-caused errors < 0.1% | MET (indicative) | 0 errors in 47,401,881 ok requests over 12 steps with 60 repetitions at TDD timing, and 0 in three 100k runs; the 300 s error run of round 6 stands |
+| 100k concurrent connections (stretch), default timeouts | HELD 3 of 3 on this binary (small n, not a demonstrated rate) | 100,000 alive at the end, 0 errors, 2.49-2.51 GiB; latency at 100k not interpreted; run 1 did not start from a fully drained generator |
+| 10k connections (MVP) | MET (indicative), from round 6 | not re-run |
+| TDD16 timing, H1 1 KiB, 200 connections, TLS off/on, 1000-8000 rps | MEASURED (rounds 6 and 7); achieved = offered, p99 about 2-3.4 ms at the generator/VM floor | round 6 (1000, 4000, 8000; binary `ea6f1699`, before F-045) and this round (2000; binary `e22d92fe`) |
+| TDD16 timing, 12000 rps | THROUGHPUT only (achieved = offered, 0 errors); latency NOT INTERPRETED | 8 of 10 repetitions flagged generator-limited or host-disturbed |
+| TDD16 1 MiB responses | MEASURED at one rate (400 rps, 419 MB/s), TLS off and on, p99 about 4 ms; saturation NOT MEASURED | |
+| TDD16 H2 | MEASURED at one rate (4000 rps, 50 connections x 10 streams), h2c and h2 over TLS, negotiation verified; other rates and stream counts NOT MEASURED | client side only |
+| TDD16 10/100/1000 routes | MEASURED at 4000 rps, TLS off; no route-count effect seen above the noise | 1000-route coverage proven from the generator side because of the 128-label metric cap |
+| TDD16 connection counts | 1000 connections at 4000 rps MEASURED (50 and 200 in other steps); 10k to 100k by the conns scenario (round 6, 100k again here) | |
+| Idle RSS <= 50 MiB, config apply p99 <= 1 s | NOT MEASURED this round | earlier results stand |
+| p99 <= 1.10x, throughput >= 0.90x, CPU per request <= 1.10x of NGINX | NOT MEASURED | no NGINX proxy baseline was run |
+| 72h soak, dedicated hosts, amd64 | NOT MEASURED | |
+
+### TDD section 16 coverage statement (what is and is not measured on this host)
+
+Measured on this single, shared, non-quiet host at TDD timing (60 s warmup, 180 s window, 5 repetitions, open loop, median and min..max, raw configs and binary sha256 recorded; review fix R7-5: the 1000, 4000 and 8000 rps rows are from round 6 on binary `ea6f1699` (before F-045), every other row from round 7 on binary `e22d92fe`, so the H1 rate series mixes two binaries): H1 1 KiB at 200 connections for 1000, 2000, 4000, 8000 and 12000 rps (12000: throughput only), TLS off and on; 1 MiB bodies at 400 rps; h2c and h2 over TLS at 4000 rps; 10, 100 and 1000 routes at 4000 rps (TLS off); 1000 connections at 4000 rps; 100k connections three times. **Not measured**: the full cross product (each non-baseline dimension was varied with the others at the baseline and TLS only for the baseline rows, h2 and 1 MiB), a 1 MiB saturation point, h2 at other rates or above 50 connections, TLS with 10/100/1000 routes, **dedicated separate hosts, an NGINX baseline on the same topology, any NGINX-relative p99/throughput/CPU result, and a Linux production-class comparison**. TDD section 16 itself says not to compare Linux production results with macOS development results: these numbers are the latter.
+
+### Cleanup
+
+`tests/linux/run.sh scale clean` removed the `ferrum-scale-*` containers, network, volume and the `ferrum-scale:local` image (checked: 0 containers, 0 images, 0 volumes left); nothing else on the Docker daemon or the k3d cluster was touched. Host free space after the runs: 71.0 GB.
+
+## Round 7 lead verification on the final binary (2026-12-07)
+
+INDICATIVE, NON-AUTHORITATIVE: the same single laptop and colima VM as above, but **on AC power** and after the host had been idle. Raw files: `results/local-scale-r7/lead-final/` (with `tables.py`/`tables.md` built from the raw JSON) and `results/local-scale-r7/lead-ab/`.
+
+**Binary.** After the review-fix pass the lead changed the access-log writer once more (no sleep while a backlog is queued, ACCEPTANCE 16.7), so the final `ferrum` binary is `7d57ec828985e735de4b6ba739bdd29e4f1b9bcda93db3e4678bca70b6ba6533` (image `ferrum-gateway:dev`), not `e22d92fe` (measurement pass) or `1474b373` (review-fix pass). The runs below are the only scale evidence on `7d57ec82`.
+
+**Sweep, short timing (10 s warmup, 60 s window, 3 repetitions; not TDD timing), H1 1 KiB, 200 connections, TLS off, TIME_WAIT gate 200:**
+
+| offered rps | achieved | errors / ok | p99 ms median (min..max) | generator lag p99 ms (max) | gateway CPU us/req | flagged reps |
+|---|---|---|---|---|---|---|
+| 4000 | 4000 | 0 / 719,999 | 2.243 (2.001..7.647) | 1.451 (2.626) | 62.4 (59.9..68.2) | 0 of 3 |
+| 12000 | 12000 | 0 / 2,159,993 | 5.119 (2.495..25.251) | 1.528 (3.693) | 39.7 (39.7..40.2) | 0 of 3 |
+
+At 12000 rps no repetition was flagged generator-limited here, against 3 of 5 (TLS off) in the measurement pass on battery; one repetition still had a 25 ms p99. With 3 short repetitions this does not settle the 12000 rps question; it is consistent with the hypothesis that host state (battery, load) contributed to the stalls in the measurement pass.
+
+**100k connections, default timeouts (`--levels 100000 --rate 5000 --hold 60`, TIME_WAIT gate 0: every run started at 0/0):**
+
+| run | established / alive | errors | p99 ms | max ms | generator lag p99 ms | gateway CPU jiffies | RSS peak MiB |
+|---|---|---|---|---|---|---|---|
+| 1 | 100000 / 100000 | 0 | 56.850 | 440.375 | 2.682 | 6333 | 2554 |
+| 2 | 100000 / 100000 | 0 | 42.942 | 303.473 | 3.071 | 5750 | 2551 |
+| 3 | 100000 / 100000 | 0 | 38.591 | 305.456 | 2.413 | 5826 | 2552 |
+
+Held 3 of 3. The tail (p99 39-57 ms) is higher than the round-6 cooldown runs (4-8 ms, binary `ea6f1699`), so the lead checked whether round 7 regressed:
+
+**Interleaved A/B, round-6 source vs round-7 source** (`lead-ab/`). Both binaries built the same way in `ferrum-linux-ci:local-arm64` (`cargo build --locked --release -p ferrum-bin`): A = `git archive fa6bdb2` -> `b38ca5a83922ab1e...` (the same sha as lane C's `ferrum-base`, so the build is reproducible), B = the final working tree -> `f661eef2bd3b3dbe...`; swapped into the scale volume before each run, order A B B A A B, same harness, TIME_WAIT 0/0 at every start, no host sleep (VM uptime advanced with wall time in every run):
+
+| run | binary | p99 ms | max ms | generator lag p99 ms | gateway CPU jiffies | conntrack entries at start |
+|---|---|---|---|---|---|---|
+| 1 | A (round 6) | 60.269 | 384.739 | 2.179 | 6155 | 433 |
+| 2 | B (round 7) | 41.606 | 280.343 | 2.528 | 5796 | 101,470 |
+| 3 | B | 15.097 | 176.941 | 1.751 | 5573 | 101,498 |
+| 4 | A | 14.077 | 201.378 | 1.805 | 5676 | 100,755 |
+| 5 | A | 21.129 | 183.526 | 1.736 | 5718 | 100,823 |
+| 6 | B | 15.482 | 267.473 | 1.852 | 5420 | 100,817 |
+
+All 6 held 100,000 connections with 0 errors. Means: A 5850 jiffies, p99 14-60 ms; B 5596 jiffies, p99 15-42 ms. **No regression from round 6 to round 7**; B is equal or slightly lower, inside the run-to-run spread. The 100k tail on this host varies 14-60 ms between consecutive runs of the same binary; the round-6 cooldown runs (4-8 ms) reflect a better host state that this session did not reproduce. A leftover conntrack table (about 100k entries, which outlive the 60 s TIME_WAIT gate) is not the explanation either: run 1 started with 433 entries and had the highest p99. Cause of the spread: undetermined (hypothesis: host and VM scheduling on a busy laptop).
+
 ## Unfinished
 
+- Round 7 measurements (section "Round 7: TDD section 16 timing runs on one host", plus "Round 7 lead verification on the final binary": no 100k regression against round 6 in an interleaved A/B, 100k tail 14-60 ms run to run for both binaries): the TDD 16 dimensions a single host can run were measured at TDD timing; still open: a quiet, AC-powered or dedicated host (12000 rps latency and the 100k tail are not interpreted), the 1 MiB saturation point, h2 at other rates, dedicated separate hosts and the NGINX baseline.
+- Round 7: the per-request cost growth at 100k connections is analysed in `docs/benchmarks/per-request-cost.md` (profiles, one fixed inefficiency F-045, the rest is first touch of cold per-connection state); the TIME_WAIT carryover of `scale.py conns` is closed by the round-7 TIME_WAIT gate (section "Round 7 harness").
 - After the round-6 lead verification: 100k at default timeouts held in 13 of 13 runs on the final production source, and the 100k tail latency and generator stalls in multi-level or back-to-back runs are explained by the generator's own TIME_WAIT carryover (section "Round 6 lead verification"). Still open: the harness drain wait for that carryover, a dedicated-host repetition, a sweep over the remaining TDD section 16 rates (2000, 12000) and connection counts, and the per-request cost growth at 100k connections.
 
 - 72h soak, NGINX comparison, dedicated host, amd64 not done. Round 6 added `perf` profiles of the 100k hold phase (see that section); the sweep rows still use CPU per request from `/proc/<pid>/stat` only.

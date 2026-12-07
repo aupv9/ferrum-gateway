@@ -1,0 +1,5942 @@
+{
+ "scenario": "sweep",
+ "label": "INDICATIVE, NON-AUTHORITATIVE: single macOS laptop, colima Linux VM, load generator, gateway and upstream are containers on the same VM (docker bridge). Not a dedicated-host benchmark and not comparable to any NGINX or production result.",
+ "binary_sha256": "e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6",
+ "meta": {
+  "label": "INDICATIVE, NON-AUTHORITATIVE: single macOS laptop, colima Linux VM, load generator, gateway and upstream are containers on the same VM (docker bridge). Not a dedicated-host benchmark and not comparable to any NGINX or production result.",
+  "utc": "2026-12-07T08:55:42+00:00",
+  "command": "/Users/auphan/ferrum-gateway/tests/scale/scale.py sweep --protocol tdd16 --tls off --rates 4000 --sweep-conns 1000 --out docs/benchmarks/results/local-scale-r7/e-conns1000",
+  "git_head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+  "git_dirty_paths": "M crates/ferrum-controller/src/main.rs\n M crates/ferrum-controller/src/provision.rs\n M crates/ferrum-controller/src/reconcile.rs\n M crates/ferrum-telemetry/src/access.rs",
+  "harness_git": {
+   "head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+   "dirty": true,
+   "dirty_paths": [
+    "M crates/ferrum-controller/src/main.rs",
+    " M crates/ferrum-controller/src/provision.rs",
+    " M crates/ferrum-controller/src/reconcile.rs",
+    " M crates/ferrum-telemetry/src/access.rs",
+    " M tests/linux/run.sh",
+    " M tests/scale/Dockerfile",
+    " M tests/scale/common.py",
+    " M tests/scale/loadgen.py",
+    " M tests/scale/mem/k8s_sticky.py",
+    " M tests/scale/scale.py",
+    " M tests/scale/summary.py",
+    "?? tests/scale/test_harness.py"
+   ]
+  },
+  "nginx_conf_sha256": "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847",
+  "nginx_version": "nginx version: nginx/1.27.5",
+  "python3_h2": "4.2.0-1",
+  "build_info": "binary from image ferrum-gateway:dev (sha256:14a5418688b228e0f190e4e8f1bdb55395f4428fe3882a12df2ecec41b2541be); source commit NOT implied",
+  "binary_sha256": "e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6",
+  "binary_path": "/opt/ferrum/ferrum",
+  "harness_sha256": {
+   "scale.py": "c985e945aa970a08450cfee4b52f31030447c4e063697bd704493f5944fccec0",
+   "loadgen.py": "a063749137929abdf1625db5e479f87dca0723bac5f401938d7b4ae676cba2f7",
+   "common.py": "04b13dfbbf9369bb20aff324f44b444161d94313e5fba28f37b9b1896f675c88",
+   "gwlocal.py": "42ba5b9d793e2cee140833a1649468ea0060fae14b2f2355f4d2ff59dc54abe5",
+   "summary.py": "ed71a1f50a4c01561cfe64b67ec23c3c9c39dfa2f9cd6d93809a580621a25778"
+  },
+  "ferrum_version": "ferrum 0.1.0",
+  "host": {
+   "model": "Apple M4",
+   "ncpu": "10",
+   "mem_bytes": "25769803776",
+   "macos": "15.3.1"
+  },
+  "vm": {
+   "docker_info": "ncpu=6 mem=12513595392 kernel=6.8.0-117-generic os=Ubuntu 24.04.4 LTS server=29.10.1",
+   "uname_gw": "Linux a984fc931cfb 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Thu May  7 17:26:37 UTC 2026 aarch64 GNU/Linux"
+  },
+  "containers": {
+   "ferrum-scale-gw": {
+    "cpuset": "2,3",
+    "memory_bytes": 4294967296,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": {
+     "net.core.somaxconn": "65535",
+     "net.ipv4.ip_local_port_range": "1024 65535"
+    },
+    "network_mode": "ferrum-scale-net"
+   },
+   "ferrum-scale-lg": {
+    "cpuset": "0,1",
+    "memory_bytes": 6442450944,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": {
+     "net.core.somaxconn": "65535",
+     "net.ipv4.ip_local_port_range": "1024 65535"
+    },
+    "network_mode": "ferrum-scale-net"
+   },
+   "ferrum-scale-up": {
+    "cpuset": "4,5",
+    "memory_bytes": 1073741824,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": null,
+    "network_mode": "ferrum-scale-net"
+   }
+  },
+  "in_gw": {
+   "ulimit_n": "1048576",
+   "port_range": "1024\t65535",
+   "somaxconn": "65535",
+   "nf_conntrack_max": "262144",
+   "nproc": "2"
+  },
+  "in_lg": {
+   "nproc": "2",
+   "python": "Python 3.13.5"
+  },
+  "topology": "load generator / gateway / nginx upstream in three containers on one docker bridge network, CPU-pinned to disjoint cpusets (see containers.*.cpuset); lg_netns=bridge"
+ },
+ "result": {
+  "rows": [
+   {
+    "tls": "off",
+    "proto": "h1",
+    "h2_mode": null,
+    "routes": 1,
+    "body": "1k",
+    "response_bytes": 1024,
+    "conns": 1000,
+    "streams_per_conn": 1,
+    "offered_rps": 4000.0,
+    "summary": {
+     "repetitions": 5,
+     "achieved_ok_rps": {
+      "median": 4000.0,
+      "min": 4000.0,
+      "max": 4000.0
+     },
+     "error_rate": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0
+     },
+     "p50_ms": {
+      "median": 0.75,
+      "min": 0.734,
+      "max": 0.769
+     },
+     "p95_ms": {
+      "median": 1.485,
+      "min": 1.481,
+      "max": 1.549
+     },
+     "p99_ms": {
+      "median": 1.898,
+      "min": 1.739,
+      "max": 2.332
+     },
+     "generator_lag_p50_ms": {
+      "median": 0.519,
+      "min": 0.505,
+      "max": 0.543
+     },
+     "generator_lag_p99_ms": {
+      "median": 1.295,
+      "min": 1.263,
+      "max": 1.323
+     },
+     "gateway_cpu_us_per_ok_request_approx": {
+      "median": 77.7,
+      "min": 63.3,
+      "max": 81.1
+     },
+     "achieved_ok_body_MBps": {
+      "median": 4.1,
+      "min": 4.1,
+      "max": 4.1
+     },
+     "client_connections_opened": {
+      "median": 1000,
+      "min": 1000,
+      "max": 1000
+     },
+     "requests_per_client_connection": {
+      "median": 961.0,
+      "min": 961.0,
+      "max": 961.0
+     },
+     "upstream_connections_opened": {
+      "median": 13.0,
+      "min": 0.0,
+      "max": 200.0
+     },
+     "requests_per_upstream_connection": {
+      "median": 9907.2,
+      "min": 4805.0,
+      "max": 73922.8
+     },
+     "gateway_rss_kib": {
+      "median": 55836,
+      "min": 54580,
+      "max": 56316
+     },
+     "latency_floor_dominated": true,
+     "p99_minus_generator_lag_p99_ms": 0.603,
+     "p50_minus_generator_lag_p50_ms": 0.231,
+     "flags": []
+    },
+    "repetition_digests": [
+     {
+      "upstream_connections_opened": 200.0,
+      "requests_per_upstream_connection": 4805.0,
+      "gateway_rss_kib": 54580,
+      "flags_protocol": [],
+      "achieved_ok_body_MBps": 4.1,
+      "client_connections_opened": 1000,
+      "requests_per_client_connection": 961.0,
+      "achieved_ok_rps": 4000.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.754,
+      "p95_ms": 1.481,
+      "p99_ms": 1.781,
+      "generator_lag_p50_ms": 0.525,
+      "generator_lag_p99_ms": 1.295,
+      "generator_cpu_utilisation": 0.12,
+      "gateway_cpu_us_per_ok_request_approx": 79.1,
+      "flags": []
+     },
+     {
+      "upstream_connections_opened": 97.0,
+      "requests_per_upstream_connection": 9907.2,
+      "gateway_rss_kib": 55836,
+      "flags_protocol": [],
+      "achieved_ok_body_MBps": 4.1,
+      "client_connections_opened": 1000,
+      "requests_per_client_connection": 961.0,
+      "achieved_ok_rps": 4000.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.744,
+      "p95_ms": 1.492,
+      "p99_ms": 1.898,
+      "generator_lag_p50_ms": 0.505,
+      "generator_lag_p99_ms": 1.3,
+      "generator_cpu_utilisation": 0.122,
+      "gateway_cpu_us_per_ok_request_approx": 81.1,
+      "flags": []
+     },
+     {
+      "upstream_connections_opened": 0.0,
+      "requests_per_upstream_connection": null,
+      "gateway_rss_kib": 55732,
+      "flags_protocol": [],
+      "achieved_ok_body_MBps": 4.1,
+      "client_connections_opened": 1000,
+      "requests_per_client_connection": 961.0,
+      "achieved_ok_rps": 4000.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.769,
+      "p95_ms": 1.485,
+      "p99_ms": 1.739,
+      "generator_lag_p50_ms": 0.543,
+      "generator_lag_p99_ms": 1.263,
+      "generator_cpu_utilisation": 0.116,
+      "gateway_cpu_us_per_ok_request_approx": 77.7,
+      "flags": []
+     },
+     {
+      "upstream_connections_opened": 0.0,
+      "requests_per_upstream_connection": null,
+      "gateway_rss_kib": 55868,
+      "flags_protocol": [],
+      "achieved_ok_body_MBps": 4.1,
+      "client_connections_opened": 1000,
+      "requests_per_client_connection": 961.0,
+      "achieved_ok_rps": 4000.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.75,
+      "p95_ms": 1.549,
+      "p99_ms": 2.021,
+      "generator_lag_p50_ms": 0.513,
+      "generator_lag_p99_ms": 1.323,
+      "generator_cpu_utilisation": 0.115,
+      "gateway_cpu_us_per_ok_request_approx": 76.3,
+      "flags": []
+     },
+     {
+      "upstream_connections_opened": 13.0,
+      "requests_per_upstream_connection": 73922.8,
+      "gateway_rss_kib": 56316,
+      "flags_protocol": [],
+      "achieved_ok_body_MBps": 4.1,
+      "client_connections_opened": 1000,
+      "requests_per_client_connection": 961.0,
+      "achieved_ok_rps": 4000.0,
+      "error_rate": 0.0,
+      "p50_ms": 0.734,
+      "p95_ms": 1.481,
+      "p99_ms": 2.332,
+      "generator_lag_p50_ms": 0.519,
+      "generator_lag_p99_ms": 1.264,
+      "generator_cpu_utilisation": 0.098,
+      "gateway_cpu_us_per_ok_request_approx": 63.3,
+      "flags": []
+     }
+    ],
+    "binary_sha256": "e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6",
+    "harness_git": {
+     "head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+     "dirty": true,
+     "dirty_paths": [
+      "M crates/ferrum-controller/src/main.rs",
+      " M crates/ferrum-controller/src/provision.rs",
+      " M crates/ferrum-controller/src/reconcile.rs",
+      " M crates/ferrum-telemetry/src/access.rs",
+      " M tests/linux/run.sh",
+      " M tests/scale/Dockerfile",
+      " M tests/scale/common.py",
+      " M tests/scale/loadgen.py",
+      " M tests/scale/mem/k8s_sticky.py",
+      " M tests/scale/scale.py",
+      " M tests/scale/summary.py",
+      "?? tests/scale/test_harness.py"
+     ]
+    },
+    "gateway_config_sha256": "1992ce74ed929abf65c58dfabcc33404a869305cb7aa2106b74114fa251b4dba",
+    "nginx_conf_sha256": "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847",
+    "repetitions": [
+     {
+      "rep": 1,
+      "loadgen": {
+       "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+       "params": {
+        "target": "172.28.0.2:8081",
+        "paths": "/",
+        "conns": 1000,
+        "rate": 4000.0,
+        "duration": 240.0,
+        "warmup": 60.0,
+        "procs": 2,
+        "tls": false,
+        "reconnect": true,
+        "hold_after": 0,
+        "host_header": "localhost",
+        "touch_idle": 0,
+        "h2": false,
+        "streams": 10,
+        "h2_window": 1048576,
+        "route_paths": 1,
+        "path_suffix": ""
+       },
+       "protocol": {
+        "mode": "http1.1",
+        "tls": false,
+        "alpn": {},
+        "streams_per_conn_configured": 1,
+        "server_max_concurrent_streams_seen": [],
+        "frames": {},
+        "errors": {},
+        "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+       },
+       "connections": {
+        "target": 1000,
+        "established": 1000,
+        "alive_at_end": 1000,
+        "connect_failures": {},
+        "dropped_while_open": 0,
+        "keepalive_touches": 0,
+        "touch_gap_max_s": 0.0,
+        "touches_later_than_touch_idle_plus_0.5s": 0,
+        "connect_wall_s_max": 0.26,
+        "connect_ms": {
+         "n": 1000,
+         "p50": 3.069,
+         "p90": 4.622,
+         "p95": 5.074,
+         "p99": 5.445,
+         "p999": 5.594,
+         "max": 5.665,
+         "mean": 3.236
+        },
+        "prime_latency_ms": {
+         "n": 1000,
+         "p50": 21.684,
+         "p90": 43.561,
+         "p95": 44.693,
+         "p99": 48.211,
+         "p999": 48.249,
+         "max": 48.252,
+         "mean": 21.279
+        }
+       },
+       "requests": {
+        "offered_rps": 4000.0,
+        "window_s": 180.0,
+        "sent_total": 960999,
+        "ok": 719999,
+        "errors": 0,
+        "error_rate": 0.0,
+        "achieved_ok_rps": 4000.0,
+        "ok_response_body_bytes": 737278976,
+        "achieved_ok_body_MBps": 4.1,
+        "client_connections_opened": 1000,
+        "client_reconnects": 0,
+        "requests_per_client_connection": 961.0,
+        "per_path_ok": null,
+        "error_status": {},
+        "error_kinds": {},
+        "skipped_generator_queue_full": 0,
+        "unserved_at_end": 0
+       },
+       "latency_ms": {
+        "n": 719999,
+        "p50": 0.754,
+        "p90": 1.368,
+        "p95": 1.481,
+        "p99": 1.781,
+        "p999": 12.025,
+        "max": 88.36,
+        "mean": 0.838
+       },
+       "generator": {
+        "dispatch_lag_ms": {
+         "n": 959999,
+         "p50": 0.525,
+         "p90": 1.073,
+         "p95": 1.144,
+         "p99": 1.295,
+         "p999": 3.542,
+         "max": 76.06,
+         "mean": 0.553
+        },
+        "event_loop_stalls_over_50ms": {
+         "count": 1,
+         "max_ms": 69.9,
+         "total_s": 0.07
+        },
+        "cpu_seconds_total": 56.94,
+        "cores_available": 2,
+        "wall_s": 237.62,
+        "cpu_utilisation_of_cores": 0.12,
+        "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+       },
+       "per_second": [
+        {
+         "t": 60,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 61,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 62,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 63,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 64,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 65,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 66,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 67,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 68,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 69,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 70,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 71,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 72,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 73,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 74,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 75,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 76,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 77,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 78,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 79,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 80,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 81,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 82,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 83,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 84,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 85,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 86,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 87,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 88,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 89,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 90,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 91,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 92,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 93,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 94,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 95,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 96,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 97,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 98,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 99,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 100,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 101,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 102,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 103,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 104,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 105,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 106,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 107,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 108,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 109,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 110,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 111,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 112,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 113,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 114,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 115,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 116,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 117,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 118,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 119,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 120,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 121,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 122,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 123,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 124,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 125,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 126,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 127,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 128,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 129,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 130,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 131,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 132,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 133,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 134,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 135,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 136,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 137,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 138,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 139,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 140,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 141,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 142,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 143,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 144,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 145,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 146,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 147,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 148,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 149,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 150,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 151,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 152,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 153,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 154,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 155,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 156,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 157,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 158,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 159,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 160,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 161,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 162,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 163,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 164,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 165,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 166,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 167,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 168,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 169,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 170,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 171,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 172,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 173,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 174,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 175,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 176,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 177,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 178,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 179,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 180,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 181,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 182,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 183,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 184,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 185,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 186,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 187,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 188,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 189,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 190,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 191,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 192,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 193,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 194,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 195,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 196,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 197,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 198,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 199,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 200,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 201,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 202,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 203,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 204,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 205,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 206,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 207,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 208,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 209,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 210,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 211,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 212,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 213,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 214,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 215,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 216,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 217,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 218,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 219,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 220,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 221,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 222,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 223,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 224,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 225,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 226,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 227,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 228,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 229,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 230,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 231,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 232,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 233,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 234,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 235,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 236,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 237,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 238,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 239,
+         "ok": 3999,
+         "err": 0
+        }
+       ]
+      },
+      "gateway_rss_kib": 54580,
+      "gateway_hwm_kib": 54844,
+      "gateway_status_before": {
+       "hwm_kib": 25840,
+       "rss_kib": 25840,
+       "threads": 9,
+       "fds": 31,
+       "jiffies": 5,
+       "ss": "Total: 8 TCP:   601 (estab 0, closed 598, orphaned 0, timewait 402)"
+      },
+      "gateway_status_after": {
+       "hwm_kib": 54844,
+       "rss_kib": 54580,
+       "threads": 9,
+       "fds": 231,
+       "jiffies": 7599,
+       "ss": "Total: 208 TCP:   599 (estab 200, closed 396, orphaned 0, timewait 0)"
+      },
+      "gateway_requests_total_delta": 960999,
+      "gateway_upstream_connects_delta": 200.0,
+      "gateway_route_requests_delta": null,
+      "route_spread": {
+       "routes_configured": 1,
+       "routes_with_traffic": 1,
+       "min": 960999,
+       "median": 960999,
+       "max": 960999,
+       "total": 960999,
+       "overflow_label_requests": 0,
+       "metric_label_cap_hit": false,
+       "unexpected_routes": []
+      },
+      "generator_path_spread": null,
+      "protocol_verified": true,
+      "protocol_verification": "ok",
+      "time_wait": {
+       "threshold": 1000,
+       "before_wait": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 200,
+         "tcp_alloc": 199,
+         "tcp_mem_pages": 0
+        },
+        "gateway": {
+         "tcp_inuse": 3,
+         "tcp_orphan": 0,
+         "tcp_tw": 402,
+         "tcp_alloc": 199,
+         "tcp_mem_pages": 0
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796632548.3
+       },
+       "waited_s": 0.0,
+       "timed_out": false,
+       "start": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 200,
+         "tcp_alloc": 199,
+         "tcp_mem_pages": 0
+        },
+        "gateway": {
+         "tcp_inuse": 3,
+         "tcp_orphan": 0,
+         "tcp_tw": 402,
+         "tcp_alloc": 199,
+         "tcp_mem_pages": 0
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796632548.3
+       },
+       "started_above_threshold": false,
+       "over_namespaces": [],
+       "end": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 599,
+         "tcp_mem_pages": 431
+        },
+        "gateway": {
+         "tcp_inuse": 203,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 599,
+         "tcp_mem_pages": 431
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796632786.4
+       }
+      }
+     },
+     {
+      "rep": 2,
+      "loadgen": {
+       "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+       "params": {
+        "target": "172.28.0.2:8081",
+        "paths": "/",
+        "conns": 1000,
+        "rate": 4000.0,
+        "duration": 240.0,
+        "warmup": 60.0,
+        "procs": 2,
+        "tls": false,
+        "reconnect": true,
+        "hold_after": 0,
+        "host_header": "localhost",
+        "touch_idle": 0,
+        "h2": false,
+        "streams": 10,
+        "h2_window": 1048576,
+        "route_paths": 1,
+        "path_suffix": ""
+       },
+       "protocol": {
+        "mode": "http1.1",
+        "tls": false,
+        "alpn": {},
+        "streams_per_conn_configured": 1,
+        "server_max_concurrent_streams_seen": [],
+        "frames": {},
+        "errors": {},
+        "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+       },
+       "connections": {
+        "target": 1000,
+        "established": 1000,
+        "alive_at_end": 1000,
+        "connect_failures": {},
+        "dropped_while_open": 0,
+        "keepalive_touches": 0,
+        "touch_gap_max_s": 0.0,
+        "touches_later_than_touch_idle_plus_0.5s": 0,
+        "connect_wall_s_max": 0.26,
+        "connect_ms": {
+         "n": 1000,
+         "p50": 3.222,
+         "p90": 4.883,
+         "p95": 5.452,
+         "p99": 6.1,
+         "p999": 6.282,
+         "max": 6.338,
+         "mean": 3.405
+        },
+        "prime_latency_ms": {
+         "n": 1000,
+         "p50": 4.346,
+         "p90": 6.041,
+         "p95": 6.39,
+         "p99": 6.762,
+         "p999": 7.007,
+         "max": 7.008,
+         "mean": 4.161
+        }
+       },
+       "requests": {
+        "offered_rps": 4000.0,
+        "window_s": 180.0,
+        "sent_total": 961000,
+        "ok": 720000,
+        "errors": 0,
+        "error_rate": 0.0,
+        "achieved_ok_rps": 4000.0,
+        "ok_response_body_bytes": 737280000,
+        "achieved_ok_body_MBps": 4.1,
+        "client_connections_opened": 1000,
+        "client_reconnects": 0,
+        "requests_per_client_connection": 961.0,
+        "per_path_ok": null,
+        "error_status": {},
+        "error_kinds": {},
+        "skipped_generator_queue_full": 0,
+        "unserved_at_end": 0
+       },
+       "latency_ms": {
+        "n": 720000,
+        "p50": 0.744,
+        "p90": 1.373,
+        "p95": 1.492,
+        "p99": 1.898,
+        "p999": 23.435,
+        "max": 110.51,
+        "mean": 0.879
+       },
+       "generator": {
+        "dispatch_lag_ms": {
+         "n": 960000,
+         "p50": 0.505,
+         "p90": 1.084,
+         "p95": 1.164,
+         "p99": 1.3,
+         "p999": 3.761,
+         "max": 47.451,
+         "mean": 0.55
+        },
+        "event_loop_stalls_over_50ms": {
+         "count": 0,
+         "max_ms": 0,
+         "total_s": 0
+        },
+        "cpu_seconds_total": 58.16,
+        "cores_available": 2,
+        "wall_s": 237.93,
+        "cpu_utilisation_of_cores": 0.122,
+        "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+       },
+       "per_second": [
+        {
+         "t": 60,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 61,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 62,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 63,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 64,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 65,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 66,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 67,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 68,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 69,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 70,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 71,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 72,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 73,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 74,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 75,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 76,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 77,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 78,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 79,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 80,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 81,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 82,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 83,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 84,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 85,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 86,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 87,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 88,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 89,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 90,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 91,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 92,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 93,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 94,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 95,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 96,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 97,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 98,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 99,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 100,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 101,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 102,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 103,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 104,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 105,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 106,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 107,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 108,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 109,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 110,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 111,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 112,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 113,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 114,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 115,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 116,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 117,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 118,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 119,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 120,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 121,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 122,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 123,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 124,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 125,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 126,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 127,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 128,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 129,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 130,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 131,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 132,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 133,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 134,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 135,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 136,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 137,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 138,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 139,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 140,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 141,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 142,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 143,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 144,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 145,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 146,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 147,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 148,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 149,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 150,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 151,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 152,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 153,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 154,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 155,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 156,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 157,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 158,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 159,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 160,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 161,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 162,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 163,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 164,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 165,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 166,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 167,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 168,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 169,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 170,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 171,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 172,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 173,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 174,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 175,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 176,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 177,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 178,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 179,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 180,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 181,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 182,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 183,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 184,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 185,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 186,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 187,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 188,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 189,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 190,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 191,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 192,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 193,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 194,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 195,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 196,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 197,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 198,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 199,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 200,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 201,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 202,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 203,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 204,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 205,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 206,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 207,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 208,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 209,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 210,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 211,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 212,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 213,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 214,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 215,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 216,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 217,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 218,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 219,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 220,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 221,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 222,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 223,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 224,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 225,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 226,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 227,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 228,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 229,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 230,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 231,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 232,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 233,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 234,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 235,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 236,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 237,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 238,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 239,
+         "ok": 4000,
+         "err": 0
+        }
+       ]
+      },
+      "gateway_rss_kib": 55836,
+      "gateway_hwm_kib": 56644,
+      "gateway_status_before": {
+       "hwm_kib": 54844,
+       "rss_kib": 54584,
+       "threads": 9,
+       "fds": 231,
+       "jiffies": 7600,
+       "ss": "Total: 208 TCP:   600 (estab 200, closed 397, orphaned 0, timewait 1)"
+      },
+      "gateway_status_after": {
+       "hwm_kib": 56644,
+       "rss_kib": 55836,
+       "threads": 9,
+       "fds": 328,
+       "jiffies": 15390,
+       "ss": "Total: 305 TCP:   795 (estab 297, closed 495, orphaned 0, timewait 0)"
+      },
+      "gateway_requests_total_delta": 961000,
+      "gateway_upstream_connects_delta": 97.0,
+      "gateway_route_requests_delta": null,
+      "route_spread": {
+       "routes_configured": 1,
+       "routes_with_traffic": 1,
+       "min": 961000,
+       "median": 961000,
+       "max": 961000,
+       "total": 961000,
+       "overflow_label_requests": 0,
+       "metric_label_cap_hit": false,
+       "unexpected_routes": []
+      },
+      "generator_path_spread": null,
+      "protocol_verified": true,
+      "protocol_verification": "ok",
+      "time_wait": {
+       "threshold": 1000,
+       "before_wait": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 599,
+         "tcp_mem_pages": 431
+        },
+        "gateway": {
+         "tcp_inuse": 203,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 599,
+         "tcp_mem_pages": 431
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796632786.4
+       },
+       "waited_s": 0.0,
+       "timed_out": false,
+       "start": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 599,
+         "tcp_mem_pages": 431
+        },
+        "gateway": {
+         "tcp_inuse": 203,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 599,
+         "tcp_mem_pages": 431
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796632786.4
+       },
+       "started_above_threshold": false,
+       "over_namespaces": [],
+       "end": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 795,
+         "tcp_mem_pages": 431
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 795,
+         "tcp_mem_pages": 431
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633024.8
+       }
+      }
+     },
+     {
+      "rep": 3,
+      "loadgen": {
+       "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+       "params": {
+        "target": "172.28.0.2:8081",
+        "paths": "/",
+        "conns": 1000,
+        "rate": 4000.0,
+        "duration": 240.0,
+        "warmup": 60.0,
+        "procs": 2,
+        "tls": false,
+        "reconnect": true,
+        "hold_after": 0,
+        "host_header": "localhost",
+        "touch_idle": 0,
+        "h2": false,
+        "streams": 10,
+        "h2_window": 1048576,
+        "route_paths": 1,
+        "path_suffix": ""
+       },
+       "protocol": {
+        "mode": "http1.1",
+        "tls": false,
+        "alpn": {},
+        "streams_per_conn_configured": 1,
+        "server_max_concurrent_streams_seen": [],
+        "frames": {},
+        "errors": {},
+        "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+       },
+       "connections": {
+        "target": 1000,
+        "established": 1000,
+        "alive_at_end": 1000,
+        "connect_failures": {},
+        "dropped_while_open": 0,
+        "keepalive_touches": 0,
+        "touch_gap_max_s": 0.0,
+        "touches_later_than_touch_idle_plus_0.5s": 0,
+        "connect_wall_s_max": 0.26,
+        "connect_ms": {
+         "n": 1000,
+         "p50": 3.272,
+         "p90": 4.39,
+         "p95": 4.674,
+         "p99": 5.754,
+         "p999": 6.353,
+         "max": 6.745,
+         "mean": 3.311
+        },
+        "prime_latency_ms": {
+         "n": 1000,
+         "p50": 3.224,
+         "p90": 6.097,
+         "p95": 6.427,
+         "p99": 9.297,
+         "p999": 10.02,
+         "max": 10.023,
+         "mean": 3.491
+        }
+       },
+       "requests": {
+        "offered_rps": 4000.0,
+        "window_s": 180.0,
+        "sent_total": 961000,
+        "ok": 720000,
+        "errors": 0,
+        "error_rate": 0.0,
+        "achieved_ok_rps": 4000.0,
+        "ok_response_body_bytes": 737280000,
+        "achieved_ok_body_MBps": 4.1,
+        "client_connections_opened": 1000,
+        "client_reconnects": 0,
+        "requests_per_client_connection": 961.0,
+        "per_path_ok": null,
+        "error_status": {},
+        "error_kinds": {},
+        "skipped_generator_queue_full": 0,
+        "unserved_at_end": 0
+       },
+       "latency_ms": {
+        "n": 720000,
+        "p50": 0.769,
+        "p90": 1.386,
+        "p95": 1.485,
+        "p99": 1.739,
+        "p999": 7.29,
+        "max": 28.508,
+        "mean": 0.822
+       },
+       "generator": {
+        "dispatch_lag_ms": {
+         "n": 960000,
+         "p50": 0.543,
+         "p90": 1.115,
+         "p95": 1.157,
+         "p99": 1.263,
+         "p999": 2.19,
+         "max": 16.533,
+         "mean": 0.555
+        },
+        "event_loop_stalls_over_50ms": {
+         "count": 0,
+         "max_ms": 0,
+         "total_s": 0
+        },
+        "cpu_seconds_total": 55.02,
+        "cores_available": 2,
+        "wall_s": 238.06,
+        "cpu_utilisation_of_cores": 0.116,
+        "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+       },
+       "per_second": [
+        {
+         "t": 60,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 61,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 62,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 63,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 64,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 65,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 66,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 67,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 68,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 69,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 70,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 71,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 72,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 73,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 74,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 75,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 76,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 77,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 78,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 79,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 80,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 81,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 82,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 83,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 84,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 85,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 86,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 87,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 88,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 89,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 90,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 91,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 92,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 93,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 94,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 95,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 96,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 97,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 98,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 99,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 100,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 101,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 102,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 103,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 104,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 105,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 106,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 107,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 108,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 109,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 110,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 111,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 112,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 113,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 114,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 115,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 116,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 117,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 118,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 119,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 120,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 121,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 122,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 123,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 124,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 125,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 126,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 127,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 128,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 129,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 130,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 131,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 132,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 133,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 134,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 135,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 136,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 137,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 138,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 139,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 140,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 141,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 142,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 143,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 144,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 145,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 146,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 147,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 148,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 149,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 150,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 151,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 152,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 153,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 154,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 155,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 156,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 157,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 158,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 159,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 160,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 161,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 162,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 163,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 164,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 165,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 166,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 167,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 168,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 169,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 170,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 171,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 172,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 173,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 174,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 175,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 176,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 177,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 178,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 179,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 180,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 181,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 182,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 183,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 184,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 185,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 186,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 187,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 188,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 189,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 190,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 191,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 192,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 193,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 194,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 195,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 196,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 197,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 198,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 199,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 200,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 201,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 202,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 203,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 204,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 205,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 206,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 207,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 208,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 209,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 210,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 211,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 212,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 213,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 214,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 215,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 216,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 217,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 218,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 219,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 220,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 221,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 222,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 223,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 224,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 225,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 226,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 227,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 228,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 229,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 230,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 231,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 232,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 233,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 234,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 235,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 236,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 237,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 238,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 239,
+         "ok": 4000,
+         "err": 0
+        }
+       ]
+      },
+      "gateway_rss_kib": 55732,
+      "gateway_hwm_kib": 56644,
+      "gateway_status_before": {
+       "hwm_kib": 56644,
+       "rss_kib": 55836,
+       "threads": 9,
+       "fds": 328,
+       "jiffies": 15390,
+       "ss": "Total: 305 TCP:   796 (estab 297, closed 496, orphaned 0, timewait 1)"
+      },
+      "gateway_status_after": {
+       "hwm_kib": 56644,
+       "rss_kib": 55732,
+       "threads": 9,
+       "fds": 328,
+       "jiffies": 22852,
+       "ss": "Total: 305 TCP:   793 (estab 297, closed 493, orphaned 0, timewait 0)"
+      },
+      "gateway_requests_total_delta": 961000,
+      "gateway_upstream_connects_delta": 0.0,
+      "gateway_route_requests_delta": null,
+      "route_spread": {
+       "routes_configured": 1,
+       "routes_with_traffic": 1,
+       "min": 961000,
+       "median": 961000,
+       "max": 961000,
+       "total": 961000,
+       "overflow_label_requests": 0,
+       "metric_label_cap_hit": false,
+       "unexpected_routes": []
+      },
+      "generator_path_spread": null,
+      "protocol_verified": true,
+      "protocol_verification": "ok",
+      "time_wait": {
+       "threshold": 1000,
+       "before_wait": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 795,
+         "tcp_mem_pages": 431
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 795,
+         "tcp_mem_pages": 431
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633024.9
+       },
+       "waited_s": 0.0,
+       "timed_out": false,
+       "start": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 795,
+         "tcp_mem_pages": 431
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 795,
+         "tcp_mem_pages": 431
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633024.9
+       },
+       "started_above_threshold": false,
+       "over_namespaces": [],
+       "end": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 175
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 175
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633263.4
+       }
+      }
+     },
+     {
+      "rep": 4,
+      "loadgen": {
+       "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+       "params": {
+        "target": "172.28.0.2:8081",
+        "paths": "/",
+        "conns": 1000,
+        "rate": 4000.0,
+        "duration": 240.0,
+        "warmup": 60.0,
+        "procs": 2,
+        "tls": false,
+        "reconnect": true,
+        "hold_after": 0,
+        "host_header": "localhost",
+        "touch_idle": 0,
+        "h2": false,
+        "streams": 10,
+        "h2_window": 1048576,
+        "route_paths": 1,
+        "path_suffix": ""
+       },
+       "protocol": {
+        "mode": "http1.1",
+        "tls": false,
+        "alpn": {},
+        "streams_per_conn_configured": 1,
+        "server_max_concurrent_streams_seen": [],
+        "frames": {},
+        "errors": {},
+        "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+       },
+       "connections": {
+        "target": 1000,
+        "established": 1000,
+        "alive_at_end": 1000,
+        "connect_failures": {},
+        "dropped_while_open": 0,
+        "keepalive_touches": 0,
+        "touch_gap_max_s": 0.0,
+        "touches_later_than_touch_idle_plus_0.5s": 0,
+        "connect_wall_s_max": 0.26,
+        "connect_ms": {
+         "n": 1000,
+         "p50": 3.316,
+         "p90": 4.974,
+         "p95": 5.416,
+         "p99": 5.808,
+         "p999": 5.949,
+         "max": 6.013,
+         "mean": 3.412
+        },
+        "prime_latency_ms": {
+         "n": 1000,
+         "p50": 5.14,
+         "p90": 7.172,
+         "p95": 7.438,
+         "p99": 7.739,
+         "p999": 7.895,
+         "max": 7.896,
+         "mean": 5.039
+        }
+       },
+       "requests": {
+        "offered_rps": 4000.0,
+        "window_s": 180.0,
+        "sent_total": 960998,
+        "ok": 719998,
+        "errors": 0,
+        "error_rate": 0.0,
+        "achieved_ok_rps": 4000.0,
+        "ok_response_body_bytes": 737277952,
+        "achieved_ok_body_MBps": 4.1,
+        "client_connections_opened": 1000,
+        "client_reconnects": 0,
+        "requests_per_client_connection": 961.0,
+        "per_path_ok": null,
+        "error_status": {},
+        "error_kinds": {},
+        "skipped_generator_queue_full": 0,
+        "unserved_at_end": 0
+       },
+       "latency_ms": {
+        "n": 719998,
+        "p50": 0.75,
+        "p90": 1.395,
+        "p95": 1.549,
+        "p99": 2.021,
+        "p999": 21.403,
+        "max": 58.848,
+        "mean": 0.854
+       },
+       "generator": {
+        "dispatch_lag_ms": {
+         "n": 959998,
+         "p50": 0.513,
+         "p90": 1.105,
+         "p95": 1.18,
+         "p99": 1.323,
+         "p999": 3.804,
+         "max": 32.65,
+         "mean": 0.554
+        },
+        "event_loop_stalls_over_50ms": {
+         "count": 0,
+         "max_ms": 0,
+         "total_s": 0
+        },
+        "cpu_seconds_total": 54.9,
+        "cores_available": 2,
+        "wall_s": 238.79,
+        "cpu_utilisation_of_cores": 0.115,
+        "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+       },
+       "per_second": [
+        {
+         "t": 60,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 61,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 62,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 63,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 64,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 65,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 66,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 67,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 68,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 69,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 70,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 71,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 72,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 73,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 74,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 75,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 76,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 77,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 78,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 79,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 80,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 81,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 82,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 83,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 84,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 85,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 86,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 87,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 88,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 89,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 90,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 91,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 92,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 93,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 94,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 95,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 96,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 97,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 98,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 99,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 100,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 101,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 102,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 103,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 104,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 105,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 106,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 107,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 108,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 109,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 110,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 111,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 112,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 113,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 114,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 115,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 116,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 117,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 118,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 119,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 120,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 121,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 122,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 123,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 124,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 125,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 126,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 127,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 128,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 129,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 130,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 131,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 132,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 133,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 134,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 135,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 136,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 137,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 138,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 139,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 140,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 141,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 142,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 143,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 144,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 145,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 146,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 147,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 148,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 149,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 150,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 151,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 152,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 153,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 154,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 155,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 156,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 157,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 158,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 159,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 160,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 161,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 162,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 163,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 164,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 165,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 166,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 167,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 168,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 169,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 170,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 171,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 172,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 173,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 174,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 175,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 176,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 177,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 178,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 179,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 180,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 181,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 182,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 183,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 184,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 185,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 186,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 187,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 188,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 189,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 190,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 191,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 192,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 193,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 194,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 195,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 196,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 197,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 198,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 199,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 200,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 201,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 202,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 203,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 204,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 205,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 206,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 207,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 208,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 209,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 210,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 211,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 212,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 213,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 214,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 215,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 216,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 217,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 218,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 219,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 220,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 221,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 222,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 223,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 224,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 225,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 226,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 227,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 228,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 229,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 230,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 231,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 232,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 233,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 234,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 235,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 236,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 237,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 238,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 239,
+         "ok": 3998,
+         "err": 0
+        }
+       ]
+      },
+      "gateway_rss_kib": 55868,
+      "gateway_hwm_kib": 56644,
+      "gateway_status_before": {
+       "hwm_kib": 56644,
+       "rss_kib": 55732,
+       "threads": 9,
+       "fds": 328,
+       "jiffies": 22852,
+       "ss": "Total: 305 TCP:   794 (estab 297, closed 494, orphaned 0, timewait 1)"
+      },
+      "gateway_status_after": {
+       "hwm_kib": 56644,
+       "rss_kib": 55868,
+       "threads": 9,
+       "fds": 328,
+       "jiffies": 30178,
+       "ss": "Total: 305 TCP:   793 (estab 297, closed 493, orphaned 0, timewait 0)"
+      },
+      "gateway_requests_total_delta": 960998,
+      "gateway_upstream_connects_delta": 0.0,
+      "gateway_route_requests_delta": null,
+      "route_spread": {
+       "routes_configured": 1,
+       "routes_with_traffic": 1,
+       "min": 960998,
+       "median": 960998,
+       "max": 960998,
+       "total": 960998,
+       "overflow_label_requests": 0,
+       "metric_label_cap_hit": false,
+       "unexpected_routes": []
+      },
+      "generator_path_spread": null,
+      "protocol_verified": true,
+      "protocol_verification": "ok",
+      "time_wait": {
+       "threshold": 1000,
+       "before_wait": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 175
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 175
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633263.5
+       },
+       "waited_s": 0.0,
+       "timed_out": false,
+       "start": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 175
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 175
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633263.5
+       },
+       "started_above_threshold": false,
+       "over_namespaces": [],
+       "end": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 177
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 177
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633502.7
+       }
+      }
+     },
+     {
+      "rep": 5,
+      "loadgen": {
+       "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+       "params": {
+        "target": "172.28.0.2:8081",
+        "paths": "/",
+        "conns": 1000,
+        "rate": 4000.0,
+        "duration": 240.0,
+        "warmup": 60.0,
+        "procs": 2,
+        "tls": false,
+        "reconnect": true,
+        "hold_after": 0,
+        "host_header": "localhost",
+        "touch_idle": 0,
+        "h2": false,
+        "streams": 10,
+        "h2_window": 1048576,
+        "route_paths": 1,
+        "path_suffix": ""
+       },
+       "protocol": {
+        "mode": "http1.1",
+        "tls": false,
+        "alpn": {},
+        "streams_per_conn_configured": 1,
+        "server_max_concurrent_streams_seen": [],
+        "frames": {},
+        "errors": {},
+        "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+       },
+       "connections": {
+        "target": 1000,
+        "established": 1000,
+        "alive_at_end": 1000,
+        "connect_failures": {},
+        "dropped_while_open": 0,
+        "keepalive_touches": 0,
+        "touch_gap_max_s": 0.0,
+        "touches_later_than_touch_idle_plus_0.5s": 0,
+        "connect_wall_s_max": 0.25,
+        "connect_ms": {
+         "n": 1000,
+         "p50": 3.157,
+         "p90": 5.502,
+         "p95": 6.305,
+         "p99": 6.959,
+         "p999": 7.12,
+         "max": 7.221,
+         "mean": 3.463
+        },
+        "prime_latency_ms": {
+         "n": 1000,
+         "p50": 3.846,
+         "p90": 5.708,
+         "p95": 5.937,
+         "p99": 6.214,
+         "p999": 6.425,
+         "max": 6.431,
+         "mean": 3.753
+        }
+       },
+       "requests": {
+        "offered_rps": 4000.0,
+        "window_s": 180.0,
+        "sent_total": 960997,
+        "ok": 719997,
+        "errors": 0,
+        "error_rate": 0.0,
+        "achieved_ok_rps": 4000.0,
+        "ok_response_body_bytes": 737276928,
+        "achieved_ok_body_MBps": 4.1,
+        "client_connections_opened": 1000,
+        "client_reconnects": 0,
+        "requests_per_client_connection": 961.0,
+        "per_path_ok": null,
+        "error_status": {},
+        "error_kinds": {},
+        "skipped_generator_queue_full": 0,
+        "unserved_at_end": 0
+       },
+       "latency_ms": {
+        "n": 719997,
+        "p50": 0.734,
+        "p90": 1.329,
+        "p95": 1.481,
+        "p99": 2.332,
+        "p999": 86.295,
+        "max": 267.307,
+        "mean": 0.994
+       },
+       "generator": {
+        "dispatch_lag_ms": {
+         "n": 959997,
+         "p50": 0.519,
+         "p90": 1.092,
+         "p95": 1.165,
+         "p99": 1.264,
+         "p999": 7.154,
+         "max": 52.821,
+         "mean": 0.567
+        },
+        "event_loop_stalls_over_50ms": {
+         "count": 1,
+         "max_ms": 51.7,
+         "total_s": 0.05
+        },
+        "cpu_seconds_total": 46.9,
+        "cores_available": 2,
+        "wall_s": 239.41,
+        "cpu_utilisation_of_cores": 0.098,
+        "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+       },
+       "per_second": [
+        {
+         "t": 60,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 61,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 62,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 63,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 64,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 65,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 66,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 67,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 68,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 69,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 70,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 71,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 72,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 73,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 74,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 75,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 76,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 77,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 78,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 79,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 80,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 81,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 82,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 83,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 84,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 85,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 86,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 87,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 88,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 89,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 90,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 91,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 92,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 93,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 94,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 95,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 96,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 97,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 98,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 99,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 100,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 101,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 102,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 103,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 104,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 105,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 106,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 107,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 108,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 109,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 110,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 111,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 112,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 113,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 114,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 115,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 116,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 117,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 118,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 119,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 120,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 121,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 122,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 123,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 124,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 125,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 126,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 127,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 128,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 129,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 130,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 131,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 132,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 133,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 134,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 135,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 136,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 137,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 138,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 139,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 140,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 141,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 142,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 143,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 144,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 145,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 146,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 147,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 148,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 149,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 150,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 151,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 152,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 153,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 154,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 155,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 156,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 157,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 158,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 159,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 160,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 161,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 162,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 163,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 164,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 165,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 166,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 167,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 168,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 169,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 170,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 171,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 172,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 173,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 174,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 175,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 176,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 177,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 178,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 179,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 180,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 181,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 182,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 183,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 184,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 185,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 186,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 187,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 188,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 189,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 190,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 191,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 192,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 193,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 194,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 195,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 196,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 197,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 198,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 199,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 200,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 201,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 202,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 203,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 204,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 205,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 206,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 207,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 208,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 209,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 210,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 211,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 212,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 213,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 214,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 215,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 216,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 217,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 218,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 219,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 220,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 221,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 222,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 223,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 224,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 225,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 226,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 227,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 228,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 229,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 230,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 231,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 232,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 233,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 234,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 235,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 236,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 237,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 238,
+         "ok": 4000,
+         "err": 0
+        },
+        {
+         "t": 239,
+         "ok": 3997,
+         "err": 0
+        }
+       ]
+      },
+      "gateway_rss_kib": 56316,
+      "gateway_hwm_kib": 57048,
+      "gateway_status_before": {
+       "hwm_kib": 56644,
+       "rss_kib": 55868,
+       "threads": 9,
+       "fds": 328,
+       "jiffies": 30178,
+       "ss": "Total: 305 TCP:   794 (estab 297, closed 494, orphaned 0, timewait 1)"
+      },
+      "gateway_status_after": {
+       "hwm_kib": 57048,
+       "rss_kib": 56316,
+       "threads": 9,
+       "fds": 341,
+       "jiffies": 36259,
+       "ss": "Total: 318 TCP:   821 (estab 310, closed 508, orphaned 0, timewait 0)"
+      },
+      "gateway_requests_total_delta": 960997,
+      "gateway_upstream_connects_delta": 13.0,
+      "gateway_route_requests_delta": null,
+      "route_spread": {
+       "routes_configured": 1,
+       "routes_with_traffic": 1,
+       "min": 960997,
+       "median": 960997,
+       "max": 960997,
+       "total": 960997,
+       "overflow_label_requests": 0,
+       "metric_label_cap_hit": false,
+       "unexpected_routes": []
+      },
+      "generator_path_spread": null,
+      "protocol_verified": true,
+      "protocol_verification": "ok",
+      "time_wait": {
+       "threshold": 1000,
+       "before_wait": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 177
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 177
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633502.8
+       },
+       "waited_s": 0.0,
+       "timed_out": false,
+       "start": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 177
+        },
+        "gateway": {
+         "tcp_inuse": 300,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 793,
+         "tcp_mem_pages": 177
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633502.8
+       },
+       "started_above_threshold": false,
+       "over_namespaces": [],
+       "end": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1000,
+         "tcp_alloc": 821,
+         "tcp_mem_pages": 433
+        },
+        "gateway": {
+         "tcp_inuse": 313,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 821,
+         "tcp_mem_pages": 433
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796633742.6
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "response_bytes": {
+   "1k": 1024
+  },
+  "protocol": "GET, keep-alive; client protocols h1 (h2: client side only, the gateway-to-upstream leg is HTTP/1.1)",
+  "configs": {
+   "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847": {
+    "what": "nginx fixture upstream",
+    "content": "worker_processes 2;\nworker_rlimit_nofile 262144;\npid /tmp/nginx.pid;\nerror_log /dev/stderr warn;\nevents { worker_connections 32768; }\nhttp {\n  access_log off;\n  sendfile on;\n  keepalive_timeout 3600s;\n  keepalive_requests 100000000;\n  server {\n    listen 8080 backlog=4096;\n    location ~ /b1m$ { default_type application/octet-stream; alias /usr/share/nginx/html/ferrum-scale-1m.bin; }\n    location / { default_type text/plain; return 200 \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; }\n  }\n}\n"
+   },
+   "1992ce74ed929abf65c58dfabcc33404a869305cb7aa2106b74114fa251b4dba": {
+    "what": "gateway tls=off routes=1",
+    "content": "{\n \"apiVersion\": \"ferrum.io/v1alpha1\",\n \"limits\": {\n  \"maxConnections\": 10000,\n  \"maxInFlight\": 10000\n },\n \"listeners\": [\n  {\n   \"bind\": \"0.0.0.0:8081\",\n   \"name\": \"l0\",\n   \"protocol\": \"http\"\n  }\n ],\n \"routes\": [\n  {\n   \"host\": \"localhost\",\n   \"id\": \"r-l0\",\n   \"listener\": \"l0\",\n   \"pathPrefix\": \"/\",\n   \"upstream\": \"u\"\n  }\n ],\n \"upstreams\": [\n  {\n   \"endpoints\": [\n    {\n     \"address\": \"172.28.0.4:8080\",\n     \"weight\": 1\n    }\n   ],\n   \"id\": \"u\"\n  }\n ]\n}"
+   }
+  },
+  "sweep_protocol": {
+   "warmup_s": 60.0,
+   "measured_window_s": 180.0,
+   "repetitions": 5,
+   "conns": [
+    1000
+   ],
+   "protos": [
+    "h1"
+   ],
+   "body_sizes": [
+    "1k"
+   ],
+   "routes": [
+    1
+   ],
+   "tls": [
+    "off"
+   ],
+   "streams_per_conn": 10,
+   "time_wait_threshold": 1000,
+   "meets_tdd16_timing": true,
+   "gateway_timeouts": "defaults"
+  },
+  "note": "docs/TDD.md section 16 timing met (60 s warmup, >=180 s window, >=5 repetitions); still a single host, generator and gateway share the VM"
+ }
+}

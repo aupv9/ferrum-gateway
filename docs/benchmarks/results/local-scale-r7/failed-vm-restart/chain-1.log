@@ -1,0 +1,37 @@
+=== START a-h1-1k try=1 2026-12-07T02:59:46Z vm_uptime=106460.55
+=== END a-h1-1k try=1 rc=0 2026-12-07T04:20:02Z vm_uptime=111294.20 wall_minus_uptime=-16.6s
+/dev/disk2s5   482797652 364849112  70543124    84% 3583318 705431240    1%   /System/Volumes/Data
+SLEPT: discard a-h1-1k try=1
+=== START a-h1-1k try=2 2026-12-07T04:20:02Z vm_uptime=111294.31
+=== START b-h1-1m try=1 2026-12-07T04:20:54Z vm_uptime=111346.94
+=== END b-h1-1m try=1 rc=0 2026-12-07T05:01:18Z vm_uptime=113761.17 wall_minus_uptime=9.8s
+/dev/disk2s5   482797652 364907764  70483448    84% 3584548 704834480    1%   /System/Volumes/Data
+SLEPT: discard b-h1-1m try=1
+=== START b-h1-1m try=2 2026-12-07T05:01:18Z vm_uptime=113761.26
+=== END b-h1-1m try=2 rc=0 2026-12-07T05:41:16Z vm_uptime=116172.62 wall_minus_uptime=-13.4s
+/dev/disk2s5   482797652 364986000  71453792    84% 3584473 714537920    0%   /System/Volumes/Data
+=== START c-h2 try=1 2026-12-07T05:41:16Z vm_uptime=116172.69
+=== END c-h2 try=1 rc=0 2026-12-07T06:21:56Z vm_uptime=118587.28 wall_minus_uptime=25.4s
+/dev/disk2s5   482797652 365931504  69459708    85% 3584909 694597080    1%   /System/Volumes/Data
+SLEPT: discard c-h2 try=1
+=== START c-h2 try=2 2026-12-07T06:21:56Z vm_uptime=118587.40
+=== END c-h2 try=2 rc=1 2026-12-07T06:52:12Z vm_uptime= wall_minus_uptime=120403.4s
+/dev/disk2s5   482797652 365972600  69418612    85% 3585325 694186120    1%   /System/Volumes/Data
+SLEPT: discard c-h2 try=2
+=== START c-h2 try=3 2026-12-07T06:52:12Z vm_uptime=
+=== END c-h2 try=3 rc=1 2026-12-07T06:52:25Z vm_uptime= wall_minus_uptime=s
+/dev/disk2s5   482797652 366181520  70258272    84% 3585332 702582720    1%   /System/Volumes/Data
+FAILED rc=1 c-h2
+=== START d-routes try=1 2026-12-07T06:52:25Z vm_uptime=
+=== END d-routes try=1 rc=1 2026-12-07T06:52:30Z vm_uptime= wall_minus_uptime=s
+/dev/disk2s5   482797652 366182980  70256812    84% 3585337 702568120    1%   /System/Volumes/Data
+FAILED rc=1 d-routes
+=== START e-conns1000 try=1 2026-12-07T06:52:31Z vm_uptime=
+=== END e-conns1000 try=1 rc=1 2026-12-07T06:52:36Z vm_uptime= wall_minus_uptime=s
+/dev/disk2s5   482797652 366153196  70286596    84% 3585360 702865960    1%   /System/Volumes/Data
+FAILED rc=1 e-conns1000
+=== START f-100k-run1 try=1 2026-12-07T06:52:36Z vm_uptime=
+=== END f-100k-run1 try=1 rc=1 2026-12-07T06:52:41Z vm_uptime= wall_minus_uptime=s
+/dev/disk2s5   482797652 366149860  71338508    84% 3585382 713385080    1%   /System/Volumes/Data
+FAILED rc=1 f-100k-run1
+=== START f-100k-run2 try=1 2026-12-07T06:52:41Z vm_uptime=

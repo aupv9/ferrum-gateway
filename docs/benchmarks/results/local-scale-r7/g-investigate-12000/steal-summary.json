@@ -1,0 +1,114 @@
+{
+ "run1-tls-on": {
+  "samples": 106,
+  "seconds": 104,
+  "generator_cpus_0_1": {
+   "busy_pct_mean": 25.3,
+   "softirq_pct_mean": 3.7,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 44.4,
+   "cpu_seconds_over_95pct_busy": 0
+  },
+  "gateway_cpus_2_3": {
+   "busy_pct_mean": 29.1,
+   "softirq_pct_mean": 6.6,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 88.0,
+   "cpu_seconds_over_95pct_busy": 0
+  },
+  "upstream_cpus_4_5": {
+   "busy_pct_mean": 10.9,
+   "softirq_pct_mean": 2.2,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 28.9,
+   "cpu_seconds_over_95pct_busy": 0
+  }
+ },
+ "run2-tls-off": {
+  "samples": 106,
+  "seconds": 105,
+  "generator_cpus_0_1": {
+   "busy_pct_mean": 18.0,
+   "softirq_pct_mean": 3.0,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 38.5,
+   "cpu_seconds_over_95pct_busy": 0
+  },
+  "gateway_cpus_2_3": {
+   "busy_pct_mean": 23.7,
+   "softirq_pct_mean": 6.7,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 44.1,
+   "cpu_seconds_over_95pct_busy": 0
+  },
+  "upstream_cpus_4_5": {
+   "busy_pct_mean": 9.8,
+   "softirq_pct_mean": 2.1,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 21.6,
+   "cpu_seconds_over_95pct_busy": 0
+  }
+ },
+ "run3-tls-on": {
+  "samples": 106,
+  "seconds": 104,
+  "generator_cpus_0_1": {
+   "busy_pct_mean": 28.7,
+   "softirq_pct_mean": 4.1,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 49.0,
+   "cpu_seconds_over_95pct_busy": 0
+  },
+  "gateway_cpus_2_3": {
+   "busy_pct_mean": 28.6,
+   "softirq_pct_mean": 6.2,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 95.9,
+   "cpu_seconds_over_95pct_busy": 2
+  },
+  "upstream_cpus_4_5": {
+   "busy_pct_mean": 10.0,
+   "softirq_pct_mean": 1.9,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 25.3,
+   "cpu_seconds_over_95pct_busy": 0
+  }
+ },
+ "run4-tls-off": {
+  "samples": 106,
+  "seconds": 105,
+  "generator_cpus_0_1": {
+   "busy_pct_mean": 32.5,
+   "softirq_pct_mean": 4.8,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 100.0,
+   "cpu_seconds_over_95pct_busy": 1
+  },
+  "gateway_cpus_2_3": {
+   "busy_pct_mean": 37.3,
+   "softirq_pct_mean": 7.9,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 100.0,
+   "cpu_seconds_over_95pct_busy": 3
+  },
+  "upstream_cpus_4_5": {
+   "busy_pct_mean": 21.4,
+   "softirq_pct_mean": 2.9,
+   "steal_pct_mean": 0.0,
+   "steal_pct_worst_1s": 0.0,
+   "busy_pct_worst_1s": 66.0,
+   "cpu_seconds_over_95pct_busy": 0
+  }
+ }
+}

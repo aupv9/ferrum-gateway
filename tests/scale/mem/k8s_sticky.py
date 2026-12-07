@@ -12,7 +12,13 @@ Steps (events are JSON lines in <outdir>/events.jsonl; INDICATIVE, single macOS 
  4. restart (delete) the controller leader; the full per-route Accepted set must be identical afterwards
  5. endpoint change (scale be-a 1->2) must reach the data plane on an admitted route
  6. delete-and-recreate an established route (documented behaviour: it becomes a newcomer)
- 7. invalid route inside the prefix: an invalid newcomer created before a valid one must not consume the slot freed by a delete
+ 7. control: a cross-namespace duplicate host/path route is ACCEPTED in this version (round 6 finding; the router orders identical
+    host/path routes, it does not reject them), so it is not an invalid route
+ 8. (round 7) invalid routes: the translator rejects a route whose rule the real config validator rejects (here a header value with
+    non-ASCII text, which the CRD admits) with Accepted=False reason UnsupportedValue BEFORE it reaches the compiled config.
+    8a: waiting newcomers w-07000..w-07002 (the first two fill the cap exactly, w-07002 waits); an admitted route inside the kept prefix (r-00010, oldest) is edited to
+        be invalid: its two compiled slots must go to the waiting w-07002, not stay reserved; the invalid route reads UnsupportedValue
+    8b: an invalid NEW route at the full cap reads UnsupportedValue (not RouteLimitExceeded)
 """
 import json, subprocess, sys, time, hashlib, os, datetime
 
@@ -273,6 +279,53 @@ spec:
        counts=counts(), good_host_code=code(host(6000), ip))
     sh(["kubectl", "--context", CTX, "delete", "namespace", "zzx", "--wait=true"])
     kn("patch", "gateway", GW, "--type=merge", "-p", '{"spec":{"listeners":[{"name":"http","port":80,"protocol":"HTTP","allowedRoutes":{"namespaces":{"from":"Same"}}}]}}')
+    # 8. invalid routes (round 7)
+    kn("delete", "httproute", "good-06000", "a-00001", "--wait=true", "--ignore-not-found")
+    time.sleep(25)
+    ev("before_invalid_r7", counts=counts())
+
+    def bad_route(name, i):
+        return f"""apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {{name: {name}, namespace: {NS}, labels: {{ferrum-scale: "1"}}}}
+spec:
+  parentRefs: [{{name: {GW}}}]
+  hostnames: ["{gen_routes.host(i)}"]
+  rules:
+    - matches: [{{path: {{type: PathPrefix, value: {gen_routes.path(i)}}}}}]
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier: {{set: [{{name: X-Round7, value: "caf\\u00e9"}}]}}
+      backendRefs: [{{name: be-a, port: 8080}}]
+    - backendRefs: [{{name: be-a, port: 8080}}]
+"""
+
+    def cond_of(name):
+        o = json.loads(kn("get", "httproute", name, "-o", "json"))
+        return [(c["status"], c["reason"], c["message"][:160]) for p_ in o.get("status", {}).get("parents", [])
+                for c in p_["conditions"] if c["type"] == "Accepted"]
+    # 8a. two waiters (2 rules each = 2 compiled), then r-00010 (admitted, oldest prefix) is edited to an invalid rule
+    sh(apply, inp=gen("w", 7000, 3), check=True)  # base is 4998 routes: w-07000/07001 fill the cap exactly, w-07002 waits
+    time.sleep(25)
+    pre = counts()
+    h10, hw0, hw1 = host(10), host(7000), host(7002)
+    before = {"r-00010": code(h10, ip), "w-07000": code(hw0, ip), "w-07002": code(hw1, ip)}
+    sh(apply, inp=bad_route("r-00010", 10), check=True)
+    wait(lambda: routes().get("r-00010", ("",))[1] == "UnsupportedValue", 60, 1)
+    wait(lambda: routes().get("w-07002", ("",))[0] == "True", 60, 1)
+    time.sleep(20)
+    rt = routes()
+    ev("invalid_in_prefix", counts_before=pre, counts_after=counts(), r_00010=cond_of("r-00010"), host_codes_before=before,
+       host_codes_after={"r-00010": code(h10, ip), "w-07000": code(hw0, ip), "w-07002": code(hw1, ip)},
+       w_07000=rt["w-07000"][:2], w_07001=rt["w-07001"][:2], w_07002=rt["w-07002"][:2], secret=secret_rev()[0])
+    # 8b. an invalid new route while the Gateway is full
+    sh(apply, inp=bad_route("inv-r7", 7003), check=True)
+    time.sleep(25)
+    ev("invalid_newcomer_at_full_cap", inv_r7=cond_of("inv-r7"), counts=counts(), secret=secret_rev()[0])
+    kn("delete", "httproute", "inv-r7", "w-07000", "w-07001", "w-07002", "--wait=true", "--ignore-not-found")
+    sh(apply, inp=gen("r", 10, 1), check=True)  # r-00010 valid again (it is a newcomer now, documented)
+    time.sleep(20)
+    ev("restored", r_00010=cond_of("r-00010"), counts=counts())
     sample("final")
     ev("end")
 

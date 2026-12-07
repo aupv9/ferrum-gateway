@@ -1,0 +1,3 @@
+end_wall 2026-12-07T09:10:49Z host: 16:10  up 32 days,  5:56, 1 user, load averages: 5.02 4.73 4.39
+Now drawing from 'Battery Power'
+ -InternalBattery-0 (id=6488163)	36%; discharging; 1:13 remaining present: true

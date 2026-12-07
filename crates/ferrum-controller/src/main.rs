@@ -182,9 +182,6 @@ async fn run(cfg: Config) -> Result<(), String> {
         metrics.clone(),
         cfg.controller_name.clone(),
     ));
-    if let Some(r) = &cfg.data_plane_resources {
-        ferrum_controller::provision::set_data_plane_resources(r.clone());
-    }
     let opts = Options {
         controller_name: cfg.controller_name.clone(),
         supported_features: cfg.supported_features.clone(),
@@ -202,6 +199,7 @@ async fn run(cfg: Config) -> Result<(), String> {
             image: cfg.data_plane_image.clone(),
             replicas: cfg.default_replicas,
             service_type: cfg.service_type.clone(),
+            data_plane_resources: cfg.data_plane_resources.clone(),
         },
         metrics.clone(),
     )

@@ -1,0 +1,19 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 2K of event 'task-clock:ppp'
+# Event count (approx.): 5843687328
+#
+# Overhead  Command        
+# ........  ...............
+#
+    97.36%  ferrum-l0      
+     2.47%  ferrum-access-l
+     0.17%  Timer thread   
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

@@ -1,6 +1,6 @@
 use std::{
     io::{self, Write},
-    sync::mpsc::{self, SyncSender},
+    sync::mpsc::{self, Receiver, SyncSender},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -10,6 +10,13 @@ use serde::Serialize;
 use crate::{Metrics, safe_id};
 
 const LOG_QUEUE_CAPACITY: usize = 1024;
+/// How long the writer lets lines pile up behind the first one before it writes them together.
+/// While the writer sleeps instead of waiting on the queue, a sender needs no wake-up, so the
+/// request path pays neither the futex wake nor (on the writer side) one `write(2)` per request
+/// (F-045). A line reaches stderr at most this long after the request finished.
+const LOG_COALESCE: Duration = Duration::from_millis(2);
+/// Upper bound of one batched write, so a burst cannot grow a single buffer without limit.
+const LOG_BATCH_MAX_BYTES: usize = 64 * 1024;
 
 /// Fixed error categories keep exception details and request data out of access logs.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -83,6 +90,50 @@ impl AccessLog<'_> {
     }
 }
 
+/// Writer loop of the access log: take a line, give the senders `coalesce` to queue more behind
+/// it, then write everything queued (up to [`LOG_BATCH_MAX_BYTES`]) with as few writes as the
+/// output allows. Order is the queue order. `dropped` is called once per line that the output
+/// failed to take; a line cut by a failing write counts as dropped. Returns when every sender is
+/// gone and the queue is empty, so nothing queued before the close is lost.
+fn write_batches(
+    receiver: &Receiver<Vec<u8>>,
+    mut output: impl Write,
+    coalesce: Duration,
+    mut dropped: impl FnMut(),
+) {
+    let mut backlog = false;
+    while let Ok(first) = receiver.recv() {
+        let mut batch = first;
+        let mut ends = vec![batch.len()];
+        // Coalesce only after the queue ran dry. Behind a full batch the next lines are already
+        // queued, and sleeping there would cap the writer at one batch per `coalesce` and drop
+        // lines at high request rates.
+        if !backlog {
+            thread::sleep(coalesce);
+        }
+        while batch.len() < LOG_BATCH_MAX_BYTES {
+            let Ok(line) = receiver.try_recv() else {
+                break;
+            };
+            batch.extend_from_slice(&line);
+            ends.push(batch.len());
+        }
+        backlog = batch.len() >= LOG_BATCH_MAX_BYTES;
+        let mut written = 0;
+        while written < batch.len() {
+            match output.write(&batch[written..]) {
+                Ok(0) => break,
+                Ok(n) => written += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        for _ in ends.iter().filter(|&&end| end > written) {
+            dropped();
+        }
+    }
+}
+
 /// Writes access logs from one bounded queue so workers never wait on stderr.
 #[derive(Clone)]
 pub struct AccessLogger {
@@ -98,12 +149,9 @@ impl AccessLogger {
         thread::Builder::new()
             .name("ferrum-access-log".into())
             .spawn(move || {
-                let mut output = io::stderr();
-                for line in receiver {
-                    if output.write_all(&line).is_err() {
-                        writer_metrics.record_dropped_access_log();
-                    }
-                }
+                write_batches(&receiver, io::stderr(), LOG_COALESCE, || {
+                    writer_metrics.record_dropped_access_log();
+                });
             })?;
         Ok(Self {
             sender,
@@ -187,6 +235,149 @@ mod tests {
                 .render_prometheus()
                 .contains("access_log_dropped_total 2\n")
         );
+    }
+
+    /// Output that records every `write` call separately.
+    struct CallLog(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+
+    impl Write for CallLog {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // F-045: the writer groups queued lines into few writes and loses none and reorders none.
+    #[test]
+    fn f045_access_log_writer_batches_lines_in_order_and_flushes_on_close() {
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(256);
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        for i in 0..200 {
+            sender.send(format!("line {i}\n").into_bytes()).unwrap();
+        }
+        drop(sender);
+        let mut dropped = 0;
+        write_batches(
+            &receiver,
+            CallLog(calls.clone()),
+            Duration::from_millis(1),
+            || dropped += 1,
+        );
+        let calls = calls.lock().unwrap();
+        let all: Vec<u8> = calls.iter().flatten().copied().collect();
+        let expected: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(String::from_utf8(all).unwrap(), expected);
+        assert_eq!(dropped, 0);
+        assert!(
+            calls.len() < 20,
+            "200 queued lines must not cost one write each, got {} writes",
+            calls.len()
+        );
+    }
+
+    // F-045 (review R7-6): many concurrent producers through a small queue (back-pressure
+    // included): every line arrives exactly once, whole, and in each producer's own order.
+    #[test]
+    fn f045_access_log_writer_keeps_every_line_whole_under_concurrent_producers() {
+        const PRODUCERS: usize = 8;
+        const LINES: usize = 500;
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(64);
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_calls = calls.clone();
+        let writer = thread::spawn(move || {
+            let mut dropped = 0;
+            write_batches(
+                &receiver,
+                CallLog(writer_calls),
+                Duration::from_millis(1),
+                || dropped += 1,
+            );
+            dropped
+        });
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|p| {
+                let sender = sender.clone();
+                thread::spawn(move || {
+                    for i in 0..LINES {
+                        sender
+                            .send(format!("{{\"p\":{p},\"i\":{i}}}\n").into_bytes())
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        drop(sender);
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        assert_eq!(writer.join().unwrap(), 0);
+        let all: Vec<u8> = calls.lock().unwrap().iter().flatten().copied().collect();
+        let text = String::from_utf8(all).unwrap();
+        let mut next = [0usize; PRODUCERS];
+        let mut total = 0;
+        for line in text.lines() {
+            let value: serde_json::Value = serde_json::from_str(line).expect("whole JSON line");
+            let p = usize::try_from(value["p"].as_u64().unwrap()).unwrap();
+            let i = usize::try_from(value["i"].as_u64().unwrap()).unwrap();
+            assert_eq!(i, next[p], "producer {p} lines out of order or missing");
+            next[p] += 1;
+            total += 1;
+        }
+        assert_eq!(total, PRODUCERS * LINES);
+    }
+
+    // F-045 (lead review): with a backlog the writer drains full batches back to back. Sleeping
+    // `coalesce` before every batch would cap it at one 64 KiB batch per `coalesce` (about
+    // 100k lines/s at 2 ms) and drop access-log lines above that rate.
+    #[test]
+    fn f045_access_log_writer_drains_a_backlog_without_sleeping_per_batch() {
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(4096);
+        let mut line = vec![b'x'; 1023];
+        line.push(b'\n');
+        for _ in 0..4000 {
+            sender.send(line.clone()).unwrap();
+        }
+        drop(sender);
+        let mut dropped = 0;
+        let start = std::time::Instant::now();
+        // about 62 full batches: sleeping 100 ms before each would take over 6 s
+        write_batches(&receiver, io::sink(), Duration::from_millis(100), || {
+            dropped += 1;
+        });
+        let elapsed = start.elapsed();
+        assert_eq!(dropped, 0);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a queued backlog must not wait `coalesce` per batch, took {elapsed:?}"
+        );
+    }
+
+    // F-045: a failing output counts every line it did not take, as the per-line writer did.
+    #[test]
+    fn f045_access_log_writer_counts_each_line_a_failing_output_refuses() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(8);
+        for _ in 0..5 {
+            sender.send(b"x\n".to_vec()).unwrap();
+        }
+        drop(sender);
+        let mut dropped = 0;
+        write_batches(&receiver, Broken, Duration::from_millis(1), || {
+            dropped += 1;
+        });
+        assert_eq!(dropped, 5);
     }
 
     // F-030: the access log carries the owning tenant only when the route has one.

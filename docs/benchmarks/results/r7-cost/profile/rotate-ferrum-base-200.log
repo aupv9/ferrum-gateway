@@ -1,0 +1,2 @@
+[ perf record: Woken up 6 times to write data ]
+[ perf record: Captured and wrote 1.310 MB /tmp/p.data (3512 samples) ]

@@ -1,0 +1,20 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 2K of event 'task-clock:ppp'
+# Event count (approx.): 5450901760
+#
+# Overhead  Shared Object    
+# ........  .................
+#
+    47.06%  [kernel.kallsyms]
+    43.31%  ferrum           
+     7.32%  libc.so.6        
+     2.17%  [vdso]           
+     0.15%  libm.so.6        
+
+
+#
+# (Cannot load tips.txt file, please install perf!)

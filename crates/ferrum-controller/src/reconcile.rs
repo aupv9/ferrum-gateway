@@ -85,6 +85,9 @@ pub struct Settings {
     pub image: String,
     pub replicas: i32,
     pub service_type: String,
+    /// Operator-configured data-plane resources (`--data-plane-resources`, already validated by
+    /// `provision::parse_data_plane_resources`); `None` = the built-in default.
+    pub data_plane_resources: Option<Value>,
 }
 
 #[derive(Default)]
@@ -119,6 +122,10 @@ enum SecretSync {
     Invalid {
         message: String,
         routes: BTreeSet<ObjectKey>,
+        /// Route objects of the Gateway that are not in the last published Secret (so not served):
+        /// their status must not read `Accepted=True` while the config is not published
+        /// (review finding 15.7 #5). Filled in by `sync_secret`.
+        unpublished: BTreeSet<ObjectKey>,
     },
 }
 
@@ -133,14 +140,21 @@ struct Selected {
 struct Established<'a> {
     gw: &'a ObjectKey,
     config: Option<&'a ferrum_model::Config>,
+    /// The Gateway's config Secret as read for this pass (decoded only if an overflow needs it).
+    published: Option<&'a Value>,
     cell: OnceCell<BTreeSet<ObjectKey>>,
 }
 
 impl<'a> Established<'a> {
-    fn lazy(gw: &'a ObjectKey, config: &'a ferrum_model::Config) -> Self {
+    fn lazy(
+        gw: &'a ObjectKey,
+        config: &'a ferrum_model::Config,
+        published: Option<&'a Value>,
+    ) -> Self {
         Self {
             gw,
             config: Some(config),
+            published,
             cell: OnceCell::new(),
         }
     }
@@ -152,13 +166,14 @@ impl<'a> Established<'a> {
         Self {
             gw,
             config: None,
+            published: None,
             cell,
         }
     }
 
     fn get(&self, rec: &Reconciler) -> &BTreeSet<ObjectKey> {
         self.cell.get_or_init(|| match self.config {
-            Some(c) => rec.established(self.gw, c),
+            Some(c) => rec.established(self.gw, c, self.published),
             None => BTreeSet::new(),
         })
     }
@@ -188,6 +203,9 @@ pub const REASON_ROUTE_LIMIT: &str = "RouteLimitExceeded";
 struct Excl {
     reason: &'static str,
     message: String,
+    /// Rewrite only parents that currently read `Accepted=True` (a parent that is rejected for
+    /// its own reason keeps that reason).
+    only_accepted: bool,
 }
 
 impl Excl {
@@ -195,6 +213,18 @@ impl Excl {
         Self {
             reason: "UnsupportedValue",
             message: format!("the route makes the Gateway configuration invalid: {why}"),
+            only_accepted: false,
+        }
+    }
+    /// A route that is not in the last published Secret while the current config cannot be
+    /// published and no route is to blame (review finding 15.7 #5).
+    fn unpublished(why: &str) -> Self {
+        Self {
+            reason: "Pending",
+            message: format!(
+                "the route is not part of the last published revision and the current Gateway configuration is invalid and was not published: {why}"
+            ),
+            only_accepted: true,
         }
     }
     fn over_limit(limit: String) -> Self {
@@ -203,6 +233,7 @@ impl Excl {
             message: format!(
                 "the Gateway is at its {limit}; this route was left out because routes are kept oldest first (creationTimestamp, then namespace/name); it is published again when room frees up"
             ),
+            only_accepted: false,
         }
     }
 }
@@ -374,8 +405,26 @@ impl Reconciler {
     /// after a restart or leader change, those whose own status holds an `Accepted=True` entry of
     /// this controller for `gw`. Both are durable or derived from durable state: left-out routes
     /// are always written `Accepted=False`, so the status set equals the published set.
-    fn established(&self, gw: &ObjectKey, config: &ferrum_model::Config) -> BTreeSet<ObjectKey> {
+    ///
+    /// A third source covers the window between the Secret publish and the status write (a
+    /// leader change inside it, review finding 15.7 #4): when this process has no memory of the
+    /// Gateway (`admitted` empty: restart or new leader), the route objects present in the
+    /// currently published config Secret also count, matched by namespace/name only because the
+    /// compiled config carries no uid. The weaker identity is accepted for exactly this case: a
+    /// route deleted and recreated under the same name inside that window keeps the slot of its
+    /// predecessor until the next recompute, which is bounded and cannot exceed the caps.
+    fn established(
+        &self,
+        gw: &ObjectKey,
+        config: &ferrum_model::Config,
+        published: Option<&Value>,
+    ) -> BTreeSet<ObjectKey> {
         let mem = self.with_state(gw, |s| s.admitted.clone());
+        let in_secret = if mem.is_empty() {
+            published_route_keys(published)
+        } else {
+            BTreeSet::new()
+        };
         let controller = &self.writer.controller;
         let mut out = BTreeSet::new();
         let mut seen: BTreeSet<ObjectKey> = BTreeSet::new();
@@ -392,6 +441,7 @@ impl Reconciler {
             let origin = grpc_origin(&k);
             let ns = origin.as_ref().map_or(&k.namespace, |o| &o.namespace);
             if mem.contains(&fingerprint(&k, &uid))
+                || in_secret.contains(&k)
                 || status::status_admits(&self.route_status_json(&k), ns, gw, controller)
             {
                 out.insert(k);
@@ -559,8 +609,9 @@ impl Reconciler {
         gw: &ObjectKey,
         raw: &ferrum_model::Config,
         assets: &[ferrum_k8s_contract::Asset],
+        published: Option<&Value>,
     ) -> Result<Result<Selected, SecretSync>, ReconcileError> {
-        let est = Established::lazy(gw, raw);
+        let est = Established::lazy(gw, raw, published);
         let mut base: Cow<'_, ferrum_model::Config> = Cow::Borrowed(raw);
         let mut invalid_all: BTreeMap<ObjectKey, Excl> = BTreeMap::new();
         let mut round = 0usize;
@@ -581,6 +632,7 @@ impl Reconciler {
                             inv.message
                         ),
                         routes: inv.routes,
+                        unpublished: BTreeSet::new(),
                     }));
                 }
             };
@@ -606,6 +658,7 @@ impl Reconciler {
                 return Ok(Err(SecretSync::Invalid {
                     message,
                     routes: BTreeSet::new(),
+                    unpublished: BTreeSet::new(),
                 }));
             }
         };
@@ -840,16 +893,24 @@ impl Reconciler {
             });
         }
 
-        let objs = provision::build(&Spec {
-            gw,
-            gw_uid: uid,
-            image: &self.settings.image,
-            replicas: self.settings.replicas,
-            service_type: &self.settings.service_type,
-            listener_hash: &outcome.listener_hash,
-            ports: &outcome.service_ports,
-            infra: &outcome.infrastructure,
-        });
+        let resources = self
+            .settings
+            .data_plane_resources
+            .clone()
+            .unwrap_or_else(provision::default_data_plane_resources);
+        let objs = provision::build_with_resources(
+            &Spec {
+                gw,
+                gw_uid: uid,
+                image: &self.settings.image,
+                replicas: self.settings.replicas,
+                service_type: &self.settings.service_type,
+                listener_hash: &outcome.listener_hash,
+                ports: &outcome.service_ports,
+                infra: &outcome.infrastructure,
+            },
+            &resources,
+        );
         let Objects { names, .. } = &objs;
 
         self.apply_owned(
@@ -901,15 +962,22 @@ impl Reconciler {
                 excluded_routes = excluded;
                 revision
             }
-            SecretSync::Invalid { message, routes } => {
+            SecretSync::Invalid {
+                message,
+                routes,
+                unpublished,
+            } => {
                 let reason = sanitize_message(&message, 256);
+                let mut invalid_routes: BTreeMap<ObjectKey, Excl> = unpublished
+                    .into_iter()
+                    .map(|r| (r, Excl::unpublished(&reason)))
+                    .collect();
+                // attributable routes keep the stronger, route-specific reason
+                invalid_routes.extend(routes.into_iter().map(|r| (r, Excl::invalid(&reason))));
                 return Ok(Provisioned {
                     programmed: programmed(false, "Invalid", message),
                     address: None,
-                    invalid_routes: routes
-                        .into_iter()
-                        .map(|r| (r, Excl::invalid(&reason)))
-                        .collect(),
+                    invalid_routes,
                 });
             }
         };
@@ -1078,13 +1146,28 @@ impl Reconciler {
         // they cannot apply. A route that makes the config invalid is left out (it gets
         // Accepted=False) so the other tenants' changes keep flowing; an error that cannot be
         // attributed to a route keeps the last good Secret serving.
+        // The published Secret is read first (the same single GET as before, only earlier): the
+        // sticky admission set and the status of unpublished routes both depend on it.
+        let existing = self
+            .api
+            .get(Kind::Secret, Some(&gw.namespace), &names.config_secret)
+            .await?;
         let Selected {
             config,
             excluded,
             admitted,
-        } = match self.select_routes(gw, &outcome.config, &outcome.assets)? {
+        } = match self.select_routes(gw, &outcome.config, &outcome.assets, existing.as_ref())? {
             Ok(v) => v,
-            Err(invalid) => return Ok(invalid),
+            Err(SecretSync::Invalid {
+                message, routes, ..
+            }) => {
+                return Ok(SecretSync::Invalid {
+                    message,
+                    routes,
+                    unpublished: unpublished_routes(outcome, existing.as_ref()),
+                });
+            }
+            Err(other) => return Ok(other),
         };
         if !excluded.is_empty() {
             tracing::warn!(
@@ -1097,10 +1180,6 @@ impl Reconciler {
             .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
         let dig = digest(&config_json, &outcome.assets);
 
-        let existing = self
-            .api
-            .get(Kind::Secret, Some(&gw.namespace), &names.config_secret)
-            .await?;
         let mut prev_revision = 0u64;
         let mut cur_rv: Option<String> = None;
         if let Some(v) = &existing {
@@ -1167,6 +1246,7 @@ impl Reconciler {
                         "compiled configuration is too large to distribute ({what} exceeds {limit} bytes)"
                     ),
                     routes: BTreeSet::new(),
+                    unpublished: unpublished_routes(outcome, existing.as_ref()),
                 });
             }
             Err(e) => {
@@ -1333,6 +1413,32 @@ impl Reconciler {
     }
 }
 
+/// The route objects present in the config of a published config Secret (`None` or an
+/// undecodable Secret: none). Bounded by the Secret size cap; used only when needed.
+fn published_route_keys(secret: Option<&Value>) -> BTreeSet<ObjectKey> {
+    let Some(v) = secret else {
+        return BTreeSet::new();
+    };
+    let Ok(d) = decode_secret(&raw_data(v)) else {
+        return BTreeSet::new();
+    };
+    let Ok(cfg) = serde_json::from_slice::<ferrum_model::Config>(&d.config_json) else {
+        return BTreeSet::new();
+    };
+    cfg.routes.iter().filter_map(validate::route_key).collect()
+}
+
+/// Route objects of this reconcile that are not in the published Secret.
+fn unpublished_routes(outcome: &GatewayOutcome, secret: Option<&Value>) -> BTreeSet<ObjectKey> {
+    let published = published_route_keys(secret);
+    outcome
+        .routes
+        .iter()
+        .map(|r| r.route.clone())
+        .filter(|k| !published.contains(k))
+        .collect()
+}
+
 /// Key of the GRPCRoute behind a lowered route key (`None` for an HTTPRoute key).
 fn grpc_origin(key: &ObjectKey) -> Option<ObjectKey> {
     let name = key
@@ -1422,6 +1528,14 @@ fn mark_invalid_routes<'a>(
             continue;
         };
         for p in &mut r.parents {
+            if ex.only_accepted
+                && !p
+                    .conditions
+                    .iter()
+                    .any(|c| c.type_ == "Accepted" && c.status)
+            {
+                continue;
+            }
             p.conditions.retain(|c| c.type_ != "Accepted");
             p.conditions.insert(
                 0,
@@ -1636,6 +1750,7 @@ mod tests {
                 image: "ferrum:test".into(),
                 replicas: 2,
                 service_type: "ClusterIP".into(),
+                data_plane_resources: None,
             },
             metrics,
         );
@@ -3451,6 +3566,126 @@ mod tests {
         assert_eq!(h.api.count("replace", Kind::Secret), 0, "no reshuffle");
         assert_eq!(published_objects(&h), kept);
         assert_eq!(accepted_of(&h, "bigold")["reason"], REASON_ROUTE_LIMIT);
+    }
+
+    /// The published Secret is durable; the route status may not be written yet (a leader change
+    /// between the Secret publish and the status write, review finding 15.7 #4).
+    fn blank_status(h: &mut H, names: &[&str]) {
+        for n in names {
+            h.api.put(
+                Kind::HttpRoute,
+                Some(NS),
+                n,
+                json!({"metadata": {"namespace": NS, "generation": 1}, "spec": {}, "status": {"parents": []}}),
+            );
+        }
+        resync(h);
+    }
+
+    #[tokio::test]
+    async fn f044_leader_change_before_status_write_keeps_the_published_routes() {
+        let mut h = published_overflow().await;
+        // the old leader published the Secret but died before writing any route status
+        blank_status(&mut h, &["bulk", "a", "b"]);
+        seed_route_at(&mut h, "old", "2025-12-31T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("old".into());
+            p.cfg_routes.extend(bulk_routes("old", 1));
+        });
+        forget_in_memory_state(&h);
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0, "no reshuffle");
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into(),
+            "an older newcomer must not evict a published route"
+        );
+        assert_eq!(accepted_of(&h, "old")["reason"], REASON_ROUTE_LIMIT);
+        assert_eq!(accepted_of(&h, "b")["status"], "True");
+    }
+
+    #[tokio::test]
+    async fn f044_published_route_recreated_while_the_leader_runs_is_still_a_newcomer() {
+        // the published-Secret fallback applies only to a process with no memory of the Gateway:
+        // with memory, identity stays namespace/name + uid (F-036)
+        let mut h = published_overflow().await;
+        h.api.put(
+            Kind::HttpRoute,
+            Some(NS),
+            "a",
+            json!({"metadata": {"namespace": NS, "generation": 1}, "spec": {}, "status": {"parents": []}}),
+        );
+        seed_route_uid(&mut h, "a", "2026-01-06T00:00:00Z", "uid-a-recreated");
+        set_plan(&h, |p| p.ep = 9);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("reconcile");
+        echo(&mut h);
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "b", "c"].map(String::from).into()
+        );
+    }
+
+    #[tokio::test]
+    async fn f044_unattributable_invalid_config_at_the_cap_leaves_no_accepted_true_on_unpublished_routes()
+     {
+        let mut h = published_overflow().await;
+        assert_eq!(accepted_of(&h, "c")["reason"], REASON_ROUTE_LIMIT);
+        set_plan(&h, |p| p.dup_listener = true);
+        h.api.clear_calls();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("status");
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        // "c" is not in the last good Secret: it must not read Accepted=True
+        assert_eq!(accepted_of(&h, "c")["status"], "False");
+        // the published routes keep serving and keep Accepted=True
+        for n in ["bulk", "a", "b"] {
+            assert_eq!(accepted_of(&h, n)["status"], "True", "{n}");
+        }
+        // once the config is valid again nothing was reshuffled by the interim status
+        set_plan(&h, |p| p.dup_listener = false);
+        seed_route_at(&mut h, "old", "2025-12-31T00:00:00Z");
+        set_plan(&h, |p| {
+            p.routes.push("old".into());
+            p.cfg_routes.extend(bulk_routes("old", 1));
+        });
+        resync(&mut h);
+        forget_in_memory_state(&h);
+        h.rec
+            .reconcile_gateway(&gw_key())
+            .await
+            .expect("valid again");
+        assert_eq!(
+            published_objects(&h),
+            ["bulk", "a", "b"].map(String::from).into()
+        );
+    }
+
+    #[tokio::test]
+    async fn fr16_configured_data_plane_resources_reach_the_deployment_via_settings() {
+        let mut h = start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("default");
+        let dep = h
+            .api
+            .peek(Kind::Deployment, Some(NS), &h.names.deployment)
+            .unwrap_or_default();
+        assert_eq!(
+            dep["spec"]["template"]["spec"]["containers"][0]["resources"],
+            provision::default_data_plane_resources()
+        );
+        h.rec.settings.data_plane_resources =
+            Some(json!({"requests": {"cpu": "50m", "memory": "128Mi"}}));
+        h.rec
+            .reconcile_gateway(&gw_key())
+            .await
+            .expect("configured");
+        let dep = h
+            .api
+            .peek(Kind::Deployment, Some(NS), &h.names.deployment)
+            .unwrap_or_default();
+        assert_eq!(
+            dep["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["cpu"],
+            "50m"
+        );
     }
 
     // ---- hot-spot timing harness (run manually, see docs/benchmarks/k8s-scale.md) ---------

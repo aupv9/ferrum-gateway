@@ -1,0 +1,2 @@
+a-h1-1k try=1 rc=0 wall0=1796612385 wall1=1796617202 up0=106460.55 up1=111294.20 gap=-16.6
+note: wall_minus_uptime=-16.6 s means the VM clock ran 16.6 s FAST over 80 min (drift); the host did not sleep (caffeinate held, no sleep in pmset). The first chain script wrongly used |gap|>5 and discarded this step; the data were restored. Rule corrected to one-sided (wall - uptime > 5 s).

@@ -1,0 +1,18 @@
+fa6bdb21b105eb4ad5844d821b748d3fb9024e48
+ M Cargo.lock
+ M crates/ferrum-controller/src/main.rs
+ M crates/ferrum-controller/src/provision.rs
+ M crates/ferrum-controller/src/reconcile.rs
+ M crates/ferrum-telemetry/src/access.rs
+ M docs/ACCEPTANCE.md
+ M docs/ROADMAP.md
+ M docs/benchmarks/k8s-scale.md
+ M docs/benchmarks/local-scale.md
+ M docs/v0.3-kubernetes-design.md
+ M tests/linux/run.sh
+ M tests/scale/Dockerfile
+ M tests/scale/common.py
+ M tests/scale/loadgen.py
+ M tests/scale/mem/k8s_sticky.py
+ M tests/scale/scale.py
+ M tests/scale/summary.py

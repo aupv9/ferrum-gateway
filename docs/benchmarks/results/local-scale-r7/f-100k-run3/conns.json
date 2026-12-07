@@ -1,0 +1,728 @@
+{
+ "scenario": "conns",
+ "label": "INDICATIVE, NON-AUTHORITATIVE: single macOS laptop, colima Linux VM, load generator, gateway and upstream are containers on the same VM (docker bridge). Not a dedicated-host benchmark and not comparable to any NGINX or production result.",
+ "binary_sha256": "e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6",
+ "meta": {
+  "label": "INDICATIVE, NON-AUTHORITATIVE: single macOS laptop, colima Linux VM, load generator, gateway and upstream are containers on the same VM (docker bridge). Not a dedicated-host benchmark and not comparable to any NGINX or production result.",
+  "utc": "2026-12-07T09:02:16+00:00",
+  "command": "/Users/auphan/ferrum-gateway/tests/scale/scale.py conns --levels 100000 --rate 5000 --hold 60 --out docs/benchmarks/results/local-scale-r7/f-100k-run3",
+  "git_head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+  "git_dirty_paths": "M crates/ferrum-controller/src/main.rs\n M crates/ferrum-controller/src/provision.rs\n M crates/ferrum-controller/src/reconcile.rs\n M crates/ferrum-telemetry/src/access.rs",
+  "harness_git": {
+   "head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+   "dirty": true,
+   "dirty_paths": [
+    "M crates/ferrum-controller/src/main.rs",
+    " M crates/ferrum-controller/src/provision.rs",
+    " M crates/ferrum-controller/src/reconcile.rs",
+    " M crates/ferrum-telemetry/src/access.rs",
+    " M tests/linux/run.sh",
+    " M tests/scale/Dockerfile",
+    " M tests/scale/common.py",
+    " M tests/scale/loadgen.py",
+    " M tests/scale/mem/k8s_sticky.py",
+    " M tests/scale/scale.py",
+    " M tests/scale/summary.py",
+    "?? tests/scale/test_harness.py"
+   ]
+  },
+  "nginx_conf_sha256": "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847",
+  "nginx_version": "nginx version: nginx/1.27.5",
+  "python3_h2": "4.2.0-1",
+  "build_info": "binary from image ferrum-gateway:dev (sha256:14a5418688b228e0f190e4e8f1bdb55395f4428fe3882a12df2ecec41b2541be); source commit NOT implied",
+  "binary_sha256": "e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6",
+  "binary_path": "/opt/ferrum/ferrum",
+  "harness_sha256": {
+   "scale.py": "c985e945aa970a08450cfee4b52f31030447c4e063697bd704493f5944fccec0",
+   "loadgen.py": "a063749137929abdf1625db5e479f87dca0723bac5f401938d7b4ae676cba2f7",
+   "common.py": "04b13dfbbf9369bb20aff324f44b444161d94313e5fba28f37b9b1896f675c88",
+   "gwlocal.py": "42ba5b9d793e2cee140833a1649468ea0060fae14b2f2355f4d2ff59dc54abe5",
+   "summary.py": "ed71a1f50a4c01561cfe64b67ec23c3c9c39dfa2f9cd6d93809a580621a25778"
+  },
+  "ferrum_version": "ferrum 0.1.0",
+  "host": {
+   "model": "Apple M4",
+   "ncpu": "10",
+   "mem_bytes": "25769803776",
+   "macos": "15.3.1"
+  },
+  "vm": {
+   "docker_info": "ncpu=6 mem=12513595392 kernel=6.8.0-117-generic os=Ubuntu 24.04.4 LTS server=29.10.1",
+   "uname_gw": "Linux a984fc931cfb 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Thu May  7 17:26:37 UTC 2026 aarch64 GNU/Linux"
+  },
+  "containers": {
+   "ferrum-scale-gw": {
+    "cpuset": "2,3",
+    "memory_bytes": 4294967296,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": {
+     "net.core.somaxconn": "65535",
+     "net.ipv4.ip_local_port_range": "1024 65535"
+    },
+    "network_mode": "ferrum-scale-net"
+   },
+   "ferrum-scale-lg": {
+    "cpuset": "0,1",
+    "memory_bytes": 6442450944,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": {
+     "net.core.somaxconn": "65535",
+     "net.ipv4.ip_local_port_range": "1024 65535"
+    },
+    "network_mode": "ferrum-scale-net"
+   },
+   "ferrum-scale-up": {
+    "cpuset": "4,5",
+    "memory_bytes": 1073741824,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": null,
+    "network_mode": "ferrum-scale-net"
+   }
+  },
+  "in_gw": {
+   "ulimit_n": "1048576",
+   "port_range": "1024\t65535",
+   "somaxconn": "65535",
+   "nf_conntrack_max": "262144",
+   "nproc": "2"
+  },
+  "in_lg": {
+   "nproc": "2",
+   "python": "Python 3.13.5"
+  },
+  "topology": "load generator / gateway / nginx upstream in three containers on one docker bridge network, CPU-pinned to disjoint cpusets (see containers.*.cpuset); lg_netns=bridge"
+ },
+ "result": {
+  "levels": [
+   {
+    "level": 100000,
+    "rep": 1,
+    "ports": [
+     8081,
+     8082,
+     8083,
+     8084
+    ],
+    "gateway_idle_before": {
+     "hwm_kib": 31704,
+     "rss_kib": 31704,
+     "threads": 12,
+     "fds": 46,
+     "jiffies": 13,
+     "ss": "Total: 11 TCP:   268 (estab 0, closed 262, orphaned 0, timewait 1)"
+    },
+    "gateway_samples": [
+     {
+      "hwm_kib": 1054868,
+      "rss_kib": 1054868,
+      "threads": 12,
+      "fds": 42287,
+      "jiffies": 499,
+      "ss": "Total: 42430 TCP:   85110 (estab 42419, closed 42685, orphaned 0, timewait 1)",
+      "t": 10.5
+     },
+     {
+      "hwm_kib": 2154156,
+      "rss_kib": 2154156,
+      "threads": 12,
+      "fds": 84241,
+      "jiffies": 1252,
+      "ss": "Total: 84237 TCP:   168726 (estab 84226, closed 84494, orphaned 0, timewait 1)",
+      "t": 20.7
+     },
+     {
+      "hwm_kib": 2612352,
+      "rss_kib": 2611744,
+      "threads": 12,
+      "fds": 101641,
+      "jiffies": 2068,
+      "ss": "Total: 101606 TCP:   203463 (estab 101595, closed 101862, orphaned 0, timewait 1)",
+      "t": 31.0
+     },
+     {
+      "hwm_kib": 2616352,
+      "rss_kib": 2613152,
+      "threads": 12,
+      "fds": 101641,
+      "jiffies": 2862,
+      "ss": "Total: 101606 TCP:   203464 (estab 101595, closed 101863, orphaned 0, timewait 1)",
+      "t": 41.2
+     },
+     {
+      "hwm_kib": 2616352,
+      "rss_kib": 2615300,
+      "threads": 12,
+      "fds": 101641,
+      "jiffies": 3456,
+      "ss": "Total: 101606 TCP:   203459 (estab 101595, closed 101858, orphaned 0, timewait 1)",
+      "t": 51.5
+     },
+     {
+      "hwm_kib": 2617632,
+      "rss_kib": 2613620,
+      "threads": 12,
+      "fds": 101641,
+      "jiffies": 4102,
+      "ss": "Total: 101606 TCP:   203457 (estab 101595, closed 101856, orphaned 0, timewait 1)",
+      "t": 61.7
+     },
+     {
+      "hwm_kib": 2617632,
+      "rss_kib": 2613680,
+      "threads": 12,
+      "fds": 101641,
+      "jiffies": 4775,
+      "ss": "Total: 101606 TCP:   203455 (estab 101595, closed 101854, orphaned 0, timewait 0)",
+      "t": 71.9
+     },
+     {
+      "hwm_kib": 2617632,
+      "rss_kib": 2614172,
+      "threads": 12,
+      "fds": 101641,
+      "jiffies": 5409,
+      "ss": "Total: 101606 TCP:   203454 (estab 101595, closed 101853, orphaned 0, timewait 0)",
+      "t": 82.2
+     }
+    ],
+    "gateway_after": {
+     "hwm_kib": 2617632,
+     "rss_kib": 2458440,
+     "threads": 12,
+     "fds": 1641,
+     "jiffies": 6088,
+     "ss": "Total: 1606 TCP:   3455 (estab 1595, closed 1854, orphaned 0, timewait 0)"
+    },
+    "loadgen": {
+     "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+     "params": {
+      "target": "172.28.0.2:8081,172.28.0.2:8082,172.28.0.2:8083,172.28.0.2:8084",
+      "paths": "/",
+      "conns": 100000,
+      "rate": 5000.0,
+      "duration": 60.0,
+      "warmup": 0,
+      "procs": 2,
+      "tls": false,
+      "reconnect": false,
+      "hold_after": 0,
+      "host_header": "localhost",
+      "touch_idle": 15.0,
+      "h2": false,
+      "streams": 10,
+      "h2_window": 1048576,
+      "route_paths": 0,
+      "path_suffix": ""
+     },
+     "protocol": {
+      "mode": "http1.1",
+      "tls": false,
+      "alpn": {},
+      "streams_per_conn_configured": 1,
+      "server_max_concurrent_streams_seen": [],
+      "frames": {},
+      "errors": {},
+      "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+     },
+     "connections": {
+      "target": 100000,
+      "established": 100000,
+      "alive_at_end": 100000,
+      "connect_failures": {},
+      "dropped_while_open": 0,
+      "keepalive_touches": 144548,
+      "touch_gap_max_s": 15.448,
+      "touches_later_than_touch_idle_plus_0.5s": 0,
+      "connect_wall_s_max": 25.14,
+      "connect_ms": {
+       "n": 100000,
+       "p50": 7.096,
+       "p90": 44.07,
+       "p95": 96.332,
+       "p99": 210.537,
+       "p999": 426.024,
+       "max": 573.632,
+       "mean": 20.743
+      },
+      "prime_latency_ms": {
+       "n": 100000,
+       "p50": 5.418,
+       "p90": 98.028,
+       "p95": 200.672,
+       "p99": 373.667,
+       "p999": 649.213,
+       "max": 725.576,
+       "mean": 32.501
+      }
+     },
+     "requests": {
+      "offered_rps": 5000.0,
+      "window_s": 60.0,
+      "sent_total": 544546,
+      "ok": 299998,
+      "errors": 0,
+      "error_rate": 0.0,
+      "achieved_ok_rps": 5000.0,
+      "ok_response_body_bytes": 307197952,
+      "achieved_ok_body_MBps": 5.12,
+      "client_connections_opened": 100000,
+      "client_reconnects": 0,
+      "requests_per_client_connection": 5.4,
+      "per_path_ok": null,
+      "error_status": {},
+      "error_kinds": {},
+      "skipped_generator_queue_full": 0,
+      "unserved_at_end": 0
+     },
+     "latency_ms": {
+      "n": 299998,
+      "p50": 0.877,
+      "p90": 2.413,
+      "p95": 6.224,
+      "p99": 44.204,
+      "p999": 185.471,
+      "max": 271.49,
+      "mean": 2.572
+     },
+     "generator": {
+      "dispatch_lag_ms": {
+       "n": 299998,
+       "p50": 0.456,
+       "p90": 1.114,
+       "p95": 1.23,
+       "p99": 4.069,
+       "p999": 39.464,
+       "max": 62.958,
+       "mean": 0.71
+      },
+      "event_loop_stalls_over_50ms": {
+       "count": 52,
+       "max_ms": 493.2,
+       "total_s": 6.13
+      },
+      "cpu_seconds_total": 46.68,
+      "cores_available": 2,
+      "wall_s": 87.69,
+      "cpu_utilisation_of_cores": 0.266,
+      "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+     },
+     "per_second": [
+      {
+       "t": 0,
+       "ok": 5002,
+       "err": 0
+      },
+      {
+       "t": 1,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 2,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 3,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 4,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 5,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 6,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 7,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 8,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 9,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 10,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 11,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 12,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 13,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 14,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 15,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 16,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 17,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 18,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 19,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 20,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 21,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 22,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 23,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 24,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 25,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 26,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 27,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 28,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 29,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 30,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 31,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 32,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 33,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 34,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 35,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 36,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 37,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 38,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 39,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 40,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 41,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 42,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 43,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 44,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 45,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 46,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 47,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 48,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 49,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 50,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 51,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 52,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 53,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 54,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 55,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 56,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 57,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 58,
+       "ok": 5000,
+       "err": 0
+      },
+      {
+       "t": 59,
+       "ok": 4996,
+       "err": 0
+      }
+     ]
+    },
+    "time_wait": {
+     "threshold": 1000,
+     "before_wait": {
+      "generator": {
+       "tcp_inuse": 1,
+       "tcp_orphan": 0,
+       "tcp_tw": 65536,
+       "tcp_alloc": 272,
+       "tcp_mem_pages": 419
+      },
+      "gateway": {
+       "tcp_inuse": 1,
+       "tcp_orphan": 0,
+       "tcp_tw": 2597,
+       "tcp_alloc": 272,
+       "tcp_mem_pages": 162
+      },
+      "generator_shares_gateway_netns": false,
+      "t": 1796633990.3
+     },
+     "waited_s": 56.9,
+     "timed_out": false,
+     "start": {
+      "generator": {
+       "tcp_inuse": 1,
+       "tcp_orphan": 0,
+       "tcp_tw": 0,
+       "tcp_alloc": 262,
+       "tcp_mem_pages": 321
+      },
+      "gateway": {
+       "tcp_inuse": 1,
+       "tcp_orphan": 0,
+       "tcp_tw": 0,
+       "tcp_alloc": 262,
+       "tcp_mem_pages": 321
+      },
+      "generator_shares_gateway_netns": false,
+      "t": 1796634047.2
+     },
+     "started_above_threshold": false,
+     "over_namespaces": [],
+     "start_after_gateway_start": {
+      "generator": {
+       "tcp_inuse": 1,
+       "tcp_orphan": 0,
+       "tcp_tw": 0,
+       "tcp_alloc": 267,
+       "tcp_mem_pages": 321
+      },
+      "gateway": {
+       "tcp_inuse": 6,
+       "tcp_orphan": 0,
+       "tcp_tw": 1,
+       "tcp_alloc": 267,
+       "tcp_mem_pages": 321
+      },
+      "generator_shares_gateway_netns": false,
+      "t": 1796634048.1
+     },
+     "end": {
+      "generator": {
+       "tcp_inuse": 1,
+       "tcp_orphan": 0,
+       "tcp_tw": 65536,
+       "tcp_alloc": 3455,
+       "tcp_mem_pages": 321
+      },
+      "gateway": {
+       "tcp_inuse": 1601,
+       "tcp_orphan": 0,
+       "tcp_tw": 0,
+       "tcp_alloc": 3455,
+       "tcp_mem_pages": 321
+      },
+      "generator_shares_gateway_netns": false,
+      "t": 1796634136.2
+     }
+    },
+    "binary_sha256": "e22d92feb4c736abe93a10ae1649f08a545546229edd576cc464e466f30888c6",
+    "gateway_cpu_jiffies": 6075,
+    "gateway_log_tail": "{\"timestamp\":1796634134795,\"request_id\":544532,\"route\":\"r-l1\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.152871,\"upstream_ms\":0.150694,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544534,\"route\":\"r-l1\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.096836,\"upstream_ms\":0.09466000000000001,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544533,\"route\":\"r-l1\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.153038,\"upstream_ms\":0.150235,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544535,\"route\":\"r-l1\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.051348,\"upstream_ms\":0.049548,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544538,\"route\":\"r-l0\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.070263,\"upstream_ms\":0.068171,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544537,\"route\":\"r-l0\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.11893200000000001,\"upstream_ms\":0.116086,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544539,\"route\":\"r-l0\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.08842499999999999,\"upstream_ms\":0.086751,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544545,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.059172999999999996,\"upstream_ms\":0.056495000000000004,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544540,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.223469,\"upstream_ms\":0.219242,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544541,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.213341,\"upstream_ms\":0.211792,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544542,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.205222,\"upstream_ms\":0.203339,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544543,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.191329,\"upstream_ms\":0.189111,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544544,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.24606699999999998,\"upstream_ms\":0.24460099999999999,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544546,\"route\":\"r-l2\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.23141899999999999,\"upstream_ms\":0.229453,\"bytes\":1024,\"error_class\":null}\n{\"timestamp\":1796634134795,\"request_id\":544536,\"route\":\"r-l1\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.6175930000000001,\"upstream_ms\":0.616295,\"bytes\":1024,\"error_class\":null}\n",
+    "held": true,
+    "generator_flags": []
+   }
+  ],
+  "limit": null,
+  "rate_rps": 5000.0,
+  "hold_s": 60.0,
+  "repetitions": 1,
+  "time_wait_threshold": 1000,
+  "gateway_timeouts": "defaults (header 10 s, keep-alive 30 s, handshake 5 s)",
+  "keepalive_touch_idle_s": 15.0,
+  "note": "with default timeouts the generator sends an unmeasured request on any connection idle for keepalive_touch_idle_s, otherwise a level whose rotation period (level / rate) exceeds the gateway keep-alive budget would lose connections by design, not by limit"
+ }
+}

@@ -1,0 +1,4 @@
+start_wall 2026-12-07T09:03:47Z host_uptime: 16:03  up 32 days,  5:49, 1 user, load averages: 4.52 5.66 4.52
+Now drawing from 'Battery Power'
+ -InternalBattery-0 (id=6488163)	40%; discharging; 1:09 remaining present: true
+7920.96

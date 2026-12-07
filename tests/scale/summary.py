@@ -64,24 +64,30 @@ def sweep(r):
     sp = r.get("sweep_protocol", {})
     head = (f"warmup {sp.get('warmup_s')} s, window {sp.get('measured_window_s')} s, repetitions {sp.get('repetitions')}, "
             f"TDD section 16 timing met: {sp.get('meets_tdd16_timing')}; gateway timeouts: {sp.get('gateway_timeouts')}\n\n") if sp else ""
-    rows = ["| TLS | conns | offered rps | reps | achieved ok rps (median, min..max) | p50 ms | p95 ms | p99 ms (median, min..max) | "
-            "generator lag p50 / p99 ms | latency floor-dominated | error rate (median, max) | gw CPU us/req (approx) | flags |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    rows = ["| TLS | proto | routes | body | conns | offered rps | reps | achieved ok rps (median, min..max) | MB/s | p50 ms | p95 ms | p99 ms (median, min..max) | "
+            "generator lag p50 / p99 ms | latency floor-dominated | error rate (median, max) | gw CPU us/req (approx) | gw RSS MiB | "
+            "req/client conn | upstream conns opened | flags |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for x in r["rows"]:
         if "summary" not in x:  # pre-protocol result files
             lg = x["loadgen"]
             q, l = lg.get("requests", {}), lg.get("latency_ms", {})
-            rows.append(f"| {x['tls']} | - | {x['offered_rps']:g} | 1 | {q.get('achieved_ok_rps')} | {f(l.get('p50'))} | {f(l.get('p95'))} | "
-                        f"{f(l.get('p99'))} | n/a | n/a | {f(q.get('error_rate'), 5)} | {x['gateway_cpu_us_per_ok_request_approx']} | "
+            rows.append(f"| {x['tls']} | h1 | 1 | 1k | - | {x['offered_rps']:g} | 1 | {q.get('achieved_ok_rps')} | n/a | {f(l.get('p50'))} | {f(l.get('p95'))} | "
+                        f"{f(l.get('p99'))} | n/a | n/a | {f(q.get('error_rate'), 5)} | {x['gateway_cpu_us_per_ok_request_approx']} | n/a | n/a | n/a | "
                         f"{', '.join(x['generator_flags']) or '-'} |")
             continue
         m = x["summary"]
         rng = lambda k, nd=2: f"{f(m[k]['median'], nd)} ({f(m[k]['min'], nd)}..{f(m[k]['max'], nd)})"  # noqa: E731
-        rows.append(f"| {x['tls']} | {x['conns']} | {x['offered_rps']:g} | {m['repetitions']} | {rng('achieved_ok_rps', 1)} | "
+        med = lambda k, nd=1: f(m.get(k, {}).get("median"), nd)  # noqa: E731
+        rss = m.get("gateway_rss_kib", {}).get("median")
+        proto = x.get("proto", "h1") + ({"h2 over TLS (ALPN)": " (ALPN)", "h2c prior knowledge": " (h2c)"}.get(x.get("h2_mode"), ""))
+        rows.append(f"| {x['tls']} | {proto} | {x.get('routes', 1)} | {x.get('body', '1k')} | {x['conns']} | {x['offered_rps']:g} | {m['repetitions']} | "
+                    f"{rng('achieved_ok_rps', 1)} | {med('achieved_ok_body_MBps', 2)} | "
                     f"{f(m['p50_ms']['median'])} | {f(m['p95_ms']['median'])} | {rng('p99_ms')} | "
                     f"{f(m['generator_lag_p50_ms']['median'])} / {f(m['generator_lag_p99_ms']['median'])} | "
                     f"{m['latency_floor_dominated']} | {f(m['error_rate']['median'], 5)}, {f(m['error_rate']['max'], 5)} | "
-                    f"{f(m['gateway_cpu_us_per_ok_request_approx']['median'], 1)} | {', '.join(m['flags']) or '-'} |")
+                    f"{f(m['gateway_cpu_us_per_ok_request_approx']['median'], 1)} | {f(rss / 1024, 1) if rss else 'n/a'} | "
+                    f"{med('requests_per_client_connection')} | {med('upstream_connections_opened', 0)} | {', '.join(m['flags']) or '-'} |")
     return head + "\n".join(rows)
 
 

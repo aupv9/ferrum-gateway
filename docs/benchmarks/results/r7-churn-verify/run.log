@@ -1,0 +1,23 @@
+[23:58:01] waiting for backends and Gateway
+[23:58:02] driver started: duration 900.0s rate 150 req/s conns 24 interval 3.0s routes 100
+[23:58:02] connect-failure sampler attached to data-plane pod fg-churn-a0e69c76-8648d9d785-spsjf
+[00:12:59] driver log tail: warmup: routes not yet serving: 0 | driver finished: actions 293 requests 135024 | 
+verdict: PASS  (135000 requests over 900.0 s = 150.0 req/s, window 5.0 s)
+  [ok] requests_to_removed_backend_after_window = 0   (threshold == 0 (sent >= 5.0s after the endpoint left the valid set))
+  [ok] max_removal_convergence_s = 0.23840689659118652   (threshold <= 5.0)
+  [ok] p99_addition_first_seen_s = 0.433   (threshold <= 5.0 (sampling-limited upper bound))
+  [ok] added_backends_never_seen = 0   (threshold == 0 (alive >= window yet never answered))
+  [ok] responses_from_unknown_backend = 0   (threshold == 0 (never in any valid set, or > 1.0s before the watch saw it))
+  [ok] unexplained_error_rate = 0.0   (threshold <= 0.001)
+  [ok] stale_attributable_error_rate = 0.0   (threshold <= 0.01)
+  [ok] service_request_rate_sufficient = ok   (threshold >= 1.0 req/s per Service)
+  [ok] churn_actions_failed = 0   (threshold == 0)
+  [ok] generator_lag_p99_ms = 1.5   (threshold < 250 (open loop held))
+  [ok] stale_connect_failures_after_window = 0   (threshold == 0 (upstream_connect_failures_total delta in a sample interval entirely after removal + 5.0s window of every dead address))
+  [ok] connect_failure_sampling_coverage = 0.991   (threshold >= 0.9 of the run covered by sample intervals <= 3 s)
+removal convergence s (all): {"n": 191, "min": 0.0, "p50": 0.065, "p90": 0.108, "p99": 0.178, "max": 0.238}
+addition first-seen s (all): {"n": 192, "min": 0.11, "p50": 0.175, "p90": 0.28, "p99": 0.433, "max": 0.456}
+errors: {} ; stale responses: {"total": 239, "by_age": {"<0.5s": 239}, "max_age_s": 0.238}
+connect failures (data plane counter): total {} ; in window {} ; straddling {} ; stale after window {} ; sample coverage 0.991 ; window coverage 0.538 ; counter resets 0
+actions: {"ready:off": 49, "ready:on": 49, "scale:": 98, "slice:add": 48, "slice:kill": 31, "slice:remove": 18}
+[00:13:00] deleting namespace ferrum-churn2

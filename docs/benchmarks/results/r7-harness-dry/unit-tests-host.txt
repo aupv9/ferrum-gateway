@@ -1,0 +1,15 @@
+test_nfr_tdd16_digest_and_summary_carry_new_dimensions (__main__.Analysis.test_nfr_tdd16_digest_and_summary_carry_new_dimensions) ... ok
+test_nfr_tdd16_loadgen_route_paths (__main__.Analysis.test_nfr_tdd16_loadgen_route_paths) ... ok
+test_nfr_tdd16_metrics_parsing (__main__.Analysis.test_nfr_tdd16_metrics_parsing) ... ok
+test_nfr_tdd16_nginx_fixture_serves_1mib_at_b1m (__main__.Analysis.test_nfr_tdd16_nginx_fixture_serves_1mib_at_b1m) ... ok
+test_nfr_tdd16_parse_sockstat (__main__.Analysis.test_nfr_tdd16_parse_sockstat) ... ok
+test_nfr_tdd16_route_spread_and_flags (__main__.Analysis.test_nfr_tdd16_route_spread_and_flags) ... ok
+test_nfr_tdd16_sweep_plan_dimensions (__main__.Analysis.test_nfr_tdd16_sweep_plan_dimensions) ... ok
+test_nfr_tdd16_time_wait_gate_names_namespaces_over_threshold (__main__.Analysis.test_nfr_tdd16_time_wait_gate_names_namespaces_over_threshold) ... ok
+test_nfr_tdd16_verify_protocol (__main__.Analysis.test_nfr_tdd16_verify_protocol) ... ok
+test_nfr_tdd16_loadgen_h2_open_loop_against_loopback_server (__main__.H2Loopback.test_nfr_tdd16_loadgen_h2_open_loop_against_loopback_server) ... skipped 'python3-h2 not installed here (runs inside the scale image)'
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.001s
+
+OK (skipped=1)

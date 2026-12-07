@@ -1,0 +1,527 @@
+{
+ "scenario": "sweep",
+ "label": "INDICATIVE, NON-AUTHORITATIVE: single macOS laptop, colima Linux VM, load generator, gateway and upstream are containers on the same VM (docker bridge). Not a dedicated-host benchmark and not comparable to any NGINX or production result.",
+ "binary_sha256": "ea6f16990ddecd9f404597508ff756b41d1a2d8b300a38f0872aee4f68bc551f",
+ "meta": {
+  "label": "INDICATIVE, NON-AUTHORITATIVE: single macOS laptop, colima Linux VM, load generator, gateway and upstream are containers on the same VM (docker bridge). Not a dedicated-host benchmark and not comparable to any NGINX or production result.",
+  "utc": "2026-12-06T14:10:23+00:00",
+  "command": "/Users/auphan/ferrum-gateway/tests/scale/scale.py sweep --tls off --rates 500 --warmup 2 --duration 6 --reps 1 --sweep-conns 50 --out /private/tmp/claude-501/-Users-auphan-ferrum-gateway/3d9b6fd1-e12e-4bef-b0d6-e73d0e125c9b/scratchpad/dry1",
+  "git_head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+  "git_dirty_paths": "M crates/ferrum-controller/src/main.rs\n M crates/ferrum-controller/src/provision.rs\n M crates/ferrum-controller/src/reconcile.rs",
+  "harness_git": {
+   "head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+   "dirty": true,
+   "dirty_paths": [
+    "M crates/ferrum-controller/src/main.rs",
+    " M crates/ferrum-controller/src/provision.rs",
+    " M crates/ferrum-controller/src/reconcile.rs",
+    " M tests/linux/run.sh",
+    " M tests/scale/Dockerfile",
+    " M tests/scale/common.py",
+    " M tests/scale/loadgen.py",
+    " M tests/scale/mem/k8s_sticky.py",
+    " M tests/scale/scale.py"
+   ]
+  },
+  "nginx_conf_sha256": "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847",
+  "nginx_version": "nginx version: nginx/1.27.5",
+  "python3_h2": "4.2.0-1",
+  "build_info": "binary from image ferrum-gateway:dev (sha256:95c9119da6a96005457c4dedc2b54922e901771c19df52250266493243deb2e3); source commit NOT implied",
+  "binary_sha256": "ea6f16990ddecd9f404597508ff756b41d1a2d8b300a38f0872aee4f68bc551f",
+  "binary_path": "/opt/ferrum/ferrum",
+  "harness_sha256": {
+   "scale.py": "bc8a0fd6adf07a6d38184cb039a11cdf3e61b644d8c10f579d53d6a3b8b43609",
+   "loadgen.py": "a063749137929abdf1625db5e479f87dca0723bac5f401938d7b4ae676cba2f7",
+   "common.py": "91019f8f2985709cab5e11820d56d549fd2fd1027afc063076dd2afd9e4ad622",
+   "gwlocal.py": "42ba5b9d793e2cee140833a1649468ea0060fae14b2f2355f4d2ff59dc54abe5",
+   "summary.py": "e19173cdc452d565ca2bdf39eacc36fb69c871b81099abb5ea085c5fbacdea52"
+  },
+  "ferrum_version": "ferrum 0.1.0",
+  "host": {
+   "model": "Apple M4",
+   "ncpu": "10",
+   "mem_bytes": "25769803776",
+   "macos": "15.3.1"
+  },
+  "vm": {
+   "docker_info": "ncpu=6 mem=12513595392 kernel=6.8.0-117-generic os=Ubuntu 24.04.4 LTS server=29.5.2",
+   "uname_gw": "Linux b36ffad26c58 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Thu May  7 17:26:37 UTC 2026 aarch64 GNU/Linux"
+  },
+  "containers": {
+   "ferrum-scale-a-gw": {
+    "cpuset": "2,3",
+    "memory_bytes": 4294967296,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": {
+     "net.core.somaxconn": "65535",
+     "net.ipv4.ip_local_port_range": "1024 65535"
+    },
+    "network_mode": "ferrum-scale-a-net"
+   },
+   "ferrum-scale-a-lg": {
+    "cpuset": "0,1",
+    "memory_bytes": 6442450944,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": {
+     "net.core.somaxconn": "65535",
+     "net.ipv4.ip_local_port_range": "1024 65535"
+    },
+    "network_mode": "ferrum-scale-a-net"
+   },
+   "ferrum-scale-a-up": {
+    "cpuset": "4,5",
+    "memory_bytes": 1073741824,
+    "nano_cpus": 0,
+    "ulimits": [
+     {
+      "Name": "nofile",
+      "Hard": 1048576,
+      "Soft": 1048576
+     }
+    ],
+    "sysctls": null,
+    "network_mode": "ferrum-scale-a-net"
+   }
+  },
+  "in_gw": {
+   "ulimit_n": "1048576",
+   "port_range": "1024\t65535",
+   "somaxconn": "65535",
+   "nf_conntrack_max": "262144",
+   "nproc": "2"
+  },
+  "in_lg": {
+   "nproc": "2",
+   "python": "Python 3.13.5"
+  },
+  "topology": "load generator / gateway / nginx upstream in three containers on one docker bridge network, CPU-pinned to disjoint cpusets (see containers.*.cpuset); lg_netns=bridge"
+ },
+ "result": {
+  "rows": [
+   {
+    "tls": "off",
+    "proto": "h1",
+    "h2_mode": null,
+    "routes": 1,
+    "body": "1k",
+    "response_bytes": 1024,
+    "conns": 50,
+    "streams_per_conn": 1,
+    "offered_rps": 500.0,
+    "summary": {
+     "repetitions": 1,
+     "achieved_ok_rps": {
+      "median": 500.0,
+      "min": 500.0,
+      "max": 500.0
+     },
+     "error_rate": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0
+     },
+     "p50_ms": {
+      "median": 1.135,
+      "min": 1.135,
+      "max": 1.135
+     },
+     "p95_ms": {
+      "median": 1.662,
+      "min": 1.662,
+      "max": 1.662
+     },
+     "p99_ms": {
+      "median": 1.96,
+      "min": 1.96,
+      "max": 1.96
+     },
+     "generator_lag_p50_ms": {
+      "median": 0.841,
+      "min": 0.841,
+      "max": 0.841
+     },
+     "generator_lag_p99_ms": {
+      "median": 1.282,
+      "min": 1.282,
+      "max": 1.282
+     },
+     "gateway_cpu_us_per_ok_request_approx": {
+      "median": 160.0,
+      "min": 160.0,
+      "max": 160.0
+     },
+     "achieved_ok_body_MBps": {
+      "median": 0.51,
+      "min": 0.51,
+      "max": 0.51
+     },
+     "client_connections_opened": {
+      "median": 50,
+      "min": 50,
+      "max": 50
+     },
+     "requests_per_client_connection": {
+      "median": 81.0,
+      "min": 81.0,
+      "max": 81.0
+     },
+     "upstream_connections_opened": {
+      "median": 50.0,
+      "min": 50.0,
+      "max": 50.0
+     },
+     "requests_per_upstream_connection": {
+      "median": 81.0,
+      "min": 81.0,
+      "max": 81.0
+     },
+     "gateway_rss_kib": {
+      "median": 28484,
+      "min": 28484,
+      "max": 28484
+     },
+     "latency_floor_dominated": true,
+     "p99_minus_generator_lag_p99_ms": 0.678,
+     "p50_minus_generator_lag_p50_ms": 0.294,
+     "flags": []
+    },
+    "repetition_digests": [
+     {
+      "upstream_connections_opened": 50.0,
+      "requests_per_upstream_connection": 81.0,
+      "gateway_rss_kib": 28484,
+      "flags_protocol": [],
+      "achieved_ok_body_MBps": 0.51,
+      "client_connections_opened": 50,
+      "requests_per_client_connection": 81.0,
+      "achieved_ok_rps": 500.0,
+      "error_rate": 0.0,
+      "p50_ms": 1.135,
+      "p95_ms": 1.662,
+      "p99_ms": 1.96,
+      "generator_lag_p50_ms": 0.841,
+      "generator_lag_p99_ms": 1.282,
+      "generator_cpu_utilisation": 0.045,
+      "gateway_cpu_us_per_ok_request_approx": 160.0,
+      "flags": []
+     }
+    ],
+    "binary_sha256": "ea6f16990ddecd9f404597508ff756b41d1a2d8b300a38f0872aee4f68bc551f",
+    "harness_git": {
+     "head": "fa6bdb21b105eb4ad5844d821b748d3fb9024e48",
+     "dirty": true,
+     "dirty_paths": [
+      "M crates/ferrum-controller/src/main.rs",
+      " M crates/ferrum-controller/src/provision.rs",
+      " M crates/ferrum-controller/src/reconcile.rs",
+      " M tests/linux/run.sh",
+      " M tests/scale/Dockerfile",
+      " M tests/scale/common.py",
+      " M tests/scale/loadgen.py",
+      " M tests/scale/mem/k8s_sticky.py",
+      " M tests/scale/scale.py"
+     ]
+    },
+    "gateway_config_sha256": "187a8e96a1f2cd3485702610073ce6cca9166c1d68554e6a7036f7ab0a53d0f2",
+    "nginx_conf_sha256": "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847",
+    "repetitions": [
+     {
+      "rep": 1,
+      "loadgen": {
+       "tool": "tests/scale/loadgen.py (open-loop, latency from intended send time)",
+       "params": {
+        "target": "192.168.16.2:8081",
+        "paths": "/",
+        "conns": 50,
+        "rate": 500.0,
+        "duration": 8.0,
+        "warmup": 2.0,
+        "procs": 2,
+        "tls": false,
+        "reconnect": true,
+        "hold_after": 0,
+        "host_header": "localhost",
+        "touch_idle": 0,
+        "h2": false,
+        "streams": 10,
+        "h2_window": 1048576,
+        "route_paths": 1,
+        "path_suffix": ""
+       },
+       "protocol": {
+        "mode": "http1.1",
+        "tls": false,
+        "alpn": {},
+        "streams_per_conn_configured": 1,
+        "server_max_concurrent_streams_seen": [],
+        "frames": {},
+        "errors": {},
+        "note": "alpn = protocol the gateway selected per TLS connection; frames = HTTP/2 events received from the gateway (settings = one SETTINGS frame per connection); h2 without --tls is prior-knowledge h2c"
+       },
+       "connections": {
+        "target": 50,
+        "established": 50,
+        "alive_at_end": 50,
+        "connect_failures": {},
+        "dropped_while_open": 0,
+        "keepalive_touches": 0,
+        "touch_gap_max_s": 0.0,
+        "touches_later_than_touch_idle_plus_0.5s": 0,
+        "connect_wall_s_max": 0.06,
+        "connect_ms": {
+         "n": 50,
+         "p50": 1.496,
+         "p90": 2.134,
+         "p95": 2.26,
+         "p99": 2.8,
+         "p999": 2.8,
+         "max": 2.8,
+         "mean": 1.586
+        },
+        "prime_latency_ms": {
+         "n": 50,
+         "p50": 17.749,
+         "p90": 18.157,
+         "p95": 18.223,
+         "p99": 18.27,
+         "p999": 18.27,
+         "max": 18.27,
+         "mean": 17.657
+        }
+       },
+       "requests": {
+        "offered_rps": 500.0,
+        "window_s": 6.0,
+        "sent_total": 4050,
+        "ok": 3000,
+        "errors": 0,
+        "error_rate": 0.0,
+        "achieved_ok_rps": 500.0,
+        "ok_response_body_bytes": 3072000,
+        "achieved_ok_body_MBps": 0.51,
+        "client_connections_opened": 50,
+        "client_reconnects": 0,
+        "requests_per_client_connection": 81.0,
+        "per_path_ok": null,
+        "error_status": {},
+        "error_kinds": {},
+        "skipped_generator_queue_full": 0,
+        "unserved_at_end": 0
+       },
+       "latency_ms": {
+        "n": 3000,
+        "p50": 1.135,
+        "p90": 1.511,
+        "p95": 1.662,
+        "p99": 1.96,
+        "p999": 2.744,
+        "max": 3.114,
+        "mean": 1.083
+       },
+       "generator": {
+        "dispatch_lag_ms": {
+         "n": 4000,
+         "p50": 0.841,
+         "p90": 1.102,
+         "p95": 1.154,
+         "p99": 1.282,
+         "p999": 3.045,
+         "max": 4.796,
+         "mean": 0.765
+        },
+        "event_loop_stalls_over_50ms": {
+         "count": 0,
+         "max_ms": 0,
+         "total_s": 0
+        },
+        "cpu_seconds_total": 0.72,
+        "cores_available": 2,
+        "wall_s": 8.07,
+        "cpu_utilisation_of_cores": 0.045,
+        "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+       },
+       "per_second": [
+        {
+         "t": 2,
+         "ok": 500,
+         "err": 0
+        },
+        {
+         "t": 3,
+         "ok": 500,
+         "err": 0
+        },
+        {
+         "t": 4,
+         "ok": 500,
+         "err": 0
+        },
+        {
+         "t": 5,
+         "ok": 500,
+         "err": 0
+        },
+        {
+         "t": 6,
+         "ok": 500,
+         "err": 0
+        },
+        {
+         "t": 7,
+         "ok": 500,
+         "err": 0
+        }
+       ]
+      },
+      "gateway_rss_kib": 28484,
+      "gateway_hwm_kib": 28484,
+      "gateway_status_before": {
+       "hwm_kib": 25788,
+       "rss_kib": 25788,
+       "threads": 9,
+       "fds": 31,
+       "jiffies": 5,
+       "ss": "Total: 8 TCP:   20291 (estab 0, closed 20288, orphaned 0, timewait 2)"
+      },
+      "gateway_status_after": {
+       "hwm_kib": 28484,
+       "rss_kib": 28484,
+       "threads": 9,
+       "fds": 81,
+       "jiffies": 69,
+       "ss": "Total: 58 TCP:   20386 (estab 50, closed 20333, orphaned 0, timewait 3)"
+      },
+      "gateway_requests_total_delta": 4050,
+      "gateway_upstream_connects_delta": 50.0,
+      "gateway_route_requests_delta": null,
+      "route_spread": {
+       "routes_configured": 1,
+       "routes_with_traffic": 1,
+       "min": 4050,
+       "median": 4050,
+       "max": 4050,
+       "total": 4050,
+       "unexpected_routes": []
+      },
+      "protocol_verified": true,
+      "protocol_verification": "ok",
+      "time_wait": {
+       "threshold": 1000,
+       "before_wait": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 20289,
+         "tcp_mem_pages": 0
+        },
+        "gateway": {
+         "tcp_inuse": 3,
+         "tcp_orphan": 0,
+         "tcp_tw": 2,
+         "tcp_alloc": 20289,
+         "tcp_mem_pages": 0
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796566215.1
+       },
+       "waited_s": 0.0,
+       "timed_out": false,
+       "start": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 1,
+         "tcp_alloc": 20289,
+         "tcp_mem_pages": 0
+        },
+        "gateway": {
+         "tcp_inuse": 3,
+         "tcp_orphan": 0,
+         "tcp_tw": 2,
+         "tcp_alloc": 20289,
+         "tcp_mem_pages": 0
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796566215.1
+       },
+       "started_above_threshold": false,
+       "over_namespaces": [],
+       "end": {
+        "generator": {
+         "tcp_inuse": 1,
+         "tcp_orphan": 0,
+         "tcp_tw": 51,
+         "tcp_alloc": 20383,
+         "tcp_mem_pages": 84
+        },
+        "gateway": {
+         "tcp_inuse": 53,
+         "tcp_orphan": 0,
+         "tcp_tw": 4,
+         "tcp_alloc": 20383,
+         "tcp_mem_pages": 84
+        },
+        "generator_shares_gateway_netns": false,
+        "t": 1796566223.5
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "response_bytes": {
+   "1k": 1024
+  },
+  "protocol": "GET, keep-alive; client protocols h1 (h2: client side only, the gateway-to-upstream leg is HTTP/1.1)",
+  "configs": {
+   "975ef69ce3d3a325bb3c3adaac2f33ea9da840cf409f9d091c412bd240ac4847": {
+    "what": "nginx fixture upstream",
+    "content": "worker_processes 2;\nworker_rlimit_nofile 262144;\npid /tmp/nginx.pid;\nerror_log /dev/stderr warn;\nevents { worker_connections 32768; }\nhttp {\n  access_log off;\n  sendfile on;\n  keepalive_timeout 3600s;\n  keepalive_requests 100000000;\n  server {\n    listen 8080 backlog=4096;\n    location ~ /b1m$ { default_type application/octet-stream; alias /usr/share/nginx/html/ferrum-scale-1m.bin; }\n    location / { default_type text/plain; return 200 \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; }\n  }\n}\n"
+   },
+   "187a8e96a1f2cd3485702610073ce6cca9166c1d68554e6a7036f7ab0a53d0f2": {
+    "what": "gateway tls=off routes=1",
+    "content": "{\n \"apiVersion\": \"ferrum.io/v1alpha1\",\n \"limits\": {\n  \"maxConnections\": 10000,\n  \"maxInFlight\": 10000\n },\n \"listeners\": [\n  {\n   \"bind\": \"0.0.0.0:8081\",\n   \"name\": \"l0\",\n   \"protocol\": \"http\"\n  }\n ],\n \"routes\": [\n  {\n   \"host\": \"localhost\",\n   \"id\": \"r-l0\",\n   \"listener\": \"l0\",\n   \"pathPrefix\": \"/\",\n   \"upstream\": \"u\"\n  }\n ],\n \"upstreams\": [\n  {\n   \"endpoints\": [\n    {\n     \"address\": \"192.168.16.4:8080\",\n     \"weight\": 1\n    }\n   ],\n   \"id\": \"u\"\n  }\n ]\n}"
+   }
+  },
+  "sweep_protocol": {
+   "warmup_s": 2.0,
+   "measured_window_s": 6.0,
+   "repetitions": 1,
+   "conns": [
+    50
+   ],
+   "protos": [
+    "h1"
+   ],
+   "body_sizes": [
+    "1k"
+   ],
+   "routes": [
+    1
+   ],
+   "tls": [
+    "off"
+   ],
+   "streams_per_conn": 10,
+   "time_wait_threshold": 1000,
+   "meets_tdd16_timing": false,
+   "gateway_timeouts": "defaults"
+  },
+  "note": "SHORT sweep, not the TDD section 16 protocol (60 s warmup, >=180 s window, >=5 repetitions; use --protocol tdd16)"
+ }
+}

@@ -121,21 +121,6 @@ pub fn default_data_plane_resources() -> Value {
     json!({"requests": {"cpu": "25m", "memory": "96Mi"}})
 }
 
-static DATA_PLANE_RESOURCES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-
-/// Install the operator-configured data-plane resources (`--data-plane-resources`). Called once at startup
-/// with a value that passed [`parse_data_plane_resources`]; later calls are ignored.
-pub fn set_data_plane_resources(v: Value) {
-    let _ = DATA_PLANE_RESOURCES.set(v);
-}
-
-fn data_plane_resources() -> Value {
-    DATA_PLANE_RESOURCES
-        .get()
-        .cloned()
-        .unwrap_or_else(default_data_plane_resources)
-}
-
 /// Quantity in milli-units (cpu "250m" = 250, "1" = 1000). Supports the Kubernetes decimal and binary
 /// suffixes and plain or fractional decimals (3 digits); rejects everything else.
 fn quantity_milli(q: &str) -> Option<u128> {
@@ -237,8 +222,10 @@ pub fn parse_data_plane_resources(raw: &str) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// Builds the data-plane objects with the built-in default resources; the reconciler passes the
+/// operator-configured value (`Settings::data_plane_resources`) to [`build_with_resources`].
 pub fn build(spec: &Spec<'_>) -> Objects {
-    build_with_resources(spec, &data_plane_resources())
+    build_with_resources(spec, &default_data_plane_resources())
 }
 
 pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
