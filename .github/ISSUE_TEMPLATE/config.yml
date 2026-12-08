@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/aupv9/ferrum-gateway/security/advisories/new
+    about: Report vulnerabilities privately, never in a public issue.
+  - name: Documentation
+    url: https://github.com/aupv9/ferrum-gateway/tree/main/docs/book/src
+    about: Guides, configuration reference and FAQ.

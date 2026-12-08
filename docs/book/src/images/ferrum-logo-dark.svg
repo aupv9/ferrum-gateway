@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 635 176" width="635" height="176" role="img" aria-label="Ferrum Gateway">
+  <title>Ferrum Gateway</title>
+  <defs>
+    <linearGradient id="d-iron" gradientUnits="userSpaceOnUse" x1="0" y1="20" x2="0" y2="236">
+      <stop offset="0" stop-color="#59616E"/><stop offset="1" stop-color="#30363F"/>
+    </linearGradient>
+    <linearGradient id="d-rust" gradientUnits="userSpaceOnUse" x1="72" y1="48" x2="196" y2="196">
+      <stop offset="0" stop-color="#FB923C"/><stop offset="1" stop-color="#C2410C"/>
+    </linearGradient>
+  </defs>
+  
+  <g transform="scale(0.6250)">
+  <polygon points="236.00,128.00 182.00,221.53 74.00,221.53 20.00,128.00 74.00,34.47 182.00,34.47" fill="url(#d-iron)" stroke="url(#d-iron)" stroke-width="28" stroke-linejoin="round"/>
+  <path d="M84 70 V186" stroke="url(#d-rust)" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M84 70 H180" stroke="url(#d-rust)" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M84 128 H158" stroke="url(#d-rust)" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M158 48 L190 70 L158 92" stroke="url(#d-rust)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M136 106 L168 128 L136 150" stroke="url(#d-rust)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+  <g transform="translate(204 34)"><g fill="none" stroke="#F0F3F6" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(0.00 0.00) scale(1.0667)" d="M0 60 V0 H40 M0 30 H32" stroke-width="12.19"/><path transform="translate(68.67 0.00) scale(1.0667)" d="M40 0 H0 V60 H40 M0 30 H34" stroke-width="12.19"/><path transform="translate(137.33 0.00) scale(1.0667)" d="M0 60 V0 H22 A15 15 0 0 1 22 30 H0 M20 30 L40 60" stroke-width="12.19"/><path transform="translate(206.00 0.00) scale(1.0667)" d="M0 60 V0 H22 A15 15 0 0 1 22 30 H0 M20 30 L40 60" stroke-width="12.19"/><path transform="translate(274.67 0.00) scale(1.0667)" d="M0 0 V38 A21 21 0 0 0 42 38 V0" stroke-width="12.19"/><path transform="translate(345.47 0.00) scale(1.0667)" d="M0 60 V0 L25 36 L50 0 V60" stroke-width="12.19"/></g></g>
+  <g transform="translate(204 120)"><g fill="none" stroke="#FB923C" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(0.00 0.00) scale(0.4167)" d="M51.6 13 A30 30 0 1 0 54 34 H33" stroke-width="13.92"/><path transform="translate(65.91 0.00) scale(0.4167)" d="M0 60 L25 0 L50 60 M9 40 H41" stroke-width="13.92"/><path transform="translate(129.32 0.00) scale(0.4167)" d="M0 0 H44 M22 0 V60" stroke-width="13.92"/><path transform="translate(190.23 0.00) scale(0.4167)" d="M40 0 H0 V60 H40 M0 30 H34" stroke-width="13.92"/><path transform="translate(249.48 0.00) scale(0.4167)" d="M0 0 L13 60 L29 14 L45 60 L58 0" stroke-width="13.92"/><path transform="translate(316.22 0.00) scale(0.4167)" d="M0 60 L25 0 L50 60 M9 40 H41" stroke-width="13.92"/><path transform="translate(379.63 0.00) scale(0.4167)" d="M0 0 L23 30 L46 0 M23 30 V60" stroke-width="13.92"/></g></g>
+</svg>

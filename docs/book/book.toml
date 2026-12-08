@@ -1,0 +1,24 @@
+[book]
+title = "Ferrum Gateway"
+description = "Documentation for Ferrum Gateway: a Rust reverse proxy, API gateway and Kubernetes Gateway API controller built on Pingora."
+authors = ["The Ferrum Gateway Authors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/aupv9/ferrum-gateway"
+edit-url-template = "https://github.com/aupv9/ferrum-gateway/edit/main/docs/book/{path}"
+default-theme = "light"
+preferred-dark-theme = "navy"
+no-section-label = false
+
+[output.html.fold]
+enable = true
+level = 1
+
+[output.html.search]
+enable = true

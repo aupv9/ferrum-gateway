@@ -1,110 +1,166 @@
-# Ferrum Gateway
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/ferrum-logo-dark.svg">
+    <img src="docs/assets/logo/ferrum-logo.svg" alt="Ferrum Gateway" width="460">
+  </picture>
+</p>
 
-Ferrum Gateway is a Rust reverse proxy and API gateway built on Pingora. The `ferrum` binary validates (`check`, `check --deep`) and runs a standalone gateway: routing, TLS, weighted and least-active balancing, health checks, safe retries, circuit breaking, JWT/JWKS auth, local rate limits, header transforms, atomic reload, graceful drain, metrics, access logs, an admin API with persisted last-known-good config, OpenTelemetry tracing, and qualified WebSocket and gRPC proxying.
+<p align="center">
+  <strong>A Rust reverse proxy, API gateway and Kubernetes Gateway API controller, built on Pingora.</strong>
+</p>
 
-- [Configuration reference](docs/configuration.md), including CLI exit codes and the FR-15 qualification matrix
-- [Admin API](docs/admin-api.md)
-- [Roadmap and evidence](docs/ROADMAP.md)
+<p align="center">
+  <a href="https://github.com/aupv9/ferrum-gateway/actions/workflows/ci.yml"><img src="https://github.com/aupv9/ferrum-gateway/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/aupv9/ferrum-gateway/actions/workflows/supply-chain.yml"><img src="https://github.com/aupv9/ferrum-gateway/actions/workflows/supply-chain.yml/badge.svg?branch=main" alt="Supply chain"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.98.1-orange?logo=rust" alt="Rust 1.98.1"></a>
+  <a href="docs/book/src/kubernetes/conformance.md"><img src="https://img.shields.io/badge/Gateway%20API-v1.7.0%20conformant-326ce5?logo=kubernetes&logoColor=white" alt="Gateway API v1.7.0"></a>
+  <img src="https://img.shields.io/badge/status-pre--1.0-yellow" alt="Status: pre-1.0">
+</p>
+
+<p align="center">
+  <a href="docs/book/src/introduction.md">Documentation</a> ·
+  <a href="docs/book/src/getting-started/quickstart-standalone.md">Quick start</a> ·
+  <a href="docs/book/src/kubernetes/overview.md">Kubernetes</a> ·
+  <a href="docs/book/src/reference/configuration.md">Configuration</a> ·
+  <a href="docs/book/src/project/roadmap.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+---
+
+Ferrum Gateway is a memory-safe edge proxy for HTTP and gRPC traffic. One binary, `ferrum`, runs as a standalone reverse proxy and API gateway configured from a YAML file. A second binary, `ferrum-controller`, turns it into a Kubernetes [Gateway API](https://gateway-api.sigs.k8s.io/) implementation that provisions and configures a data plane for every `Gateway`. Both are built on Cloudflare's [Pingora](https://github.com/cloudflare/pingora) framework and need no database or external cache.
+
+## Features
+
+**Traffic management**
+- HTTP/1.1 and HTTP/2 proxying with streaming bodies; qualified WebSocket and gRPC (h2 and h2c).
+- Host, path, method and header routing compiled into immutable snapshots.
+- Weighted and least-active load balancing with connection pooling.
+
+**Resilience**
+- Active and passive health checks, safe retries with a retry budget, circuit breaking.
+- Per-route timeouts and overflow limits; header, keep-alive, handshake and shutdown budgets against slow clients.
+- Atomic reload on `SIGHUP` with last-known-good fallback, graceful drain on `SIGTERM`.
+
+**Security**
+- TLS termination with SNI certificate selection and certificate hot swap.
+- JWT/JWKS authentication, local rate limits, header transforms.
+- Admin API protected by token or mTLS, with an audit log and persisted last-known-good config.
+
+**Observability**
+- Prometheus metrics, structured JSON access logs, OpenTelemetry tracing (OTLP/HTTP).
+
+**Kubernetes**
+- Gateway API v1.7.0: GATEWAY-HTTP Core and Extended (mirroring, CORS, retries, backend timeouts and more) and GATEWAY-GRPC Core and Extended conformance, all passing.
+- One data-plane Deployment per `Gateway`, config distributed through a Secret with ACK/NACK status, leader election, a Helm chart.
+
+**Multi-tenancy (alpha)**
+- Tenant-owned routes and upstreams, per-tenant budgets, SSRF destination policy and tenant-scoped admin tokens, with logical isolation inside one process.
+
+## Status
+
+Ferrum Gateway is **pre-1.0** and has not tagged a release. The feature set above is implemented and tested: 749 Rust tests plus integration, security and tenant suites run in CI on native Linux amd64 and arm64, and the Kubernetes controller passes the Gateway API conformance suite. What is still missing before a stable release: a 72-hour soak, benchmarks on dedicated hosts against an NGINX baseline, and published binaries and signed images. Until then, build from source and evaluate it outside critical paths. See [Roadmap and status](docs/book/src/project/roadmap.md).
+
+## Quick start
+
+### Standalone
+
+You need the Rust toolchain (selected by [`rust-toolchain.toml`](rust-toolchain.toml)) and the native build dependencies: a C compiler, CMake and OpenSSL headers ([details](docs/book/src/getting-started/installation.md)).
 
 ```sh
-ferrum check config/examples/api-gateway.yaml          # schema only, no secrets needed
-ferrum check --deep config/examples/api-gateway.yaml   # also validates referenced files
-ferrum run config/examples/standalone-http.yaml        # SIGHUP reloads, SIGTERM drains
+cargo build --release --locked -p ferrum-bin
+
+./target/release/ferrum check config/examples/standalone-http.yaml   # validate the configuration
+./target/release/ferrum run   config/examples/standalone-http.yaml   # SIGHUP reloads, SIGTERM drains
 ```
 
-## Kubernetes quick start (v0.3)
+The [standalone quick start](docs/book/src/getting-started/quickstart-standalone.md) walks through a first route, metrics, reload and shutdown.
 
-Ferrum ships a Gateway API controller (`ferrum-controller`) and a Helm chart. The controller provisions one data-plane
-Deployment per `Gateway` and distributes compiled config through a per-Gateway Secret. It passes the Gateway API v1.7.0
-GATEWAY-HTTP Core and Extended (31 claimed features, including request mirror, CORS, retry and backend timeout) and
-GATEWAY-GRPC Core and Extended conformance profiles; the exact claim is `tests/conformance/features.txt`. Design: [docs/v0.3-kubernetes-design.md](docs/v0.3-kubernetes-design.md).
-Needs Docker, k3d, kubectl and helm.
+### Kubernetes
+
+There is no published image yet: build it with the `kubernetes` feature and load it into your cluster, then install the chart.
 
 ```sh
-tests/conformance/k3d-up.sh        # k3d cluster "ferrum", Gateway API CRDs, image build + import, helm install
-kubectl apply -f - <<'EOF'
+docker build -f deploy/docker/Dockerfile --build-arg FERRUM_FEATURES=kubernetes -t ferrum-gateway:dev .
+# load ferrum-gateway:dev into every node of your cluster (k3d: k3d image import), then install the chart;
+# it also installs the Gateway API v1.7.0 CRDs
+helm install ferrum deploy/helm/ferrum-gateway --namespace ferrum-system --create-namespace
+```
+
+```yaml
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
-metadata: {name: web, namespace: default}
+metadata: {name: web}
 spec:
   gatewayClassName: ferrum
   listeners: [{name: http, port: 80, protocol: HTTP}]
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
-metadata: {name: web, namespace: default}
+metadata: {name: web}
 spec:
   parentRefs: [{name: web}]
   rules: [{backendRefs: [{name: my-service, port: 8080}]}]
-EOF
-kubectl get gateway web              # PROGRAMMED=True once a pod applied the config; ADDRESS is the Service ClusterIP
-tests/k8s/run.sh                     # smoke suite; tests/conformance/run.sh runs the conformance suite
 ```
 
-See [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md#6-v03-kubernetes-fr-16-reproduce) for evidence, reproduction and limits.
+The [Kubernetes quick start](docs/book/src/getting-started/quickstart-kubernetes.md) covers a complete local setup with k3d.
 
-## Develop locally
+## Architecture
 
-Install Rust with rustup. Cargo uses the version and components in [rust-toolchain.toml](rust-toolchain.toml).
-
-```sh
-cargo build --workspace --all-features --locked
-cargo run --locked -- --version
-cargo run --locked -- --help
+```mermaid
+flowchart LR
+  subgraph cp[Control plane]
+    C[ferrum-controller] -->|watches| API[(Kubernetes API<br/>Gateway, HTTPRoute, GRPCRoute)]
+    C -->|compiled config| S[config Secret]
+  end
+  subgraph dp[Data plane, one Deployment per Gateway]
+    F[ferrum] -->|routes| U1[Service A]
+    F --> U2[Service B]
+  end
+  S -->|watch, validate, swap| F
+  F -->|ACK / NACK| CM[status ConfigMap]
+  Client((Clients)) --> F
 ```
 
-## Run the Pingora protocol spike
+In standalone mode the same `ferrum` binary reads a YAML file instead of a Secret. Each configuration is validated and compiled into an immutable routing snapshot that is swapped atomically, so in-flight requests finish on the version they started with. More in [Architecture](docs/book/src/architecture/overview.md).
 
-Install the [native build and smoke test prerequisites](docs/spikes/F-002-pingora.md#reproduce) first. The smoke test starts a local echo server and the proxy on loopback, generates temporary TLS certificates, and checks HTTP/1.1, HTTP/2 and TLS verification.
+## Documentation
 
-```sh
-cargo build --locked -p ferrum-proxy --example pingora_spike
-python3 tests/integration/pingora_smoke.py target/debug/examples/pingora_spike
-```
+The documentation is an [mdBook](https://rust-lang.github.io/mdBook/) in [`docs/book`](docs/book/src/SUMMARY.md). Read it on GitHub or build it locally with `mdbook serve docs/book`.
 
-See the [F-002 report](docs/spikes/F-002-pingora.md) for prerequisites, the protocol matrix and the manual proxy command.
+| | |
+|---|---|
+| [Getting started](docs/book/src/getting-started/installation.md) | Installation, standalone and Kubernetes quick starts, core concepts |
+| [User guide](docs/book/src/guide/configuration.md) | Routing, TLS, upstreams, resilience, policies, lifecycle, admin API, observability, multi-tenancy |
+| [Kubernetes](docs/book/src/kubernetes/overview.md) | Controller, Helm, routes, conformance, data planes, troubleshooting |
+| [Operations](docs/book/src/operations/production.md) | Production checklist, security hardening, performance and limits, releases |
+| [Reference](docs/book/src/reference/configuration.md) | Configuration, CLI, environment variables, metrics, admin API, controller and Helm values |
 
-## Integration suites
+Design and evidence: [product requirements](docs/PRD.md), [technical design](docs/TDD.md), [architecture decisions](docs/adr/README.md), [acceptance evidence](docs/ACCEPTANCE.md) and [benchmarks](docs/benchmarks/).
 
-Build the binary, then run each script with its path. CI runs all of them.
+## Performance
 
-```sh
-cargo build --workspace --all-features --locked
-for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke otel_smoke retry_smoke tls_sni_smoke; do
-  python3 -B tests/integration/$t.py target/debug/ferrum
-done
-python3 -B tests/security/security_suite.py target/debug/ferrum
-# v0.4 multi-tenancy (FR-17, F-029, F-030): logical isolation inside one shared process only
-for t in tests/integration/tenant_isolation_smoke.py tests/integration/tenant_ssrf_smoke.py tests/security/tenant_security_suite.py tests/pilot/tenant_pilot.py; do
-  python3 -B $t target/debug/ferrum
-done
-cargo test -p ferrum-bin --test fr15   # WebSocket and gRPC against local servers
-```
-
-## Workspace checks
-
-Run the same checks configured for Linux amd64 and arm64 in [CI](.github/workflows/ci.yml).
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
-```
+Measurements so far are **indicative, from one shared laptop host**, and are not a substitute for dedicated-host benchmarks: on that host the gateway held 100,000 concurrent connections at default timeouts, and the TDD test matrix (HTTP/1.1 rates up to 12,000 requests/s, 1 MiB bodies, HTTP/2, up to 1,000 routes and 1,000 connections) completed with 0 errors in 47.4 million requests. Methods, raw results and limits are in [Performance and limits](docs/book/src/operations/performance.md). No NGINX comparison has been run yet.
 
 ## Project layout
 
-- [crates](crates) contains the CLI and library boundaries from the TDD. `ferrum-controller`, `ferrum-gwapi`, `ferrum-k8s-contract` and `ferrum-k8s-provider` implement the v0.3 Kubernetes integration.
-- [config/examples](config/examples) contains the proposed YAML contract. The [standalone HTTP example](config/examples/standalone-http.yaml) is a design example until F-004 adds validation.
-- [tests/integration](tests/integration) contains the protocol smoke test. `benchmarks/` and `deploy/` reserve paths for the Linux benchmark harness and deployment assets. Indicative single-host scale, fuzzing and churn-soak evidence (not dedicated-host benchmarks, no NGINX comparison): [docs/benchmarks/local-scale.md](docs/benchmarks/local-scale.md), [docs/benchmarks/k8s-scale.md](docs/benchmarks/k8s-scale.md), [docs/fuzzing.md](docs/fuzzing.md), summarized in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) sections 13 and 14 (round 5: memory at the route cap in [docs/benchmarks/memory.md](docs/benchmarks/memory.md), the endpoint-correctness churn soak in [docs/benchmarks/k8s-churn-verify.md](docs/benchmarks/k8s-churn-verify.md); round 6, ACCEPTANCE section 15: one fd per connection; 100k connections at default timeouts held in 13 of 13 runs on the final-source binaries, with p99 4-12 ms when the load generator starts without TIME_WAIT carryover, on one shared host, so not a dedicated-host result; round 7, ACCEPTANCE section 16: the TDD section 16 dimensions one host can run (H1 rates, 1 MiB, HTTP/2, 10/100/1000 routes, 1000 connections) at TDD timing with 0 errors in 47.4 million requests, 100k held again, and an interleaved A/B showing no 100k regression against round 6; the per-request cost study is in [docs/benchmarks/per-request-cost.md](docs/benchmarks/per-request-cost.md)).
+| Path | Contents |
+|---|---|
+| [`crates/`](crates) | The workspace: `ferrum-bin` (CLI), `ferrum-proxy` (Pingora data plane), `ferrum-config`, `ferrum-router`, `ferrum-upstream`, `ferrum-policy`, `ferrum-telemetry`, `ferrum-admin`, `ferrum-tenancy`, `ferrum-model`, and the Kubernetes crates `ferrum-controller`, `ferrum-gwapi`, `ferrum-k8s-contract`, `ferrum-k8s-provider` ([crate map](docs/book/src/architecture/crates.md)) |
+| [`config/examples/`](config/examples) | Example configurations for the standalone gateway and tenant slices |
+| [`deploy/`](deploy) | Container image build and the Helm chart |
+| [`tests/`](tests) | Integration, security, tenant, Kubernetes smoke, conformance, fuzzing and scale suites |
+| [`docs/`](docs) | Documentation book, design documents, ADRs and evidence |
 
-## Project documents
+## Contributing
 
-- [Product requirements](docs/PRD.md)
-- [Technical design](docs/TDD.md)
-- [Engineering roadmap](docs/ROADMAP.md)
-- [Architecture decisions](docs/adr/README.md)
-- [Dependency policy](docs/dependencies.md)
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and the checks a pull request must pass, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Runtime budgets and shutdown
+## Security
 
-`ferrum run` reads these optional environment variables once at startup: `FERRUM_HEADER_TIMEOUT_MS` (10000), `FERRUM_KEEPALIVE_TIMEOUT_MS` (30000), `FERRUM_HANDSHAKE_TIMEOUT_MS` (5000), `FERRUM_DEADLINE_KILL_GRACE_MS` (1000) and `FERRUM_SHUTDOWN_GRACE_MS` (30000, the single deadline for unready, stop-accept and drain). See [docs/security-review.md](docs/security-review.md). Security and lifecycle checks: `python3 tests/security/security_suite.py target/debug/ferrum` and `python3 tests/integration/lifecycle_smoke.py target/debug/ferrum`.
+Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in public issues.
+
+## License
+
+Ferrum Gateway is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

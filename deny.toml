@@ -36,7 +36,7 @@ allow = [
   "Apache-2.0 WITH LLVM-exception",
 ]
 
-# Workspace crates are unpublished (publish = false) and carry no license field yet.
+# Workspace crates are unpublished (publish = false) and licensed Apache-2.0 (workspace `license`).
 [licenses.private]
 ignore = true
 

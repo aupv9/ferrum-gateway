@@ -1,0 +1,9 @@
+Ferrum Gateway
+Copyright 2026 The Ferrum Gateway Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is built on Pingora (https://github.com/cloudflare/pingora), Copyright Cloudflare, Inc.,
+licensed under the Apache License, Version 2.0. Third-party dependencies and their licenses
+are listed by `cargo deny --all-features list` and in the CycloneDX SBOMs produced by the
+supply-chain workflow.

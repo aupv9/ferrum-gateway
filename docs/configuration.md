@@ -4,6 +4,10 @@ YAML, one document, `apiVersion: ferrum.io/v1alpha1`, camelCase keys, unknown fi
 at most 1 MiB. Relative file paths in a config file resolve against that file's directory.
 Errors carry field paths such as `routes[0].auth.jwt.algorithms[0]`.
 
+> The documentation book has a curated key-by-key reference with defaults and limits:
+> [docs/book/src/reference/configuration.md](book/src/reference/configuration.md). This file keeps the design notes and
+> evidence links.
+
 Examples: `config/examples/api-gateway.yaml` (every v0.2 field), `config/examples/grpc.yaml`
 (gRPC and WebSocket), `standalone-http.yaml`, `standalone-https.yaml`, `docker-http.yaml`.
 
@@ -13,7 +17,7 @@ Examples: `config/examples/api-gateway.yaml` (every v0.2 field), `config/example
 |---|---|
 | `ferrum check <config>` | schema and cross-reference validation; reads TLS files but no secrets; binds nothing |
 | `ferrum check --deep <config>` | also what `run` checks before serving: JWKS files, HMAC secret and admin token files (size, `chmod 600`), admin mTLS material |
-| `ferrum run <config>` | load, deep-check, recover persisted admin state if any, start; SIGHUP reloads; SIGTERM/SIGINT drains |
+| `ferrum run <config>` | load, deep-check, recover persisted admin state if any, start; SIGHUP reloads; SIGTERM drains (closes admission, stops accepting, waits for admitted requests within `FERRUM_SHUTDOWN_GRACE_MS`); SIGINT closes admission and stops accepting without waiting |
 | `ferrum run --kubernetes-secret <ns>/<name> [--kubernetes-status <ns>/<name>]` | Kubernetes mode (build feature `kubernetes`; see below). Excludes a config path |
 | `ferrum version`, `--version`, `--help` | |
 
@@ -124,9 +128,9 @@ tls:
   answers 422 before committing). Established connections keep their negotiated session, new
   handshakes use the new certificates. Certificate paths appear in admin config views; key
   material never does.
-- **Rotation caveats**: certificate content is read from the configured paths at each apply, so a
-  rollback re-applies the *current* file contents with the old configuration, not the old
-  certificate bytes. TLS session tickets are keyed per listener at startup and are not rotated
+- **Rotation caveats**: certificate content is read from the configured paths at each apply; an admin
+  rollback restores the exact certificate bytes that were validated for the target revision
+  (`revalidate_retained`, checked by `tests/integration/tls_sni_smoke.py`), not the current file contents. TLS session tickets are keyed per listener at startup and are not rotated
   with certificates; a client holding a ticket may resume until it expires (restart to
   invalidate). Routing and certificates are published one after the other (writers are
   serialized), so a handshake in that instant may see new routes with the old certificate.
@@ -146,7 +150,8 @@ plus optional policies applied in this order: JWT, rate limit, request header tr
   `maxKeys` 32, `maxBytes` 262144), `clockSkewSecs` (60, max 300), `requiredClaims`,
   `tokenSource` (`header: authorization`, `prefix: Bearer`). `exp` is always required.
   401 for authenticity failures (with `WWW-Authenticate`), 403 for issuer/audience/claims.
-- `rateLimit` (FR-13): `requestsPerSecond`, `burst`, `key: route|clientIp|header` (+ `header`),
+- `rateLimit` (FR-13): `requestsPerSecond`, `burst`, `key: route|clientIp|header|jwtClaim` (+ `header`, or `claim` for
+  `jwtClaim`, which needs `auth.jwt` on the route),
   `maxKeys` (10000, LRU-bounded). 429 with `Retry-After`.
 - `headers.request|response`: `set`, `add`, `remove` (hop-by-hop, `host`, `content-length`
   are forbidden).

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -14 284 284" width="256" height="256" role="img" aria-label="Ferrum Gateway">
+  <title>Ferrum Gateway</title>
+  <defs>
+  </defs>
+  <polygon points="236.00,128.00 182.00,221.53 74.00,221.53 20.00,128.00 74.00,34.47 182.00,34.47" fill="#1F2328" stroke="#1F2328" stroke-width="28" stroke-linejoin="round"/>
+  <path d="M84 70 V186" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M84 70 H180" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M84 128 H158" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M158 48 L190 70 L158 92" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M136 106 L168 128 L136 150" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

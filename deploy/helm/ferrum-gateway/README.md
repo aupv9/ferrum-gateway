@@ -39,7 +39,9 @@ helm template ferrum deploy/helm/ferrum-gateway -n ferrum-system | kubectl apply
 
 The data plane runs with `ferrum run --kubernetes-secret` (features `kubernetes`) in the same image. The controller flags used by the
 chart are `--controller-name --class-name --namespace --leader-election --lease-name --data-plane-image --default-replicas
---metrics-addr --debounce-ms`; it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr` (0.0.0.0:8081) for kubelet httpGet probes.
+--metrics-addr --debounce-ms`, plus `--supported-features` and `--data-plane-resources` (both set by the default values) and
+`--tenancy-configmap` (when `tenancy.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
+controller's own default is 0.0.0.0:8080), for kubelet httpGet probes. All flags and values: `docs/book/src/reference/controller.md`.
 
 ## Hardening notes (RBAC, ACK trust, fencing)
 

@@ -1,0 +1,64 @@
+name: Bug report
+description: Something does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. **Security problems must not be reported here**: use the
+        repository's Security tab ("Report a vulnerability"), see SECURITY.md.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - ferrum (standalone gateway)
+        - ferrum-controller (Kubernetes)
+        - Helm chart
+        - Admin API
+        - Multi-tenancy
+        - Documentation
+        - Build, CI or release
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `ferrum --version` and the commit (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and architecture; for Kubernetes also the distribution and version.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Minimal configuration
+      description: The smallest config or set of manifests that reproduces the problem. Remove secrets.
+      render: yaml
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ferrum run config.yaml
+        2. curl -v http://127.0.0.1:8080/...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and metrics
+      description: Relevant access log lines, error output, `kubectl describe` output or metrics.
+      render: text

@@ -1,5 +1,7 @@
 # Admin API (FR-14)
 
+> The endpoint-by-endpoint reference with request and response bodies, status codes (including the 429 brute-force throttle) and server limits is in the documentation book: [docs/book/src/reference/admin-api.md](book/src/reference/admin-api.md).
+
 The admin API validates, applies and rolls back the running configuration without restarting
 the process. It is disabled unless the config has an `admin` section; there are no default
 credentials. Evidence: `crates/ferrum-admin/tests/api.rs` (18 tests),

@@ -3,7 +3,9 @@ name: Supply chain
 # First executed on GitHub on 2026-12-07 (all jobs green, docs/ACCEPTANCE.md section 16.8).
 'on':
   push:
+    paths-ignore: ['docs/**', '**.md']   # documentation-only changes run the Docs workflow instead
   pull_request:
+    paths-ignore: ['docs/**', '**.md']
   # No daily schedule (2026-12-08: saves the private repository's Actions minutes). New
   # advisories appear without code changes, so run it by hand before a release.
   workflow_dispatch:

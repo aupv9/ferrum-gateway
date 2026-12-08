@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to Ferrum Gateway are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ferrum Gateway will follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from its first tagged release; until 1.0, minor versions may contain breaking changes.
+
+## [Unreleased]
+
+No version has been tagged yet. The workspace version is `0.1.0`. This entry summarizes the initial development line.
+
+### Added
+
+**Standalone gateway (`ferrum`)**
+- YAML configuration with `ferrum check` (schema and cross-references) and `ferrum check --deep` (also referenced files), and exit codes 0/1/2.
+- HTTP/1.1 and HTTP/2 proxying on Pingora with streaming bodies; HTTPS listeners with SNI certificate selection and certificate hot swap.
+- Host, path and header routing compiled into immutable routing snapshots.
+- Weighted and least-active load balancing, active and passive health checks, safe retries with a retry budget, circuit breaking, per-route timeouts and overflow limits.
+- JWT/JWKS authentication, local rate limits and header transforms.
+- Qualified WebSocket and gRPC (h2 and h2c) proxying.
+- Atomic configuration reload on SIGHUP with last-known-good fallback; graceful drain on SIGTERM; header, keep-alive, handshake and shutdown budgets.
+- Prometheus metrics, structured JSON access logs (written in batches) and OpenTelemetry tracing over OTLP/HTTP.
+- Admin API with token or mTLS authentication, an audit log and a persisted last-known-good configuration.
+
+**Kubernetes (`ferrum-controller` and Helm chart)**
+- Gateway API controller that provisions one data-plane Deployment and Service per `Gateway` and distributes compiled configuration through a per-Gateway Secret, with ACK/NACK reporting through a status ConfigMap and leader election.
+- Gateway API v1.7.0 conformance: GATEWAY-HTTP Core and Extended (including request mirroring, CORS, retries and backend timeouts) and GATEWAY-GRPC Core and Extended, all passing.
+- Route admission at the compiled-route cap: admitted routes keep their slots across restarts and leader changes; excess routes report `Accepted=False` with reason `RouteLimitExceeded`.
+- Helm chart with RBAC, PodDisruptionBudget, ServiceMonitor and configurable data-plane resources.
+
+**Multi-tenancy (alpha)**
+- Tenant ownership of routes and upstreams, per-tenant budgets (routes, upstreams, endpoints, certificates, in-flight requests, WebSocket connections, request rate and configuration write rate), destination policy against SSRF, delegated configuration and tenant-scoped admin tokens. Isolation is logical, inside one shared process.
+
+**Project**
+- CI on native Linux amd64 and arm64; supply-chain checks (`cargo audit`, `cargo deny`, CycloneDX SBOMs, system OpenSSL linkage).
+- Fuzzing targets for configuration parsing, tenant slices, routing, host normalization, Gateway API translation, the Kubernetes config contract, JWT verification and admin request bodies; integration, security, tenant and pilot test suites.
+- Single-host, indicative scale and soak evidence (100k concurrent connections held, TDD section 16 matrix, churn soaks) in `docs/benchmarks/`.
+- Apache License 2.0, documentation book (`docs/book`), logo and community health files.
+
+### Known gaps before a stable release
+
+- No 72-hour soak, no dedicated-host benchmarks and no NGINX baseline comparison yet.
+- The release workflow (signed multi-arch images on ghcr.io) has not run; there are no published binaries or images.
+
+[Unreleased]: https://github.com/aupv9/ferrum-gateway/commits/main
