@@ -11,7 +11,11 @@ use std::{
 
 use http::HeaderName;
 
-use ferrum_model::{Route, RouteHost, parse_route_host, validate_route_path};
+pub use ferrum_model::EscapedSlashes;
+use ferrum_model::{
+    Route, RouteHost, normalize_request_path, parse_route_host, validate_request_path,
+    validate_route_path,
+};
 
 /// A configuration error at a specific route field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +104,19 @@ pub fn normalize_authority(authority: &str) -> Result<(Cow<'_, str>, Option<u16>
         Some(port)
     };
     Ok((normalize_exact_host(host), port))
+}
+
+/// Bring a request path into the canonical form that [`RouteIndex::find_request`] matches.
+///
+/// Escapes of letters, digits and `-._~` are decoded and other escapes get uppercase hex digits.
+/// `.` and `..` segments, `//`, `;` and (unless `escaped_slashes` is `Keep`) `%2F` and `%5C` are
+/// rejected, so the router never matches other segments than a decoding backend would serve.
+/// Callers forward the returned path upstream; it is borrowed when the input was canonical.
+pub fn normalize_path(
+    path: &str,
+    escaped_slashes: EscapedSlashes,
+) -> Result<Cow<'_, str>, MatchError> {
+    normalize_request_path(path, escaped_slashes).map_err(|_| MatchError::InvalidPath)
 }
 
 /// A route plus its precompiled predicates and sort key.
@@ -531,9 +548,10 @@ impl RouteIndex {
     /// longest wildcard suffix and the catch-all. Each host prefers an exact
     /// path, then the longest prefix that ends on a segment boundary.
     ///
-    /// The query is ignored. Paths retain their case, percent escapes, dot
-    /// segments and repeated or trailing slashes. A trailing slash on a prefix
-    /// is required in the matching path and starts another segment.
+    /// The query is ignored. The path must be canonical (see [`normalize_path`]); any other
+    /// path is [`MatchError::InvalidPath`]. Paths are case-sensitive and keep their trailing
+    /// slash. A trailing slash on a prefix is required in the matching path and starts another
+    /// segment.
     pub fn find(
         &self,
         listener: &str,
@@ -545,7 +563,7 @@ impl RouteIndex {
             return Err(MatchError::InvalidPath);
         }
         let path = path.split_once('?').map_or(path, |(path, _)| path);
-        validate_route_path(path).map_err(|_| MatchError::InvalidPath)?;
+        validate_request_path(path).map_err(|_| MatchError::InvalidPath)?;
         Ok(self
             .listeners
             .get(listener)
@@ -562,7 +580,8 @@ impl RouteIndex {
     /// header and query predicates all hold wins. Candidates in a list are sorted
     /// by method presence, header count, query count and `order`, then config index.
     /// Header values compare exactly with repeated lines joined by ", "; query
-    /// values compare after percent-decoding, using the first occurrence of a name.
+    /// values compare after percent-decoding, using the first occurrence of a name. The path
+    /// must be canonical, as for [`RouteIndex::find`].
     pub fn find_request(
         &self,
         listener: &str,
@@ -572,7 +591,7 @@ impl RouteIndex {
         if request.path.contains(['#', '?']) {
             return Err(MatchError::InvalidPath);
         }
-        validate_route_path(request.path).map_err(|_| MatchError::InvalidPath)?;
+        validate_request_path(request.path).map_err(|_| MatchError::InvalidPath)?;
         Ok(self.listeners.get(listener).and_then(|hosts| {
             hosts.find(&host, request.path, &|candidate: &Candidate| {
                 candidate.matches(request)

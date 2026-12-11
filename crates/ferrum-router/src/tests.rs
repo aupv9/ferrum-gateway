@@ -61,31 +61,26 @@ fn host_precedence_uses_matching_paths_and_dot_boundaries() {
 }
 
 #[test]
-fn path_precedence_preserves_segments_and_escapes() {
+fn path_precedence_on_canonical_paths() {
     let index = RouteIndex::compile(&[
         route("root", "public", "*", "/", false),
         route("api", "public", "*", "/api", false),
         route("api-slash", "public", "*", "/api/", false),
-        route("repeated", "public", "*", "/api//", false),
         route("next", "public", "*", "/api/v1", false),
         route("next-exact", "public", "*", "/api/v1", true),
-        route("escaped", "public", "*", "/api/a%2Fb", true),
-        route("dot-segment", "public", "*", "/api/../", false),
+        route("escaped", "public", "*", "/api/a%20b", true),
     ])
     .unwrap();
 
     for (path, expected) in [
         ("/api", "api"),
         ("/api/", "api-slash"),
-        ("/api//value", "repeated"),
         ("/api/v1?query=1&query=2", "next-exact"),
         ("/api/v1/resource", "next"),
         ("/api/v11", "api-slash"),
-        ("/api/a%2Fb", "escaped"),
-        ("/api/a%2fb", "api-slash"),
+        ("/api/a%20b", "escaped"),
         ("/api/a/b", "api-slash"),
-        ("/api/../resource", "dot-segment"),
-        ("/api%2Fv1", "root"),
+        ("/api%20v1", "root"),
         ("/apix", "root"),
         ("/API", "root"),
     ] {
@@ -95,6 +90,73 @@ fn path_precedence_preserves_segments_and_escapes() {
             "{path}"
         );
     }
+}
+
+/// Security regression: a route's policy must not be skipped by spelling its path differently
+/// (`/%61dmin`, `/./admin`, `//admin`, `/admin;x`, `/admin%2Fx`); see `normalize_path`.
+#[test]
+fn non_canonical_paths_are_rejected_in_config_and_requests() {
+    for path in [
+        "/api//",
+        "/api/a%2Fb",
+        "/api/../",
+        "/api;v=1",
+        "/%61pi",
+        "/caf%c3%a9",
+    ] {
+        for exact in [true, false] {
+            let error = RouteIndex::compile(&[route("r", "public", "*", path, exact)]).unwrap_err();
+            assert_eq!(
+                error.field,
+                if exact { "path" } else { "pathPrefix" },
+                "{path}"
+            );
+        }
+    }
+    let index = RouteIndex::compile(&[
+        route("root", "public", "*", "/", false),
+        route("admin", "public", "*", "/admin", false),
+    ])
+    .unwrap();
+    for path in [
+        "/admin//x",
+        "//admin",
+        "/x/../admin",
+        "/./admin",
+        "/admin;x",
+        "/%61dmin",
+        "/admin%2fx",
+    ] {
+        assert_eq!(
+            index.find("public", "example.test", path).unwrap_err(),
+            MatchError::InvalidPath,
+            "{path}"
+        );
+    }
+    // Canonical escaped slashes match literally; whether to accept them is the caller's choice.
+    assert_eq!(
+        matched(&index, "public", "example.test", "/admin%2Fx"),
+        Some("root")
+    );
+
+    for (raw, expected) in [
+        ("/%61dmin/x", Some("admin")),
+        ("/ADMIN", Some("root")),
+        ("/x/../admin", None),
+        ("/%2E%2E/admin", None),
+        ("//admin", None),
+        ("/admin;x/y", None),
+        ("/admin%2Fx", None),
+    ] {
+        let found = normalize_path(raw, EscapedSlashes::Reject)
+            .ok()
+            .map(|path| matched(&index, "public", "example.test", &path));
+        assert_eq!(found, expected.map(Some), "{raw}");
+    }
+    assert_eq!(
+        normalize_path("/repo/group%2fproject", EscapedSlashes::Keep).as_deref(),
+        Ok("/repo/group%2Fproject")
+    );
 }
 
 #[test]
@@ -154,7 +216,14 @@ fn malformed_match_inputs_fail_before_lookup() {
             "{invalid}"
         );
     }
-    for invalid in ["", "relative/path", "/partial%2", "/path#fragment"] {
+    for invalid in [
+        "",
+        "relative/path",
+        "/partial%2",
+        "/path#fragment",
+        "/a/../b",
+        "//",
+    ] {
         assert_eq!(
             index.find("public", "example.test", invalid).unwrap_err(),
             MatchError::InvalidPath
@@ -799,4 +868,51 @@ fn fr16_ext_listener_isolation_requires_all_or_no_routes_scoped() {
     // Different listeners are independent.
     let other = route("p", "other", "*", "/p", false);
     RouteIndex::compile(&[other, scoped("s", "*", "*", "/s")]).unwrap();
+}
+
+mod canonical_paths {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Any accepted spelling normalizes to a canonical path that normalizes to itself.
+        #[test]
+        fn normalize_is_idempotent(raw in "/[a-zA-Z0-9%./;~_-]{0,24}") {
+            for mode in [EscapedSlashes::Reject, EscapedSlashes::Keep] {
+                if let Ok(path) = normalize_path(&raw, mode) {
+                    prop_assert!(ferrum_model::validate_request_path(&path).is_ok());
+                    prop_assert!(matches!(normalize_path(&path, mode), Ok(Cow::Borrowed(_))));
+                }
+            }
+        }
+
+        /// Escaping letters, digits and -._~ (in either hex case) never changes the route.
+        #[test]
+        fn escaped_spellings_route_like_the_plain_path(
+            segments in prop::collection::vec("[a-c0-9._~-]{1,3}", 1..4),
+            mask in any::<u64>(),
+            lower in any::<bool>(),
+        ) {
+            let plain = format!("/{}", segments.join("/"));
+            let mut escaped = String::new();
+            for (at, byte) in plain.bytes().enumerate() {
+                if byte != b'/' && (mask >> (at % 64)) & 1 == 1 {
+                    let hex = format!("%{byte:02X}");
+                    escaped.push_str(&if lower { hex.to_lowercase() } else { hex });
+                } else {
+                    escaped.push(char::from(byte));
+                }
+            }
+            let plain_result = normalize_path(&plain, EscapedSlashes::Reject);
+            let escaped_result = normalize_path(&escaped, EscapedSlashes::Reject);
+            prop_assert_eq!(plain_result.as_deref().ok(), escaped_result.as_deref().ok());
+            if let Ok(path) = escaped_result {
+                let index = RouteIndex::compile(&[
+                    route("root", "l", "*", "/", false),
+                    route("deep", "l", "*", &plain, false),
+                ]).unwrap();
+                prop_assert_eq!(matched(&index, "l", "h.test", &path), Some("deep"));
+            }
+        }
+    }
 }

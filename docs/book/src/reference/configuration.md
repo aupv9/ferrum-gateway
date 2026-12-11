@@ -86,7 +86,7 @@ A route has a match (`host`, `path` or `pathPrefix`, plus optional `method`, `he
 | `listener` | string | required | Name of an existing listener. |
 | `host` | string | required | Exact DNS name, IP address, bracketed IPv6, `*.suffix` or `*`. |
 | `path` | string | none | Exact path. Set exactly one of `path` and `pathPrefix`. |
-| `pathPrefix` | string | none | Segment prefix. Paths must start with `/`. Percent escapes stay encoded when matching. |
+| `pathPrefix` | string | none | Segment prefix. Paths must start with `/` and be canonical: no `.`/`..` or empty segments, no `;`, no `%2F`/`%5C`, no escaped letters, digits or `-._~`, and uppercase hex in other escapes. Requests are normalized to the same form before matching. |
 | `method` | string | any | Uppercase method: GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE or PATCH. |
 | `headerMatches` | list of `{name, value}` | none | Exact matches, at most 16, names case-insensitive and unique. |
 | `queryMatches` | list of `{name, value}` | none | Exact matches, at most 16, names case-sensitive and unique. |
@@ -344,6 +344,7 @@ When every circuit of an upstream is open the gateway answers 503.
 | `limits.maxBodyBytes` | int | 10485760 | Maximum request body size (10 MiB). Positive. For gRPC it counts all request message bytes on a call. |
 | `limits.maxInFlight` | int | 10000 | Concurrent admitted requests per process. Beyond it requests get 503. Restart to change. |
 | `limits.maxConnections` | int | 10000 | Concurrent client connections per process. Further connections are closed at accept. Restart to change. |
+| `limits.escapedSlashes` | `reject` or `keep` | `reject` | Request paths with `%2F` or `%5C`. `reject` answers `400`. `keep` forwards them encoded inside one segment, for APIs such as `group%2Fproject`; use it only when every backend keeps them encoded. Dot segments, `//` and `;` are rejected either way. |
 
 `maxInFlight` and `maxConnections` must be at least 1 (the upper bound, one eighth of the largest `usize`, is far above any usable value). Connection timeouts are not config keys; they are [environment variables](environment.md).
 

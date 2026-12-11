@@ -17,6 +17,7 @@ mod tls;
 mod transport;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     error::Error as StdError,
     net::SocketAddr,
@@ -34,7 +35,7 @@ use bytes::Bytes;
 use ferrum_config::{Revision, RevisionManager, TlsAssets};
 use ferrum_model::{Config, Limits, ListenerProtocol, Upstream, UpstreamProtocol};
 use ferrum_policy::PolicyOutcome;
-use ferrum_router::{RequestView, RouteIndex, normalize_authority};
+use ferrum_router::{RequestView, RouteIndex, normalize_authority, normalize_path};
 use ferrum_telemetry::{
     AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
     RequestSpanInfo, RequestTrace, RetryBudgetResult, TenantRejectReason, Tracer, TracingConfig,
@@ -755,6 +756,26 @@ impl ProxyHttp for Gateway {
                 return reject(session, 413).await;
             }
         }
+
+        // Route on one canonical path and forward that same path, so a backend that decodes or
+        // resolves the path cannot serve a resource under another route than the one whose
+        // policy ran (`/%61dmin`, `/./admin`, `//admin`, `/admin;x` and `/admin%2Fx` are
+        // either `/admin` or rejected).
+        let canonical =
+            normalize_path(request.uri.path(), limits.escaped_slashes).map(|path| match path {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(path) => Some(path),
+            });
+        match canonical {
+            Err(_) => return reject(session, 400).await,
+            Ok(Some(path)) => {
+                if set_request_path(session.req_header_mut(), &path).is_none() {
+                    return reject(session, 400).await;
+                }
+            }
+            Ok(None) => {}
+        }
+        let request = session.req_header();
 
         let Some(authority) = request_authority(request, self.default_port).map(str::to_owned)
         else {
@@ -1539,6 +1560,18 @@ fn retry_backoff_fits(base: Option<Duration>, attempts: u8, seed: u64, left: Dur
     base.is_none_or(|base| backoff_delay(base, attempts, seed) < left)
 }
 
+/// Replace the request path, keeping the scheme, authority and query.
+fn set_request_path(request: &mut RequestHeader, path: &str) -> Option<()> {
+    let target = match request.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    };
+    let mut parts = request.uri.clone().into_parts();
+    parts.path_and_query = Some(target.parse().ok()?);
+    request.set_uri(http::Uri::from_parts(parts).ok()?);
+    Some(())
+}
+
 /// Apply `URLRewrite`: upstream Host and/or path; the query string is preserved.
 fn rewrite_request(
     request: &mut RequestHeader,
@@ -2318,6 +2351,16 @@ mod tests {
             request.append_header("host", *host).ok()?;
         }
         Some(request)
+    }
+
+    #[test]
+    fn canonical_path_replaces_only_the_path() {
+        let mut absolute = request("http://a.example/%61dmin?q=%7e", &["a.example"]).unwrap();
+        set_request_path(&mut absolute, "/admin").unwrap();
+        assert_eq!(absolute.uri.to_string(), "http://a.example/admin?q=%7e");
+        let mut origin = request("/repo/group%2fproject", &[]).unwrap();
+        set_request_path(&mut origin, "/repo/group%2Fproject").unwrap();
+        assert_eq!(origin.uri.to_string(), "/repo/group%2Fproject");
     }
 
     #[test]

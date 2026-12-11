@@ -43,6 +43,14 @@ pub(crate) fn validate_route(
     base: &str,
     upstream_exists: &dyn Fn(&str) -> bool,
 ) -> Result<()> {
+    // Checked per route (not only when the whole index compiles) so the Kubernetes translator
+    // rejects one route with a non-canonical path instead of the whole configuration.
+    for (field, path) in [("path", &route.path), ("pathPrefix", &route.path_prefix)] {
+        if let Some(path) = path {
+            validate_route_path(path)
+                .map_err(|message| ConfigError::new(format!("{base}.{field}"), message))?;
+        }
+    }
     if let Some(method) = &route.method
         && !METHODS.contains(&method.as_str())
     {

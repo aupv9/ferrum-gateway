@@ -46,7 +46,11 @@ def run(binary, directory, upstreams):
             "endpoints": [{"address": address, "weight": weight} for address, weight in upstreams],
             "tls": False,
         }],
-        "limits": {"maxHeaderBytes": 8192, "maxBodyBytes": 262144, "maxInFlight": 32},
+        # TARGET carries an encoded slash; `keep` checks that it is forwarded unchanged.
+        "limits": {
+            "maxHeaderBytes": 8192, "maxBodyBytes": 262144, "maxInFlight": 32,
+            "escapedSlashes": "keep",
+        },
     }
     config_path = directory / "ferrum.yaml"
     config_path.write_text(json.dumps(config))
@@ -75,6 +79,7 @@ def run(binary, directory, upstreams):
             print("PASS configured HTTPS and HTTP/2 route with forwarded headers stripped")
 
             check_reply(request(http_port, target="/echoish", payload=b""), 404)
+            check_reply(request(http_port, target="/echo;v=1/segment", payload=b""), 400)
             check_reply(request(http_port, payload=PAYLOAD + b"x"), 413)
             check_reply(request(http_port, payload=b"", headers=("X-Large: " + "x" * 8192,)), 431)
             print("PASS segment-prefix boundary and request limits")
