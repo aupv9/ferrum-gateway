@@ -1,7 +1,8 @@
-# Controller image (the same image also carries the `ferrum` data-plane binary).
+# Controller image (the same image also carries the `ferrum` data-plane binary). An empty tag means
+# `v<appVersion>`, the image released with this chart.
 image:
-  repository: ferrum-gateway
-  tag: dev
+  repository: ghcr.io/aupv9/ferrum-gateway
+  tag: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

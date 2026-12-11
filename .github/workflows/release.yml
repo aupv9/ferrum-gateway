@@ -1,9 +1,14 @@
 name: Release
 
-# UNTESTED: this workflow cannot be run from the development environment. The local
-# rehearsal (deploy/docker/release-local.sh, ephemeral key) validated the build, the
-# manifest list and the sign/verify steps; the keyless OIDC flow, ghcr push and
-# attestation steps below have never executed. Run it on a pre-release tag first.
+# Runs on a pushed tag vMAJOR.MINOR.PATCH, or vMAJOR.MINOR.PATCH-PRE for a pre-release, and publishes:
+#   - ghcr.io/<owner>/<repo>:<tag>, a linux/amd64 + linux/arm64 image (feature `kubernetes`, both binaries);
+#     each platform is built natively on its own runner, then joined into one index;
+#   - oci://ghcr.io/<owner>/charts/ferrum-gateway:<version>, the Helm chart, whose default image is the one above;
+#   - a GitHub Release with notes from CHANGELOG.md, Linux binaries, image SBOMs and SHA256SUMS.
+# The image index, each platform image and the chart are signed keylessly (cosign, Sigstore OIDC, public Rekor log),
+# each platform image carries a CycloneDX SBOM attestation, and SHA256SUMS is signed as a Sigstore bundle.
+# Everything is addressed by digest. The job fails before publishing anything if the tag, the workspace version,
+# the chart version and the CHANGELOG disagree, or if the tagged commit is not on main.
 'on':
   push:
     tags: ['v*.*.*']
@@ -11,14 +16,52 @@ name: Release
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  image:
-    name: Build, sign and attest
+  check:
+    name: Check tag and versions
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag, Cargo.toml, Chart.yaml and CHANGELOG.md agree; commit is on main
+        id: version
+        run: |
+          set -euo pipefail
+          re='^v(([0-9]+)\.([0-9]+)\.([0-9]+))(-([0-9A-Za-z.-]+))?$'
+          [[ "$GITHUB_REF_NAME" =~ $re ]] || { echo "::error::tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH[-PRE]"; exit 1; }
+          core="${BASH_REMATCH[1]}"
+          workspace=$(awk -F'"' '/^\[workspace\.package\]/{s=1; next} /^\[/{s=0} s && $1 ~ /^version *= *$/ {print $2; exit}' Cargo.toml)
+          [ "$workspace" = "$core" ] || { echo "::error::Cargo.toml [workspace.package] version is $workspace, the tag says $core"; exit 1; }
+          chart=$(awk '$1 == "version:" {print $2; exit}' deploy/helm/ferrum-gateway/Chart.yaml)
+          [ "$chart" = "$core" ] || { echo "::error::Chart.yaml version is $chart, the tag says $core"; exit 1; }
+          grep -Eq "^## \[${core//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md has no '## [$core] - YYYY-MM-DD' section"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          if [ -n "${BASH_REMATCH[5]}" ]; then echo prerelease=true; else echo prerelease=false; fi >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Image (${{ matrix.platform }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write     # push to ghcr.io
-      id-token: write     # keyless signing (Sigstore OIDC)
+    strategy:
+      matrix:
+        include:
+          - {platform: linux/amd64, arch: amd64, runner: ubuntu-24.04}
+          - {platform: linux/arm64, arch: arm64, runner: ubuntu-24.04-arm}
     steps:
       # ghcr.io requires a lowercase repository path; github.repository keeps the owner's case.
       - name: Compute image name
@@ -26,7 +69,66 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No build cache: a release is built from the tagged source only.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: FERRUM_FEATURES=kubernetes
+          provenance: mode=max
+          sbom: false   # the CycloneDX SBOM is generated and attested explicitly in the next job
+          labels: |
+            org.opencontainers.image.title=Ferrum Gateway
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Record the digest
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-image:
+    name: Image index, SBOMs and signatures
+    needs: [check, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write     # push the index, signatures and attestations
+      id-token: write     # keyless signing (Sigstore OIDC)
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Compute image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -34,48 +136,303 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
 
-      - name: Build and push multi-arch image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          build-args: FERRUM_FEATURES=kubernetes
-          push: true
-          provenance: mode=max
-          sbom: false   # the CycloneDX SBOM below is attested explicitly
-          tags: |
-            ${{ env.IMAGE }}:${{ github.ref_name }}
-
-      # Always address the image by digest, never by tag.
-      - name: Generate image SBOM (CycloneDX)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
-          format: cyclonedx-json
-          output-file: image.cdx.json
-          upload-artifact: true
-          artifact-name: sbom-image-cyclonedx
-
-      - name: Sign image (keyless)
-        run: cosign sign --yes "${IMAGE}@${DIGEST}"
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-
-      - name: Attest SBOM (keyless)
-        run: cosign attest --yes --type cyclonedx --predicate image.cdx.json "${IMAGE}@${DIGEST}"
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-
-      - name: Verify signature and attestation
+      - name: Create the multi-arch index
+        id: index
         run: |
-          identity="https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}"
-          issuer=https://token.actions.githubusercontent.com
-          cosign verify "${IMAGE}@${DIGEST}" \
-            --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
-          cosign verify-attestation "${IMAGE}@${DIGEST}" --type cyclonedx \
-            --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+          set -euo pipefail
+          sources=()
+          for f in digests/*; do sources+=("${IMAGE}@sha256:$(basename "$f")"); done
+          [ "${#sources[@]}" -eq 2 ] || { echo "::error::expected 2 platform digests, got ${#sources[@]}"; exit 1; }
+          docker buildx imagetools create --tag "${IMAGE}:${GITHUB_REF_NAME}" \
+            --annotation "index:org.opencontainers.image.title=Ferrum Gateway" \
+            --annotation "index:org.opencontainers.image.description=Gateway API controller and data plane (ferrum, ferrum-controller)" \
+            --annotation "index:org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.version=${GITHUB_REF_NAME}" \
+            --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+            "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the index digest"; exit 1; }
+          raw=$(docker buildx imagetools inspect "${IMAGE}@${digest}" --raw)
+          for arch in amd64 arm64; do
+            d=$(jq -r --arg a "$arch" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a)]
+                | if length == 1 then .[0].digest else error("expected exactly one linux/\($a) manifest") end' <<<"$raw")
+            echo "$arch=$d" >> "$GITHUB_OUTPUT"
+          done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect "${IMAGE}@${digest}"
+
+      - name: Generate per-platform image SBOMs (CycloneDX)
+        run: |
+          set -euo pipefail
+          mkdir -p sbom
+          "$SYFT" scan --platform linux/amd64 "registry:${IMAGE}@${AMD64}" \
+            -o "cyclonedx-json=sbom/ferrum-${VERSION}-image-linux-amd64.cdx.json"
+          "$SYFT" scan --platform linux/arm64 "registry:${IMAGE}@${ARM64}" \
+            -o "cyclonedx-json=sbom/ferrum-${VERSION}-image-linux-arm64.cdx.json"
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          AMD64: ${{ steps.index.outputs.amd64 }}
+          ARM64: ${{ steps.index.outputs.arm64 }}
+
+      - name: Sign the index and each platform image, attest the SBOMs (keyless)
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+          cosign sign --yes "${IMAGE}@${AMD64}"
+          cosign sign --yes "${IMAGE}@${ARM64}"
+          cosign attest --yes --type cyclonedx --predicate "sbom/ferrum-${VERSION}-image-linux-amd64.cdx.json" "${IMAGE}@${AMD64}"
+          cosign attest --yes --type cyclonedx --predicate "sbom/ferrum-${VERSION}-image-linux-arm64.cdx.json" "${IMAGE}@${ARM64}"
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+          AMD64: ${{ steps.index.outputs.amd64 }}
+          ARM64: ${{ steps.index.outputs.arm64 }}
+
+      - name: Verify signatures and attestations
+        run: |
+          set -euo pipefail
+          identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          issuer=https://token.actions.githubusercontent.com
+          for d in "$DIGEST" "$AMD64" "$ARM64"; do
+            cosign verify "${IMAGE}@${d}" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+          done
+          for d in "$AMD64" "$ARM64"; do
+            cosign verify-attestation "${IMAGE}@${d}" --type cyclonedx \
+              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+          done
+          echo "verified ${IMAGE}@${DIGEST} (index), ${AMD64} (amd64), ${ARM64} (arm64)"
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+          AMD64: ${{ steps.index.outputs.amd64 }}
+          ARM64: ${{ steps.index.outputs.arm64 }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-image
+          path: sbom/
+          if-no-files-found: error
+
+  chart:
+    name: Helm chart
+    needs: [check, publish-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write     # push the chart to ghcr.io
+      id-token: write     # keyless signing (Sigstore OIDC)
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Compute names
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "CHARTS=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts" >> "$GITHUB_ENV"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.2.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Package and check the default image
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/ferrum-gateway
+          helm package deploy/helm/ferrum-gateway --version "$VERSION" --app-version "$VERSION" --destination dist
+          rendered=$(helm template ferrum "dist/ferrum-gateway-${VERSION}.tgz" --namespace ferrum-system)
+          grep -qF "image: \"${IMAGE}:${GITHUB_REF_NAME}\"" <<<"$rendered" \
+            || { echo "::error::the chart's default controller image is not ${IMAGE}:${GITHUB_REF_NAME}"; exit 1; }
+          grep -qF -- "--data-plane-image=${IMAGE}:${GITHUB_REF_NAME}" <<<"$rendered" \
+            || { echo "::error::the chart's default data-plane image is not ${IMAGE}:${GITHUB_REF_NAME}"; exit 1; }
+
+      - name: Push and sign (keyless)
+        id: push
+        run: |
+          set -euo pipefail
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          out=$(helm push "dist/ferrum-gateway-${VERSION}.tgz" "oci://${CHARTS}" 2>&1)
+          echo "$out"
+          digest=$(sed -n 's/^Digest: *//p' <<<"$out")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the chart digest"; exit 1; }
+          cosign sign --yes "${CHARTS}/ferrum-gateway@${digest}"
+          cosign verify "${CHARTS}/ferrum-gateway@${digest}" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  binaries:
+    name: Binaries (linux/${{ matrix.arch }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      CARGO_INCREMENTAL: 0
+      VERSION: ${{ needs.check.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install Pingora build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y cmake libssl-dev pkg-config
+      # Same binaries and features as the image.
+      - run: cargo build --locked --release -p ferrum-bin --features kubernetes -p ferrum-controller
+      - name: Check and package
+        run: |
+          set -euo pipefail
+          v=$(./target/release/ferrum --version); echo "$v"
+          [ "$v" = "ferrum ${VERSION%%-*}" ] || { echo "::error::ferrum --version printed '$v'"; exit 1; }
+          ldd target/release/ferrum > ldd.txt; cat ldd.txt
+          grep -q 'libssl\.so\.3' ldd.txt || { echo "::error::ferrum does not link the system libssl.so.3"; exit 1; }
+          for b in ferrum ferrum-controller; do
+            echo "$b needs $(readelf -W -V "target/release/$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          done
+          name="ferrum-${VERSION}-linux-${ARCH}"
+          mkdir -p "dist/$name"
+          cp target/release/ferrum target/release/ferrum-controller LICENSE NOTICE README.md CHANGELOG.md "dist/$name/"
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [check, publish-image, chart, binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write     # create the release
+      id-token: write     # keyless signing of SHA256SUMS
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+      DIGEST: ${{ needs.publish-image.outputs.digest }}
+      CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+    steps:
+      - name: Compute names
+        run: |
+          {
+            echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "CHARTS=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+            echo "IDENTITY=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom-image
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: dist
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Checksums and their signature (keyless)
+        run: |
+          set -euo pipefail
+          ls -l dist
+          [ "$(find dist -maxdepth 1 -type f | wc -l)" -eq 5 ] || { echo "::error::expected 5 assets (2 binaries, 2 SBOMs, 1 chart)"; exit 1; }
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+          cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          core="${VERSION%%-*}"
+          # readelf reads any ELF architecture, so this covers the arm64 binaries too.
+          mkdir -p "$RUNNER_TEMP/x"
+          for f in dist/*.tar.gz; do tar -xzf "$f" -C "$RUNNER_TEMP/x"; done
+          glibc=$(readelf -W -V "$RUNNER_TEMP"/x/*/ferrum "$RUNNER_TEMP"/x/*/ferrum-controller \
+            | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          [ -n "$glibc" ] || { echo "::error::could not read the glibc requirement"; exit 1; }
+          {
+            if [ "$PRERELEASE" = true ]; then
+              echo "> Pre-release of ${core}: it exercises the release pipeline. Use \`v${core}\` once it is published."
+              echo
+            fi
+            echo "## Artifacts"
+            echo
+            echo "Container image (linux/amd64, linux/arm64; \`ferrum\` and \`ferrum-controller\`):"
+            echo
+            echo '```'
+            echo "${IMAGE}:${GITHUB_REF_NAME}"
+            echo "${IMAGE}@${DIGEST}"
+            echo '```'
+            echo
+            echo "Helm chart (installs the controller with that image by default):"
+            echo
+            echo '```sh'
+            echo "helm install ferrum oci://${CHARTS}/ferrum-gateway --version ${VERSION} \\"
+            echo "  --namespace ferrum-system --create-namespace"
+            echo '```'
+            echo
+            echo "Linux binaries: \`ferrum-${VERSION}-linux-{amd64,arm64}.tar.gz\` below. They link the system OpenSSL 3 (\`libssl.so.3\`) and need glibc ${glibc#GLIBC_} or newer (Ubuntu 24.04, Debian 13 or later)."
+            echo
+            echo "## Verify"
+            echo
+            echo '```sh'
+            echo "cosign verify ${IMAGE}@${DIGEST} \\"
+            echo "  --certificate-identity ${IDENTITY} \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo "cosign verify ${CHARTS}/ferrum-gateway@${CHART_DIGEST} \\"
+            echo "  --certificate-identity ${IDENTITY} \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo "cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \\"
+            echo "  --certificate-identity ${IDENTITY} \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo "sha256sum --check --ignore-missing SHA256SUMS"
+            echo '```'
+            echo
+            echo "Each platform image also carries a CycloneDX SBOM attestation (\`cosign verify-attestation --type cyclonedx\` on the platform digest); the same SBOMs are attached below."
+            echo
+            # The section runs to the next "## [" heading or the link definitions at the end of the file.
+            awk -v v="$core" 'index($0, "## [" v "]") == 1 {on = 1; next}
+              on && (index($0, "## [") == 1 || /^\[[^ ]*\]: /) {exit} on' CHANGELOG.md \
+              | sed 's/^### /## /'
+          } > notes.md
+          cat notes.md
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          flags=(--verify-tag --title "Ferrum Gateway ${GITHUB_REF_NAME}" --notes-file notes.md)
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -14,5 +14,5 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 app.kubernetes.io/name: ferrum-controller
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
-{{- define "ferrum.image" -}}{{ printf "%s:%s" .Values.image.repository .Values.image.tag }}{{- end -}}
+{{- define "ferrum.image" -}}{{ printf "%s:%s" .Values.image.repository (default (printf "v%s" .Chart.AppVersion) .Values.image.tag) }}{{- end -}}
 {{- define "ferrum.dataPlaneImage" -}}{{ default (include "ferrum.image" .) .Values.dataPlane.image }}{{- end -}}

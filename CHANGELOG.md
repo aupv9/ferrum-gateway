@@ -2,11 +2,13 @@
 
 All notable changes to Ferrum Gateway are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ferrum Gateway will follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from its first tagged release; until 1.0, minor versions may contain breaking changes.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ferrum Gateway follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html); until 1.0, minor versions may contain breaking changes.
 
 ## [Unreleased]
 
-No version has been tagged yet. The workspace version is `0.1.0`. This entry summarizes the initial development line.
+## [0.1.0] - 2026-12-11
+
+First release. It summarizes the initial development line.
 
 ### Added
 
@@ -35,6 +37,7 @@ No version has been tagged yet. The workspace version is `0.1.0`. This entry sum
 - Fuzzing targets for configuration parsing, tenant slices, routing, host normalization, Gateway API translation, the Kubernetes config contract, JWT verification and admin request bodies; integration, security, tenant and pilot test suites.
 - Single-host, indicative scale and soak evidence (100k concurrent connections held, TDD section 16 matrix, churn soaks) in `docs/benchmarks/`.
 - Apache License 2.0, documentation book (`docs/book`), logo and community health files.
+- Release workflow: a linux/amd64 and linux/arm64 image on ghcr.io (each platform built natively, with build provenance and a CycloneDX SBOM attestation), the Helm chart as an OCI artifact on ghcr.io, Linux binaries and `SHA256SUMS`, all signed keylessly with cosign. The chart installs the image of its own release by default.
 
 ### Fixed
 
@@ -49,6 +52,6 @@ No version has been tagged yet. The workspace version is `0.1.0`. This entry sum
 ### Known gaps before a stable release
 
 - No 72-hour soak, no dedicated-host benchmarks and no NGINX baseline comparison yet.
-- The release workflow (signed multi-arch images on ghcr.io) has not run; there are no published binaries or images.
 
-[Unreleased]: https://github.com/aupv9/ferrum-gateway/commits/main
+[Unreleased]: https://github.com/aupv9/ferrum-gateway/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/aupv9/ferrum-gateway/releases/tag/v0.1.0
