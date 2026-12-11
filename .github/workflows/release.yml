@@ -136,6 +136,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6   # security fixes in verification (GHSA-2x42-5f92-cm4x and others)
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         id: syft
 
@@ -181,11 +183,13 @@ jobs:
       - name: Sign the index and each platform image, attest the SBOMs (keyless)
         run: |
           set -euo pipefail
-          cosign sign --yes "${IMAGE}@${DIGEST}"
-          cosign sign --yes "${IMAGE}@${AMD64}"
-          cosign sign --yes "${IMAGE}@${ARM64}"
-          cosign attest --yes --type cyclonedx --predicate "sbom/ferrum-${VERSION}-image-linux-amd64.cdx.json" "${IMAGE}@${AMD64}"
-          cosign attest --yes --type cyclonedx --predicate "sbom/ferrum-${VERSION}-image-linux-arm64.cdx.json" "${IMAGE}@${ARM64}"
+          # The public Sigstore services (Fulcio, Rekor) answer 5xx now and then; signing again is harmless.
+          retry() { for n in 1 2 3 4; do "$@" && return 0; echo "::warning::attempt $n of '$1 $2' failed"; sleep $((n * 15)); done; "$@"; }
+          retry cosign sign --yes "${IMAGE}@${DIGEST}"
+          retry cosign sign --yes "${IMAGE}@${AMD64}"
+          retry cosign sign --yes "${IMAGE}@${ARM64}"
+          retry cosign attest --yes --type cyclonedx --predicate "sbom/ferrum-${VERSION}-image-linux-amd64.cdx.json" "${IMAGE}@${AMD64}"
+          retry cosign attest --yes --type cyclonedx --predicate "sbom/ferrum-${VERSION}-image-linux-arm64.cdx.json" "${IMAGE}@${ARM64}"
         env:
           DIGEST: ${{ steps.index.outputs.digest }}
           AMD64: ${{ steps.index.outputs.amd64 }}
@@ -194,13 +198,15 @@ jobs:
       - name: Verify signatures and attestations
         run: |
           set -euo pipefail
+          # The public Sigstore services (Fulcio, Rekor) answer 5xx now and then; signing again is harmless.
+          retry() { for n in 1 2 3 4; do "$@" && return 0; echo "::warning::attempt $n of '$1 $2' failed"; sleep $((n * 15)); done; "$@"; }
           identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
           issuer=https://token.actions.githubusercontent.com
           for d in "$DIGEST" "$AMD64" "$ARM64"; do
-            cosign verify "${IMAGE}@${d}" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
+            retry cosign verify "${IMAGE}@${d}" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
           done
           for d in "$AMD64" "$ARM64"; do
-            cosign verify-attestation "${IMAGE}@${d}" --type cyclonedx \
+            retry cosign verify-attestation "${IMAGE}@${d}" --type cyclonedx \
               --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" >/dev/null
           done
           echo "verified ${IMAGE}@${DIGEST} (index), ${AMD64} (amd64), ${ARM64} (arm64)"
@@ -244,6 +250,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6   # security fixes in verification (GHSA-2x42-5f92-cm4x and others)
 
       - name: Package and check the default image
         run: |
@@ -260,13 +268,15 @@ jobs:
         id: push
         run: |
           set -euo pipefail
+          # The public Sigstore services (Fulcio, Rekor) answer 5xx now and then; signing again is harmless.
+          retry() { for n in 1 2 3 4; do "$@" && return 0; echo "::warning::attempt $n of '$1 $2' failed"; sleep $((n * 15)); done; "$@"; }
           helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
           out=$(helm push "dist/ferrum-gateway-${VERSION}.tgz" "oci://${CHARTS}" 2>&1)
           echo "$out"
           digest=$(sed -n 's/^Digest: *//p' <<<"$out")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the chart digest"; exit 1; }
-          cosign sign --yes "${CHARTS}/ferrum-gateway@${digest}"
-          cosign verify "${CHARTS}/ferrum-gateway@${digest}" \
+          retry cosign sign --yes "${CHARTS}/ferrum-gateway@${digest}"
+          retry cosign verify "${CHARTS}/ferrum-gateway@${digest}" \
             --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -360,15 +370,19 @@ jobs:
           name: chart
           path: dist
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6   # security fixes in verification (GHSA-2x42-5f92-cm4x and others)
 
       - name: Checksums and their signature (keyless)
         run: |
           set -euo pipefail
+          # The public Sigstore services (Fulcio, Rekor) answer 5xx now and then; signing again is harmless.
+          retry() { for n in 1 2 3 4; do "$@" && return 0; echo "::warning::attempt $n of '$1 $2' failed"; sleep $((n * 15)); done; "$@"; }
           ls -l dist
           [ "$(find dist -maxdepth 1 -type f | wc -l)" -eq 5 ] || { echo "::error::expected 5 assets (2 binaries, 2 SBOMs, 1 chart)"; exit 1; }
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
-          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-          cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
+          retry cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+          retry cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
             --certificate-identity "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
       - name: Release notes
