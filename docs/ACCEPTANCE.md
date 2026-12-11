@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked          # 749 tests on the final round-7 tree after the lead verification (section 16.7), 748 after the review-fix pass (16.6), 747 after the integration pass (16.2), 741 on the final round-6 tree (section 15.2); 717 on the final round-5 tree (section 14.10; 716 before F-035, 704 on the final tree of section 13; 689 before the F-031 tests; 682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
 cargo build -p ferrum-bin --locked --examples   # no-op: the pingora_spike binary comes from the workspace build
 cd tests/integration
-for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
+for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke stream_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
   python3 -B $t.py ../../target/debug/ferrum || break; done
 python3 -B helm_ack_policy.py                  # needs helm
 python3 -B helm_dataplane_resources.py         # needs helm

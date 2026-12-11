@@ -140,10 +140,12 @@ A breaker complements health checks: probes catch an endpoint that is down, and 
 | Setting | Default | Effect |
 |---|---|---|
 | `routes[].timeoutMs` | 30000 | Deadline for the whole request, from arrival to the last response byte, across retries. Passing it before response headers answers `504`. `0` removes it: each idle gap (no bytes either way) is bounded by 5 minutes instead, for Server-Sent Events and long gRPC streams. |
-| `routes[].backendTimeoutMs` | none | Deadline of one attempt to a backend. Must be positive and at most `timeoutMs`. Not allowed with `redirect`. |
+| `routes[].backendTimeoutMs` | none | Deadline of one attempt to a backend. Must be positive and at most `timeoutMs` (any value when `timeoutMs` is `0`). Not allowed with `redirect`. |
 | connect timeout | `min(timeoutMs, 5 s)` | Time to connect to a backend. |
 
 `backendTimeoutMs` is exact before the backend sends response headers: the attempt is cut at the bound and the client receives `504`. After headers have been sent, the bound applies to each read from the backend and at each body chunk. A backend that drips bytes can therefore exceed it by up to one read interval, and the cut is a connection reset, not a `504`, because the status line has already been sent.
+
+`tests/integration/stream_smoke.py` pins `timeoutMs: 0`: a Server-Sent Events stream outlives the 30 s default, a route without `timeoutMs` is still cut at 30 s, and an explicit `timeoutMs` is still enforced.
 
 For WebSocket routes, `timeoutMs` bounds the handshake and each idle gap afterward. See [WebSocket and gRPC](websocket-grpc.md). Connection-level budgets (header arrival, keep-alive, TLS handshake) are environment variables, see [Reload, drain and lifecycle](lifecycle.md#runtime-budgets).
 

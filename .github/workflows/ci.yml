@@ -47,6 +47,7 @@ jobs:
       - run: python3 -B tests/integration/lifecycle_smoke.py target/debug/ferrum
       - run: python3 -B tests/integration/policy_smoke.py target/debug/ferrum
       - run: python3 -B tests/integration/retry_smoke.py target/debug/ferrum
+      - run: python3 -B tests/integration/stream_smoke.py target/debug/ferrum
       - run: python3 -B tests/integration/admin_smoke.py target/debug/ferrum
       - run: python3 -B tests/integration/otel_smoke.py target/debug/ferrum
       - run: python3 -B tests/integration/tls_sni_smoke.py target/debug/ferrum
