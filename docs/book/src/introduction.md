@@ -66,7 +66,6 @@ What exists today:
 
 What does not exist yet:
 
-- **No published binaries or container images.** The release workflow has never run. You build from source or build the image yourself. See [Installation](getting-started/installation.md).
 - **No 72-hour soak test.**
 - **No dedicated-host benchmarks and no comparison with NGINX or Envoy.**
 - Development happens mostly on macOS. Linux is the deployment target and the CI platform.

@@ -5,13 +5,14 @@ a PodDisruptionBudget and the `GatewayClass` `ferrum` (`controllerName: ferrum.i
 data plane (Deployment, Service, ServiceAccount, Role, RoleBinding, config Secret, status ConfigMap) for every Gateway.
 
 ```sh
+helm install ferrum oci://ghcr.io/aupv9/charts/ferrum-gateway --version 0.1.0 -n ferrum-system --create-namespace   # a release
 helm install ferrum deploy/helm/ferrum-gateway -n ferrum-system --create-namespace \
-  --set image.repository=ghcr.io/example/ferrum-gateway --set image.tag=0.3.0
+  --set image.repository=ferrum-gateway --set image.tag=dev                                     # a local build
 ```
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.repository`, `image.tag`, `image.pullPolicy` | `ferrum-gateway`, `dev`, `IfNotPresent` | One image carries `ferrum` and `ferrum-controller` |
+| `image.repository`, `image.tag`, `image.pullPolicy` | `ghcr.io/aupv9/ferrum-gateway`, empty (`v<appVersion>`), `IfNotPresent` | One image carries `ferrum` and `ferrum-controller`; the default is the image of the chart's own release |
 | `dataPlane.image` | same as `image` | Image of provisioned data planes |
 | `dataPlane.replicas` | 2 | `--default-replicas` (conformance values use 1) |
 | `dataPlane.resources` | requests 25m / 96Mi, no limit | `--data-plane-resources` (JSON, validated; a change rolls every data-plane Deployment). Sizing formula in `values.yaml`. Per-Gateway override is not supported: `GatewayInfrastructure.parametersRef` is rejected (Accepted=False/InvalidParameters), so resources are chart-wide. `--set dataPlane.resources=null` omits the flag (controller built-in default); Helm merges maps, so drop a single default key with e.g. `--set dataPlane.resources.requests.cpu=null` |

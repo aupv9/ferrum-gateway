@@ -49,7 +49,7 @@ If every listener of a Gateway is invalid, the controller removes the Deployment
 | Probes | exec `curl` against the loopback endpoint: readiness every 2 s, startup up to 60 s, liveness every 10 s |
 | Shutdown | `preStop` sleep of 2 s, `FERRUM_SHUTDOWN_GRACE_MS=30000`, `terminationGracePeriodSeconds: 45` |
 
-The data plane is the same `ferrum` binary documented in [Reload, drain and lifecycle](../guide/lifecycle.md), started from a Secret instead of a file. The image must be built with the `kubernetes` feature (see [Installing with Helm](helm.md#build-and-load-the-image)).
+The data plane is the same `ferrum` binary documented in [Reload, drain and lifecycle](../guide/lifecycle.md), started from a Secret instead of a file. The image must include the `kubernetes` feature. Release images do; build your own as in [Installing with Helm](helm.md#build-and-load-the-image).
 
 > **Note:** Port `9090` is reserved for the operations endpoint, so a Gateway listener on it reads `Accepted=False/PortUnavailable`. Because the endpoint is loopback only, Prometheus cannot scrape the data planes through the Service. Read data-plane metrics with `kubectl exec` (see [Troubleshooting](troubleshooting.md#controller-and-data-plane-endpoints)).
 

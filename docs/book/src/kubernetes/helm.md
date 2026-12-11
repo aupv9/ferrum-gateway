@@ -1,15 +1,24 @@
 # Installing with Helm
 
-This page shows how to install the Ferrum controller and its `GatewayClass` into a cluster with the Helm chart in `deploy/helm/ferrum-gateway`. It also covers upgrades, uninstalling and the most common values. You need a Kubernetes 1.30 or newer cluster and `helm` 3.
+This page shows how to install the Ferrum controller and its `GatewayClass` into a cluster with the Helm chart in `deploy/helm/ferrum-gateway`. It also covers upgrades, uninstalling and the most common values. You need a Kubernetes 1.30 or newer cluster and `helm` 3.8 or newer (OCI charts).
 
-> **Note:** No Ferrum container image is published yet. The release workflow has not run, so you build the image from source and make it available to your nodes before you install. Commands below run from the repository root.
+## Install a release
+
+Each release publishes the chart as `oci://ghcr.io/aupv9/charts/ferrum-gateway`. Its default image is `ghcr.io/aupv9/ferrum-gateway` at the same release, so nothing needs to be built or loaded:
+
+```sh
+helm install ferrum oci://ghcr.io/aupv9/charts/ferrum-gateway --version 0.1.0 \
+  --namespace ferrum-system --create-namespace
+```
+
+The rest of this page installs from a checkout, for a development build: you build the image from source and make it available to your nodes first. Commands below run from the repository root. Every value and check below applies to both.
 
 ## Prerequisites
 
 - Kubernetes 1.30 or newer (`kubeVersion: ">=1.30.0-0"` in `Chart.yaml`).
 - `helm` and `kubectl` configured for the target cluster.
 - Gateway API v1.7.0 standard-channel CRDs. The chart installs them for you by default (see below).
-- A Ferrum image built with the `kubernetes` cargo feature, reachable from every node.
+- A Ferrum image with the `kubernetes` cargo feature, reachable from every node: the release image on `ghcr.io`, or one you build.
 
 ## Build and load the image
 

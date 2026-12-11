@@ -34,7 +34,7 @@ Edit the file, run `ferrum check`, then send `SIGHUP`. The gateway builds and va
 
 ## Where are the prebuilt binaries and images?
 
-There are none yet. A release workflow exists in the repository but has never run, so no signed images or binaries are published. Build from source or build the image yourself. See [Installation](../getting-started/installation.md) and [Building and releasing](../operations/release.md).
+Since v0.1.0, each release publishes a linux/amd64 and linux/arm64 image (`ghcr.io/aupv9/ferrum-gateway`), the Helm chart (`oci://ghcr.io/aupv9/charts/ferrum-gateway`) and Linux binaries on the [Releases page](https://github.com/aupv9/ferrum-gateway/releases), all signed with keyless cosign. See [Installation](../getting-started/installation.md#install-a-release) and [Building and releasing](../operations/release.md).
 
 ## What level of tenant isolation does multi-tenancy give?
 

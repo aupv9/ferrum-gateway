@@ -99,7 +99,6 @@ State these to yourself before you go live.
 
 - **No 72-hour soak.** The release gate in the PRD is a 72-hour soak with no unexplained monotonic memory growth. It has not been run. The longest runs are about 36 minutes of standalone traffic and a one-hour Kubernetes endpoint-churn run.
 - **No dedicated-host benchmarks and no NGINX baseline.** Every performance number comes from one shared laptop and is indicative. There is no measurement of Ferrum against NGINX, so any "faster than" or "as fast as" claim is unsupported.
-- **No published image or binary yet.** The release workflow has never run. You build from source or build the container image locally ([Building and releasing](release.md)).
 - **Shared-process multi-tenancy is logical isolation only.** Use a dedicated Gateway or process for hostile tenants ([Security hardening](security.md)).
 - **gRPC to a TLS upstream, gRPC-Web and HTTP/2 WebSockets are not qualified** ([WebSocket and gRPC](../guide/websocket-grpc.md)).
 - **Data-plane metrics are loopback-only** on the operations port; plan the scrape path.

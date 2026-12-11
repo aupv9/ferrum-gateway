@@ -2,7 +2,7 @@
 
 This page installs the Ferrum controller with Helm, creates a `Gateway` and an `HTTPRoute`, and sends traffic through them. Use it to try the Gateway API integration on a local or test cluster.
 
-> **Warning:** There is no published container image. You build the image locally and load it into your cluster, as the steps below show. The commands here follow the repository's own test harness ([`tests/conformance/k3d-up.sh`](https://github.com/aupv9/ferrum-gateway/blob/main/tests/conformance/k3d-up.sh) and [`install.sh`](https://github.com/aupv9/ferrum-gateway/blob/main/tests/conformance/install.sh)). The walkthrough as written on this page was not run end to end when the page was written.
+> **Note:** This walkthrough builds the image from a checkout and loads it into your cluster. To use the published release instead, skip step 2 and in step 3 install `oci://ghcr.io/aupv9/charts/ferrum-gateway --version 0.1.0` (see [Installing with Helm](../kubernetes/helm.md#install-a-release)). The commands here follow the repository's own test harness ([`tests/conformance/k3d-up.sh`](https://github.com/aupv9/ferrum-gateway/blob/main/tests/conformance/k3d-up.sh) and [`install.sh`](https://github.com/aupv9/ferrum-gateway/blob/main/tests/conformance/install.sh)). The walkthrough as written on this page was not run end to end when the page was written.
 
 ## Prerequisites
 

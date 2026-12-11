@@ -1,6 +1,6 @@
 # Roadmap and status
 
-Ferrum Gateway is pre-1.0 (workspace version `0.1.0`, no tagged release yet). This page summarizes what is implemented, what blocks a stable release, and what is planned later. The detailed engineering roadmap with evidence for every item is [docs/ROADMAP.md](https://github.com/aupv9/ferrum-gateway/blob/main/docs/ROADMAP.md); the acceptance evidence is [docs/ACCEPTANCE.md](https://github.com/aupv9/ferrum-gateway/blob/main/docs/ACCEPTANCE.md).
+Ferrum Gateway is pre-1.0; the first release is v0.1.0. This page summarizes what is implemented, what blocks a stable release, and what is planned later. The detailed engineering roadmap with evidence for every item is [docs/ROADMAP.md](https://github.com/aupv9/ferrum-gateway/blob/main/docs/ROADMAP.md); the acceptance evidence is [docs/ACCEPTANCE.md](https://github.com/aupv9/ferrum-gateway/blob/main/docs/ACCEPTANCE.md).
 
 ## Implemented
 
@@ -13,6 +13,7 @@ Ferrum Gateway is pre-1.0 (workspace version `0.1.0`, no tagged release yet). Th
 | Kubernetes Gateway API controller and Helm chart | Gateway API v1.7.0 HTTP and gRPC Core and Extended conformance passing |
 | Multi-tenancy | Alpha: logical isolation inside one shared process |
 | Platforms | CI green on native Linux amd64 and arm64; macOS used for development |
+| Releases | Signed multi-arch image and Helm chart on ghcr.io, Linux binaries, SBOMs (v0.1.0 onwards) |
 
 ## Before a stable release
 
@@ -20,7 +21,6 @@ These gates from the product requirements are still open:
 
 - **72-hour soak** on a dedicated host with no unexplained memory growth or crash. Only shorter soaks (up to 60 minutes) have run so far.
 - **Benchmarks on dedicated hosts against an NGINX baseline** with the same topology. Existing numbers are single-host and indicative ([Performance and limits](../operations/performance.md)).
-- **First release**: run the release workflow (signed multi-arch image on ghcr.io with SBOM and provenance) on a pre-release tag, and publish binaries.
 
 ## Later (P2)
 

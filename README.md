@@ -79,14 +79,13 @@ The [standalone quick start](docs/book/src/getting-started/quickstart-standalone
 
 ### Kubernetes
 
-There is no published image yet: build it with the `kubernetes` feature and load it into your cluster, then install the chart.
+Install the released chart; it uses the matching multi-arch image from `ghcr.io` and also installs the Gateway API v1.7.0 CRDs.
 
 ```sh
-docker build -f deploy/docker/Dockerfile --build-arg FERRUM_FEATURES=kubernetes -t ferrum-gateway:dev .
-# load ferrum-gateway:dev into every node of your cluster (k3d: k3d image import), then install the chart;
-# it also installs the Gateway API v1.7.0 CRDs
-helm install ferrum deploy/helm/ferrum-gateway --namespace ferrum-system --create-namespace
+helm install ferrum oci://ghcr.io/aupv9/charts/ferrum-gateway --version 0.1.0 --namespace ferrum-system --create-namespace
 ```
+
+To run a development build instead, build the image with the `kubernetes` feature, load it into every node and install the chart from the checkout ([Installing with Helm](docs/book/src/kubernetes/helm.md)).
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
