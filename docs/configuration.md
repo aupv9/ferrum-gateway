@@ -140,6 +140,11 @@ tls:
 
 ## Routes
 
+Request paths are normalized before routing and forwarded in that form: escapes of letters,
+digits and `-._~` are decoded and other escapes get uppercase hex; `.`/`..` segments (also
+encoded), `//`, `;`/`%3B` and (unless `limits.escapedSlashes: keep`) `%2F`/`%5C` get `400`.
+Route `path`/`pathPrefix` values must be in that canonical form.
+
 `id`, `listener`, `host`, `path` or `pathPrefix`, `upstream`, `timeoutMs` (default 30000; `0`
 removes the end-to-end deadline and bounds each idle gap by 5 minutes instead, for Server-Sent
 Events and long streams; not on tenant routes), plus optional policies applied in this order: JWT, rate limit, request header transforms

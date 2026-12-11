@@ -295,3 +295,51 @@ fn fr16_ext_new_fields_are_absent_from_existing_serialisation() {
         assert!(!json.contains(key), "{key} leaked into {json}");
     }
 }
+
+/// Security regression: route paths must use the canonical spelling that requests are
+/// normalized to, so no other spelling can reach a route without its policy. The check is per
+/// route, so the Kubernetes translator can reject one route instead of the whole config.
+#[test]
+fn route_paths_must_be_canonical() {
+    for (prefix, valid) in [
+        ("/a", true),
+        ("/a%20b", true),
+        ("/a/../b", false),
+        ("/a//b", false),
+        ("/a;b", false),
+        ("/%61", false),
+        ("/a%2Fb", false),
+        ("/caf%c3%a9", false),
+    ] {
+        let yaml = config("upstream: u", "")
+            .replace("pathPrefix: /a,", &format!("pathPrefix: '{prefix}',"));
+        let expected = (!valid).then(|| "routes[0].pathPrefix".to_owned());
+        assert_eq!(yaml_field(&yaml), expected, "{prefix}");
+    }
+    let mut route = ferrum_model::Route {
+        id: "r".into(),
+        listener: "public".into(),
+        host: "*".into(),
+        path: Some("/a/./b".into()),
+        upstream: "u".into(),
+        ..ferrum_model::Route::default()
+    };
+    let error = ferrum_config::validate_route_fragment(&route, &|_| true).unwrap_err();
+    assert_eq!(error.field(), "route.path");
+    route.path = Some("/a/b".into());
+    assert!(ferrum_config::validate_route_fragment(&route, &|_| true).is_ok());
+}
+
+#[test]
+fn escaped_slashes_is_a_limits_setting() {
+    let with_limits = |limits: &str| config("upstream: u", "") + &format!("limits: {{{limits}}}\n");
+    let parsed = parse(with_limits("escapedSlashes: keep").as_bytes()).unwrap();
+    assert_eq!(
+        parsed.limits.escaped_slashes,
+        ferrum_model::EscapedSlashes::Keep
+    );
+    assert_eq!(
+        yaml_field(&with_limits("escapedSlashes: decode")),
+        Some("limits.escapedSlashes".to_owned())
+    );
+}

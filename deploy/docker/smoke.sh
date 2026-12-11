@@ -76,14 +76,15 @@ test "$(docker exec "$gateway_container" id -u)" = 65532
 echo "PASS non-root gateway and Docker readiness probe"
 
 docker exec "$gateway_container" curl -q --fail --silent --show-error --noproxy '*' --max-time 5 \
-    --data-binary 'ferrum-docker-smoke' 'http://127.0.0.1:8080/echo/a%2Fb?item=one&item=two' \
+    --data-binary 'ferrum-docker-smoke' 'http://127.0.0.1:8080/echo/%61%20b?item=one&item=two' \
     | docker exec -i "$echo_container" python3 -c '
 import json
 import sys
 
 reply = json.load(sys.stdin)
 assert reply["method"] == "POST", reply
-assert reply["target"] == "/echo/a%2Fb?item=one&item=two", reply
+# The gateway forwards the canonical path: %61 is "a", %20 stays encoded.
+assert reply["target"] == "/echo/a%20b?item=one&item=two", reply
 assert bytes.fromhex(reply["body"]) == b"ferrum-docker-smoke", reply
 assert reply["protocol"] == "HTTP/1.1", reply
 '

@@ -41,6 +41,11 @@ No version has been tagged yet. The workspace version is `0.1.0`. This entry sum
 - Gateway API `timeouts.request: 0s` now disables the request timeout, as the specification and this documentation say. It was dropped, so the 30-second default applied and ended every Server-Sent Events stream after 30 seconds (F-046). `timeoutMs: 0`, previously refused, means the same in standalone configurations: no end-to-end deadline, each idle gap bounded by 5 minutes. Tenant routes can't use it.
 - Platform GRPCRoutes get no end-to-end deadline. A GRPCRoute has no `timeouts`, so every call, streaming ones included, ended at the 30-second default, which clients saw as an HTTP/2 reset (`UNKNOWN`); gRPC clients carry their own deadline (F-047).
 
+### Security
+
+- Request paths are normalized before routing, and the normalized path is forwarded upstream. Before this, a route's policy (for example JWT on `pathPrefix: /admin`) could be skipped by spelling the path differently (`/%61dmin`, `/./admin`, `//admin`, `/x/../admin`, `/admin;x`, `/admin%2Fx`) when a catch-all route existed and the backend normalized paths. Escapes of unreserved characters are now decoded and other escapes uppercased; dot segments, empty segments, `;` and encoded slashes (`%2F`, `%5C`) are rejected with `400`.
+- **Behavior change:** such paths now get `400`, and route `path`/`pathPrefix` values must be canonical. APIs that need `%2F` inside a segment can set `limits.escapedSlashes: keep`.
+
 ### Known gaps before a stable release
 
 - No 72-hour soak, no dedicated-host benchmarks and no NGINX baseline comparison yet.

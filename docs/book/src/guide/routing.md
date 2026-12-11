@@ -53,7 +53,13 @@ Host matching is case-insensitive, ignores one trailing dot and ignores the port
 - A trailing slash in a prefix is significant: `pathPrefix: /orders/` matches `/orders/` and below, but not `/orders`.
 - `pathPrefix: /` matches every path.
 
-Paths are matched as sent. Case, percent escapes, dot segments and repeated slashes are kept, and the query string is ignored for the path match. A path with unsupported characters is rejected with `400`.
+Paths are case-sensitive and the query string is ignored for the path match. Before routing, the gateway brings the request path into one canonical spelling, matches that, and forwards that same path upstream:
+
+- Percent escapes of letters, digits and `-._~` are decoded (`/%61dmin` is `/admin`) and other escapes get uppercase hex digits (`%c3%a9` becomes `%C3%A9`). Both are equivalent spellings ([RFC 3986, section 6.2.2](https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2)).
+- `.` and `..` segments (also as `%2E`), empty segments (`//`), `;` and `%3B`, and encoded slashes `%2F` and `%5C` are rejected with `400`. A backend could otherwise resolve them to other segments than the router matched, and serve a resource under a route whose policy (for example JWT) never ran. Set [`limits.escapedSlashes: keep`](../reference/configuration.md#limits) for APIs that carry `/` inside one segment (`group%2Fproject`), and only when every backend keeps `%2F` encoded too.
+- A path with other unsupported characters is rejected with `400`.
+
+Route `path` and `pathPrefix` values must already be canonical; `ferrum check` names the field otherwise.
 
 ### Method, headers and query
 

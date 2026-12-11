@@ -1,5 +1,6 @@
 //! Versioned configuration types shared by standalone and future providers.
 
+use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
@@ -744,6 +745,8 @@ pub struct Limits {
     pub max_body_bytes: u64,
     pub max_in_flight: usize,
     pub max_connections: usize,
+    /// Request paths with `%2F` or `%5C`: rejected unless set to `keep`.
+    pub escaped_slashes: EscapedSlashes,
 }
 
 impl Default for Limits {
@@ -753,6 +756,7 @@ impl Default for Limits {
             max_body_bytes: 10_485_760,
             max_in_flight: 10_000,
             max_connections: 10_000,
+            escaped_slashes: EscapedSlashes::Reject,
         }
     }
 }
@@ -1051,24 +1055,142 @@ pub fn dns_name(value: &str) -> Option<&str> {
         .then_some(name)
 }
 
-/// Validate the literal URI path. Escapes remain encoded during matching.
-pub fn validate_route_path(value: &str) -> Result<(), &'static str> {
-    if !value.starts_with('/') {
-        return Err("expected a path beginning with /");
+/// What a request path may do with `%2F` (`/`) and `%5C` (`\`) (`limits.escapedSlashes`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EscapedSlashes {
+    /// Answer 400. A backend that decodes them would split the path into other segments than
+    /// the router matched, which can move a request past a route's policy.
+    #[default]
+    Reject,
+    /// Forward them encoded, for APIs that carry `/` inside one segment (`group%2Fproject`).
+    /// Safe only when every backend behind the gateway keeps them encoded too.
+    Keep,
+}
+
+const PATH_PUNCTUATION: &[u8] = b"-._~!$&'()*+,=:@/";
+
+fn is_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(|digit| digit as u8)
+}
+
+fn escape_at(bytes: &[u8], at: usize) -> Result<u8, &'static str> {
+    match (
+        bytes.get(at + 1).copied().and_then(hex_digit),
+        bytes.get(at + 2).copied().and_then(hex_digit),
+    ) {
+        (Some(high), Some(low)) => Ok(high << 4 | low),
+        _ => Err("expected two hexadecimal digits after %"),
     }
-    let mut bytes = value.bytes();
-    while let Some(byte) = bytes.next() {
+}
+
+/// Check that `value` is a canonical path: what [`normalize_request_path`] returns.
+fn check_canonical_path(value: &str, escaped_slashes: EscapedSlashes) -> Result<(), &'static str> {
+    let Some(rest) = value.strip_prefix('/') else {
+        return Err("expected a path beginning with /");
+    };
+    let bytes = value.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
         if byte == b'%' {
-            if !bytes.next().is_some_and(|byte| byte.is_ascii_hexdigit())
-                || !bytes.next().is_some_and(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err("expected two hexadecimal digits after %");
+            let decoded = escape_at(bytes, at)?;
+            if bytes[at + 1..at + 3].iter().any(u8::is_ascii_lowercase) {
+                return Err("percent escapes must use uppercase hexadecimal digits");
             }
-        } else if !byte.is_ascii_alphanumeric() && !b"-._~!$&'()*+,;=:@/".contains(&byte) {
+            if is_unreserved(decoded) {
+                return Err("percent-encoded letter, digit or -._~; write it literally");
+            }
+            match decoded {
+                b';' => return Err("path contains ; (path parameters are not supported)"),
+                b'/' | b'\\' if escaped_slashes == EscapedSlashes::Reject => {
+                    return Err("path contains an encoded slash or backslash (%2F or %5C)");
+                }
+                _ => {}
+            }
+            at += 3;
+        } else if byte == b';' {
+            return Err("path contains ; (path parameters are not supported)");
+        } else if byte.is_ascii_alphanumeric() || PATH_PUNCTUATION.contains(&byte) {
+            at += 1;
+        } else {
             return Err("path contains unsupported characters");
         }
     }
+    let mut segments = rest.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        // With escaped slashes kept, `..%2F` is still a dot segment to a backend that decodes.
+        if segment
+            .split("%2F")
+            .flat_map(|piece| piece.split("%5C"))
+            .any(|piece| piece == "." || piece == "..")
+        {
+            return Err("path contains a . or .. segment");
+        }
+        if segment.is_empty() && segments.peek().is_some() {
+            return Err("path contains an empty segment (//)");
+        }
+    }
     Ok(())
+}
+
+/// Validate a configured path (route match, rewrite, health check): the canonical form of
+/// [`normalize_request_path`], without `%2F` or `%5C`.
+pub fn validate_route_path(value: &str) -> Result<(), &'static str> {
+    check_canonical_path(value, EscapedSlashes::Reject)
+}
+
+/// Validate a request path the router is asked to match: canonical, with `%2F` and `%5C`
+/// allowed (whether they are accepted is the caller's [`EscapedSlashes`] decision).
+pub fn validate_request_path(value: &str) -> Result<(), &'static str> {
+    check_canonical_path(value, EscapedSlashes::Keep)
+}
+
+/// Bring a request path into the one canonical form that is matched and forwarded upstream.
+///
+/// Escapes of letters, digits and `-._~` are decoded and other escapes get uppercase hex digits;
+/// both are equivalent spellings (RFC 3986 section 6.2.2). Paths that a backend could resolve
+/// to other segments than the router matched are rejected: `.` and `..` segments (also when
+/// encoded), empty segments (`//`), `;` and `%3B` (servlet path parameters), and `%2F` or
+/// `%5C` unless `escaped_slashes` is [`EscapedSlashes::Keep`]. The input is returned borrowed
+/// when it is already canonical.
+pub fn normalize_request_path(
+    value: &str,
+    escaped_slashes: EscapedSlashes,
+) -> Result<Cow<'_, str>, &'static str> {
+    let path = if value.contains('%') {
+        let bytes = value.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while let Some(&byte) = bytes.get(at) {
+            if byte == b'%' {
+                let decoded = escape_at(bytes, at)?;
+                if is_unreserved(decoded) {
+                    out.push(decoded);
+                } else {
+                    out.push(b'%');
+                    out.extend(bytes[at + 1..at + 3].iter().map(u8::to_ascii_uppercase));
+                }
+                at += 3;
+            } else {
+                out.push(byte);
+                at += 1;
+            }
+        }
+        if out == bytes {
+            Cow::Borrowed(value)
+        } else {
+            // Only ASCII bytes were replaced by ASCII bytes, so this stays valid UTF-8.
+            Cow::Owned(String::from_utf8(out).map_err(|_| "invalid path encoding")?)
+        }
+    } else {
+        Cow::Borrowed(value)
+    };
+    check_canonical_path(&path, escaped_slashes)?;
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -1220,5 +1342,105 @@ mod tests {
         let again: TenancyConfig =
             serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn route_paths_must_be_canonical() {
+        for valid in [
+            "/",
+            "/api",
+            "/api/",
+            "/a-b/c.d/e_f/~g",
+            "/caf%C3%A9",
+            "/a%20b",
+            "/x:y@z",
+        ] {
+            assert_eq!(validate_route_path(valid), Ok(()), "{valid}");
+        }
+        for invalid in [
+            "",
+            "api",
+            "/a b",
+            "/a\\b",
+            "/a#b",
+            "/a?b",
+            "/%4",
+            "/%zz",
+            "/caf%c3%a9",
+            "/%61dmin",
+            "/%7Euser",
+            "/%2E",
+            "//",
+            "/a//b",
+            "/a/./b",
+            "/a/../b",
+            "/..",
+            "/a/.",
+            "/a;b",
+            "/a%3Bb",
+            "/a%2Fb",
+            "/a%5Cb",
+        ] {
+            assert!(validate_route_path(invalid).is_err(), "{invalid}");
+        }
+        // Request paths may carry escaped slashes; accepting them is the caller's choice.
+        assert_eq!(validate_request_path("/a%2Fb%5Cc"), Ok(()));
+        assert!(validate_request_path("/a%2fb").is_err());
+    }
+
+    #[test]
+    fn request_paths_normalize_to_one_spelling_or_are_rejected() {
+        use EscapedSlashes::{Keep, Reject};
+        for (raw, canonical) in [
+            ("/admin/users", "/admin/users"),
+            ("/%61dmin/users", "/admin/users"),
+            ("/%7Euser/%7e", "/~user/~"),
+            ("/caf%c3%a9", "/caf%C3%A9"),
+            ("/a%20b", "/a%20b"),
+            ("/%2541", "/%2541"),
+            ("/api/", "/api/"),
+        ] {
+            assert_eq!(
+                normalize_request_path(raw, Reject).as_deref(),
+                Ok(canonical),
+                "{raw}"
+            );
+            // Idempotent: the canonical form is returned borrowed.
+            assert!(matches!(
+                normalize_request_path(canonical, Reject),
+                Ok(Cow::Borrowed(_))
+            ));
+        }
+        for bypass in [
+            "/./admin",
+            "/x/../admin",
+            "/%2E%2E/admin",
+            "/%2e/admin",
+            "//admin",
+            "/admin//x",
+            "/admin;x/y",
+            "/admin%3bx",
+            "/admin%2Fx",
+            "/admin%5cx",
+            "admin",
+            "/%G1",
+            "/%4",
+        ] {
+            assert!(normalize_request_path(bypass, Reject).is_err(), "{bypass}");
+        }
+        assert_eq!(
+            normalize_request_path("/repo/group%2fproject", Keep).as_deref(),
+            Ok("/repo/group%2Fproject")
+        );
+        assert!(normalize_request_path("/repo/%2E%2E%2Fx", Keep).is_err());
+        assert!(normalize_request_path("/a;b", Keep).is_err());
+    }
+
+    #[test]
+    fn escaped_slashes_default_to_reject_and_parse_keep() {
+        assert_eq!(Limits::default().escaped_slashes, EscapedSlashes::Reject);
+        let limits: Limits = serde_json::from_str(r#"{"escapedSlashes":"keep"}"#).unwrap();
+        assert_eq!(limits.escaped_slashes, EscapedSlashes::Keep);
+        assert!(serde_json::from_str::<Limits>(r#"{"escapedSlashes":"decode"}"#).is_err());
     }
 }

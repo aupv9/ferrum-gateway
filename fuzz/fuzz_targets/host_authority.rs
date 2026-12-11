@@ -1,6 +1,7 @@
 //! F-015: pure parsers of untrusted text: request authority, route host and path syntax, host
 //! patterns, tenant ids and references, CIDRs and the SSRF destination check.
-//! Properties: no panic; normalisation is idempotent; `covers` is consistent with claim overlap.
+//! Properties: no panic; authority and path normalisation are idempotent; `covers` is consistent
+//! with claim overlap.
 #![no_main]
 use ferrum_tenancy::{Cidr, TenantId, claims_overlap, classify_ref, covers, normalize_host, split_qualified};
 use libfuzzer_sys::fuzz_target;
@@ -21,6 +22,14 @@ fuzz_target!(|data: &[u8]| {
     let _ = ferrum_model::parse_route_host(a);
     let _ = ferrum_model::dns_name(a);
     let _ = ferrum_model::validate_route_path(a);
+    for mode in [ferrum_model::EscapedSlashes::Reject, ferrum_model::EscapedSlashes::Keep] {
+        if let Ok(path) = ferrum_router::normalize_path(a, mode) {
+            // The canonical path is what the router accepts and what is forwarded upstream.
+            assert!(ferrum_model::validate_request_path(&path).is_ok(), "non-canonical {path:?}");
+            let again = ferrum_router::normalize_path(&path, mode).expect("canonical path re-parses");
+            assert!(matches!(again, std::borrow::Cow::Borrowed(_)), "path normalisation is not idempotent");
+        }
+    }
     let _ = ferrum_config::normalize_host_pattern(a);
 
     if let Some(n) = normalize_host(a) {
