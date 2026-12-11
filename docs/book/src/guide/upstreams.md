@@ -86,7 +86,7 @@ FERRUM_UPSTREAM_POOL_SIZE=4096 ferrum run gateway.yaml
 
 | Timeout | Setting | Default | Applies to |
 |---|---|---|---|
-| Whole request | `routes[].timeoutMs` | 30000 | From request start to the end of the response, including retries and body transfer. |
+| Whole request | `routes[].timeoutMs` | 30000 | From request start to the end of the response, including retries and body transfer. `0`: none; each idle gap is bounded by 5 minutes. |
 | One backend attempt | `routes[].backendTimeoutMs` | none | A single attempt against a backend. Must be at most `timeoutMs`. |
 | Connect | derived | `min(timeoutMs, 5 s)` | Establishing the TCP (and TLS) connection to a backend. |
 | Health probe | `healthCheck.timeoutMs` | required | One probe. Must be at most `intervalMs`. |

@@ -354,13 +354,9 @@ pub fn validate_route_fragment(
     upstream_exists: &dyn Fn(&str) -> bool,
 ) -> Result<(), ConfigError> {
     validate_scope(route, "route")?;
+    // `timeoutMs: 0` removes the route's end-to-end deadline (F-046); a tenant's route can't
+    // (tenancy policy).
     v03::validate_route(route, "route", upstream_exists)?;
-    if route.timeout_ms == Some(0) {
-        return Err(ConfigError::new(
-            "route.timeoutMs",
-            "expected a positive timeout",
-        ));
-    }
     v02::validate_route(route, "route")
 }
 
@@ -408,12 +404,6 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
         }
         validate_scope(route, &base)?;
         v03::validate_route(route, &base, &|id| upstreams.contains(id))?;
-        if route.timeout_ms == Some(0) {
-            return Err(ConfigError::new(
-                format!("{base}.timeoutMs"),
-                "expected a positive timeout",
-            ));
-        }
         v02::validate_route(route, &base)?;
     }
     RouteIndex::compile(&config.routes).map_err(|error| {

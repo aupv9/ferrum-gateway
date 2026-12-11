@@ -374,10 +374,11 @@ fn fr16_ext_http_route_request_timeout() {
         routes_by_prefix(&o, "/request-timeout")[0].timeout_ms,
         Some(500)
     );
-    // `request: 0s` disables the timeout (the route keeps the gateway default).
+    // `request: 0s` disables the timeout: `0`, no end-to-end deadline (F-046). It used to be
+    // dropped, which left the gateway's 30 s default in place.
     assert_eq!(
         routes_by_prefix(&o, "/disable-request-timeout")[0].timeout_ms,
-        None
+        Some(0)
     );
 }
 

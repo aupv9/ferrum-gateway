@@ -4,7 +4,8 @@
 #   - downstream: plain listeners accept prior-knowledge h2 (h2c); TLS listeners negotiate
 #     h2 by ALPN.
 #   - upstream: set `protocol: http2` (h2c for tls: false, ALPN h2 for tls: true).
-# `timeoutMs` bounds the whole call (including streams), so size it for the longest stream.
+# `timeoutMs` bounds the whole call (including streams): size it for the longest call, or set
+# it to 0 for streams that last as long as the client listens.
 apiVersion: ferrum.io/v1alpha1
 listeners:
   - name: public
@@ -17,6 +18,14 @@ routes:
     pathPrefix: /helloworld.Greeter
     upstream: greeter
     timeoutMs: 60000
+  # A server-streaming method lasts as long as the client listens: timeoutMs: 0 removes the
+  # end-to-end deadline, and each idle gap (no bytes either way) is bounded by 5 minutes.
+  - id: greeter-updates
+    listener: public
+    host: grpc.example.com
+    path: /helloworld.Greeter/SubscribeGreetings
+    upstream: greeter
+    timeoutMs: 0
   # WebSocket is opt-in per route. timeoutMs bounds the handshake and each idle gap of the
   # upgraded connection (not its total lifetime).
   - id: chat

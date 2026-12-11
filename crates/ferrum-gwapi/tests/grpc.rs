@@ -209,3 +209,23 @@ fn fr15_grpc_kind_is_advertised_only_when_claimed() {
         "Accepted=False/NotAllowedByListeners"
     );
 }
+
+// F-047: a GRPCRoute has no timeouts, so every call, streams included, ended at the gateway's
+// 30 s default. Platform GRPCRoutes now get no end-to-end deadline (`timeoutMs: 0`); each idle
+// gap stays bounded, and clients carry their own deadline (`grpc-timeout`).
+#[test]
+fn f047_grpc_routes_have_no_end_to_end_deadline() {
+    let (view, _) = load("grpc-exact-method-matching.yaml");
+    let o = translate(&view, INFRA, "grpc-gw");
+    assert_loads(&o, "grpc-exact-method-matching");
+    let routes: Vec<_> = o
+        .config
+        .routes
+        .iter()
+        .filter(|r| r.id.contains(&route_name("exact-matching")))
+        .collect();
+    assert!(!routes.is_empty());
+    for r in routes {
+        assert_eq!(r.timeout_ms, Some(0), "{}", r.id);
+    }
+}

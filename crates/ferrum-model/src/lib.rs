@@ -133,6 +133,8 @@ pub struct Route {
     /// v0.3 metrics/log label; defaults to `id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// End-to-end deadline of a request; absent: the gateway default (30 s). `0`: none, for
+    /// long-lived responses (Server-Sent Events, gRPC streams); each idle gap is still bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// v0.2 route authentication (FR-12).

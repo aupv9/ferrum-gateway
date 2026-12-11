@@ -1091,6 +1091,19 @@ fn f029_upstream_endpoint_certificate_and_byte_budgets() {
     assert!(c.statuses["acme"].usage.config_bytes > 64);
 }
 
+// F-046: `timeoutMs: 0` would remove a tenant route's deadline: refused whatever the budget.
+#[test]
+fn f046_tenant_route_cannot_disable_its_deadline() {
+    let mut fx = Fx::new();
+    fx.tenant_mut("acme").budgets.max_timeout_ms = 3_600_000;
+    let routes = "  - {id: forever, listener: web, host: acme.example.com, pathPrefix: /f, upstream: api, timeoutMs: 0}\n";
+    let c = fx.compose(&acme_basic(routes));
+    assert_eq!(
+        reasons(&c, "acme"),
+        [(ObjectKind::Route, "forever".into(), R::QuotaExceeded)]
+    );
+}
+
 #[test]
 fn f029_timeout_websocket_and_rate_limit_key_budgets() {
     let mut fx = Fx::new();

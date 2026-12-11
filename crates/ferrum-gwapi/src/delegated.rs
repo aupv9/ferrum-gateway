@@ -203,10 +203,11 @@ impl Delegation {
             Some(t) => t.budgets.clone(),
             None => return Some("the tenant is not configured".to_owned()),
         };
-        if probe
-            .iter()
-            .any(|r| r.timeout_ms.is_some_and(|ms| ms > budgets.max_timeout_ms))
-        {
+        // `0` would remove the route's deadline altogether (F-046): within no budget.
+        if probe.iter().any(|r| {
+            r.timeout_ms
+                .is_some_and(|ms| ms == 0 || ms > budgets.max_timeout_ms)
+        }) {
             return Some("the route timeout exceeds the tenant timeout cap".to_owned());
         }
         if budgets.max_websocket_connections == 0 && probe.iter().any(|r| r.websocket) {

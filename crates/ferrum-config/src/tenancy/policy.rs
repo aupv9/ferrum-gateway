@@ -140,8 +140,9 @@ pub(crate) fn route_policy_violation(
             "host is not covered by the tenant's host claims",
         ));
     }
+    // `timeoutMs: 0` would remove the deadline altogether (F-046): not within any budget.
     if let Some(ms) = route.timeout_ms
-        && ms > tenant.budgets.max_timeout_ms
+        && (ms == 0 || ms > tenant.budgets.max_timeout_ms)
     {
         return Some(viol(
             ExclusionReason::QuotaExceeded,

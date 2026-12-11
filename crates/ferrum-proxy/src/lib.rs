@@ -72,6 +72,11 @@ use transport::{BoundListener, Guards};
 
 type SetupError = Box<dyn StdError + Send + Sync>;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Bound of each idle gap (no bytes either way) on a request without an end-to-end deadline: a
+/// route with `timeoutMs: 0` (Gateway API `timeouts.request: 0s`) and, after the upgrade, a
+/// WebSocket. Long-lived responses such as Server-Sent Events and gRPC streams run as long as
+/// they flow; a stalled one is still closed (Envoy's `stream_idle_timeout` default, F-046).
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 static UPSTREAM_POOL_GROUP: AtomicU64 = AtomicU64::new(1);
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -489,9 +494,11 @@ struct RequestContext {
     policy: Option<Arc<RoutePolicy>>,
     pick: Option<Pick>,
     trace: Option<RequestTrace>,
-    /// WebSocket route whose handshake was accepted; set to the idle timeout after 101.
+    /// WebSocket route whose handshake was accepted.
     websocket: bool,
-    ws_idle: Option<Duration>,
+    /// No end-to-end deadline: each idle gap is bounded by this instead. Set on a route with
+    /// `timeoutMs: 0`, and after a WebSocket upgrade (to the time the deadline had left).
+    idle: Option<Duration>,
     _permit: Option<OwnedSemaphorePermit>,
     /// Tenant of the matched route (set from `route.tenant` only) and its admission permits,
     /// released on every exit path when the context drops.
@@ -531,7 +538,7 @@ impl RequestContext {
             pick: None,
             trace: None,
             websocket: false,
-            ws_idle: None,
+            idle: None,
             _permit: None,
             tenant: None,
             _tenant_pool_permit: None,
@@ -547,9 +554,9 @@ impl RequestContext {
     }
 
     fn remaining(&self) -> Result<Duration> {
-        // After a WebSocket upgrade the total deadline no longer applies; the route timeout
-        // bounds each idle gap instead.
-        if let Some(idle) = self.ws_idle {
+        // Without an end-to-end deadline (`timeoutMs: 0`, or after a WebSocket upgrade), each
+        // idle gap is bounded instead.
+        if let Some(idle) = self.idle {
             return Ok(idle);
         }
         self.deadline
@@ -676,9 +683,23 @@ impl Gateway {
     }
 }
 
-/// True when a route's own timeout replaces the default deadline armed on request entry.
-fn route_deadline_differs(route_timeout_ms: Option<u64>) -> bool {
-    route_timeout_ms.is_some_and(|ms| ms != DEFAULT_TIMEOUT_MS)
+/// What a route's `timeoutMs` does to the deadline armed on request entry.
+#[derive(Debug, PartialEq, Eq)]
+enum RouteDeadline {
+    /// The default deadline stays, and so does its watchdog (F-042).
+    Default,
+    /// The route's own end-to-end deadline, from request start.
+    Total(Duration),
+    /// `timeoutMs: 0`: no end-to-end deadline; each idle gap is bounded instead (F-046).
+    Idle(Duration),
+}
+
+fn route_deadline(route_timeout_ms: Option<u64>) -> RouteDeadline {
+    match route_timeout_ms {
+        Some(0) => RouteDeadline::Idle(STREAM_IDLE_TIMEOUT),
+        Some(ms) if ms != DEFAULT_TIMEOUT_MS => RouteDeadline::Total(Duration::from_millis(ms)),
+        _ => RouteDeadline::Default,
+    }
 }
 
 #[async_trait]
@@ -811,17 +832,22 @@ impl ProxyHttp for Gateway {
                 return reject_policy(session, &outcome).await;
             }
         }
-        let timeout = Duration::from_millis(route.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
         // The route deadline replaces the default and runs from request start. A route that
         // keeps the default has the same deadline, so the watchdog armed above stays: spawning
         // a second timer task per request (and aborting the first) was pure overhead (F-042).
-        let started = ctx.started;
-        ctx.deadline = started.checked_add(timeout);
-        if let Some(deadline) = ctx
-            .deadline
-            .filter(|_| route_deadline_differs(route.timeout_ms))
-        {
-            self.start_watchdog(ctx, deadline);
+        match route_deadline(route.timeout_ms) {
+            RouteDeadline::Default => {}
+            RouteDeadline::Total(timeout) => {
+                ctx.deadline = ctx.started.checked_add(timeout);
+                if let Some(deadline) = ctx.deadline {
+                    self.start_watchdog(ctx, deadline);
+                }
+            }
+            RouteDeadline::Idle(idle) => {
+                ctx.deadline = None;
+                ctx.watchdog = None;
+                ctx.idle = Some(idle);
+            }
         }
         ctx.replayable = request.method.is_idempotent() && session.is_body_empty();
         let remaining = ctx.remaining()?;
@@ -1161,7 +1187,7 @@ impl ProxyHttp for Gateway {
             let _ = response.append_header("vary", "Origin");
         }
         if ctx.websocket && response.status.as_u16() == 101 {
-            ctx.ws_idle = ctx.remaining().ok();
+            ctx.idle = ctx.remaining().ok();
             ctx.deadline = None;
             ctx.watchdog = None;
         }
@@ -1870,10 +1896,30 @@ mod tests {
 
     #[test]
     fn f042_default_route_timeout_keeps_the_entry_watchdog() {
-        assert!(!route_deadline_differs(None));
-        assert!(!route_deadline_differs(Some(DEFAULT_TIMEOUT_MS)));
-        assert!(route_deadline_differs(Some(DEFAULT_TIMEOUT_MS + 1)));
-        assert!(route_deadline_differs(Some(1)));
+        assert_eq!(route_deadline(None), RouteDeadline::Default);
+        assert_eq!(
+            route_deadline(Some(DEFAULT_TIMEOUT_MS)),
+            RouteDeadline::Default
+        );
+        assert_eq!(
+            route_deadline(Some(DEFAULT_TIMEOUT_MS + 1)),
+            RouteDeadline::Total(Duration::from_millis(DEFAULT_TIMEOUT_MS + 1))
+        );
+        assert_eq!(
+            route_deadline(Some(1)),
+            RouteDeadline::Total(Duration::from_millis(1))
+        );
+    }
+
+    // F-046: `timeoutMs: 0` removes the end-to-end deadline (it used to fall back to the 30 s
+    // default, which ended every Server-Sent Events stream after 30 s).
+    #[test]
+    fn f046_zero_route_timeout_bounds_idle_gaps_only() {
+        assert_eq!(
+            route_deadline(Some(0)),
+            RouteDeadline::Idle(STREAM_IDLE_TIMEOUT)
+        );
+        assert!(STREAM_IDLE_TIMEOUT > Duration::from_millis(DEFAULT_TIMEOUT_MS));
     }
 
     // F-035: a client that went away is not answered (and so not logged) as a 400.

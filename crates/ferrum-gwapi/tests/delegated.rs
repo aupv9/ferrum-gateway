@@ -1043,6 +1043,23 @@ fn f029_k8s_timeout_cap_and_websocket_flag_are_budgets() {
     ferrum_config::validate(&out.config).expect("validates");
 }
 
+// F-046: `request: 0s` removes a route's end-to-end deadline; a tenant may not, whatever its
+// budget.
+#[test]
+fn f046_k8s_tenant_route_cannot_disable_its_deadline() {
+    let forever = "---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata: {name: forever, namespace: ns-acme, creationTimestamp: \"2026-01-01T00:00:00Z\"}\nspec:\n  parentRefs: [{name: shared, namespace: infra}]\n  hostnames: [forever.acme.example.com]\n  rules:\n  - timeouts: {request: 0s}\n    backendRefs: [{name: web, port: 80}]\n".to_owned();
+    let view = scenario(&[svc("ns-acme", "web"), forever]);
+    let roomy = policy(json!({"tenants": [
+        {"id": "acme", "hosts": ["*.acme.example.com"], "gateways": ["infra/shared"],
+         "destinations": {"allowNetworks": ["10.0.0.0/8"]}, "budgets": {"maxTimeoutMs": 3600000}}
+    ]}));
+    let out = run(&view, Some(roomy));
+    assert_eq!(
+        accepted(&out, "ns-acme", "forever"),
+        (false, "TenantQuotaExceeded".into())
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // tenancy: None is the v0.3 translation
 // ---------------------------------------------------------------------------------------------

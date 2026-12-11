@@ -126,7 +126,7 @@ All budgets have defaults, so you set only what you want to change:
 | `maxWebsocketConnections` | 64 | at the data plane (0 forbids WebSocket routes) |
 | `maxRateLimitKeys` | 50000 | at compose |
 | `maxJwksUrls` | 0 | `0` forbids `jwks.url`; JWKS files only |
-| `maxTimeoutMs` | 60000 | caps route timeouts (at least 30000) |
+| `maxTimeoutMs` | 60000 | caps route timeouts (at least 30000); a tenant route can't use `0` (no deadline) |
 | `maxWritesPerMinute` | 30 | admin API writes per tenant |
 | `rate` | none | `{requestsPerSecond, burst}` aggregate for the tenant |
 

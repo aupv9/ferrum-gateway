@@ -31,6 +31,12 @@ routes:
     pathPrefix: /helloworld.Greeter
     upstream: greeter
     timeoutMs: 60000
+  - id: greeter-updates
+    listener: public
+    host: grpc.example.com
+    path: /helloworld.Greeter/SubscribeGreetings
+    upstream: greeter
+    timeoutMs: 0
   - id: chat
     listener: public
     host: ws.example.com
@@ -48,6 +54,10 @@ upstreams:
     endpoints:
       - address: '127.0.0.1:9100'
         weight: 1
+limits:
+  maxHeaderBytes: 32768
+  maxBodyBytes: 10485760
+  maxInFlight: 10000
 ```
 
 This is a copy of `config/examples/grpc.yaml` and passes `ferrum check`.
@@ -62,7 +72,7 @@ gRPC needs HTTP/2 from the client to the backend.
    - `pathPrefix: /helloworld.Greeter` for a whole service,
    - `path: /helloworld.Greeter/SayHello` for one method,
    - optionally `headerMatches` for other metadata.
-4. **Timeouts.** `timeoutMs` bounds the whole call, including streams. Set it to your longest expected stream, because the default of 30 seconds ends longer streams.
+4. **Timeouts.** `timeoutMs` bounds the whole call, including streams, and defaults to 30 seconds. Set it to your longest expected call, or to `0` for a stream that lasts as long as the client listens: no end-to-end deadline, and each idle gap (no bytes either way) is bounded by 5 minutes.
 
 Test with `grpcurl`:
 
@@ -116,7 +126,7 @@ websocat -H 'Host: ws.example.com' ws://127.0.0.1:8080/chat
 |---|---|
 | WebSocket handshake returns `400` | The route lacks `websocket: true`, or the client sent a request that is not a clean HTTP/1.1 upgrade. |
 | gRPC client reports `unavailable` or a protocol error | The upstream still uses `protocol: http1`, or the backend does not speak h2c. |
-| gRPC call ends after 30 seconds | `timeoutMs` is the default 30000. Raise it. |
+| gRPC call ends after 30 seconds | `timeoutMs` is the default 30000. Raise it, or set `0` for a stream. |
 | Long upload or stream ends with an error | It exceeded `limits.maxBodyBytes`. |
 | WebSocket closes after a quiet period | The idle gap exceeded `timeoutMs`. Send pings or raise it. |
 
