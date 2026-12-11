@@ -14,6 +14,7 @@ Ferrum Gateway is pre-1.0; the first release is v0.1.0. This page summarizes wha
 | Multi-tenancy | Alpha: logical isolation inside one shared process |
 | Platforms | CI green on native Linux amd64 and arm64; macOS used for development |
 | Releases | Signed multi-arch image and Helm chart on ghcr.io, Linux binaries, SBOMs (v0.1.0 onwards) |
+| Configuration tooling | JSON Schemas for editors (`ferrum schema`) and the admin API client `ferrum admin` (diff before apply, optimistic concurrency); unreleased |
 
 ## Before a stable release
 

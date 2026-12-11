@@ -10,9 +10,9 @@ The admin API is off unless the config has an `admin` section ([Configuration re
 |---|---|
 | Listener | Loopback TCP (`admin.bind`) or a unix socket (`admin.unixSocket`, mode 0600). A non-loopback bind requires `admin.mtls`. |
 | Credentials | `Authorization: Bearer <token>`, where the token is the content of `admin.authTokenFile` (32 to 4096 bytes, owner-only). There are no default credentials. |
-| mTLS | With `admin.mtls`, the client certificate maps to a role through `identities`: `write` (everything) or `readOnly` (GET endpoints and `config:validate`). The bearer token is still required. A verified certificate without an identity entry gets 403. |
+| mTLS | With `admin.mtls`, the client certificate maps to a role through `identities`: `write` (everything) or `readOnly` (GET endpoints only; `config:validate` is refused with 403 `read_only_identity`, because validation errors reveal which files exist on the host). The bearer token is still required. A verified certificate without an identity entry gets 403. |
 | Unauthenticated paths | `/healthz` and `/readyz` only. Every other path, including unknown ones, needs the token (so route existence is not leaked). |
-| Bodies | `application/json`, or `application/yaml`, `application/x-yaml`, `text/yaml`. No `Content-Type` means JSON. Anything else is 415. Default body cap 1 MiB (`admin.maxBodyBytes`, at most 16 MiB). |
+| Bodies | `application/json`, or `application/yaml`, `application/x-yaml`, `text/yaml`. Without a `Content-Type` the body is read as YAML, which accepts JSON too. Anything else is 415. Default body cap 1 MiB (`admin.maxBodyBytes`, at most 16 MiB); configuration and slice documents are also limited to 1 MiB by the parser, so a larger cap has no effect on them. |
 | Limits | At most 64 concurrent connections, 5 s to send headers, 60 s per connection. |
 | Brute-force throttle | After 5 failed authentications from one source (IPv6 per /64), further requests get 429 `too_many_failures` with `Retry-After`, with a backoff that doubles from 1 s up to 300 s. |
 | Request id | Every response carries `x-request-id`, repeated as `requestId` in error bodies and in the audit log. |

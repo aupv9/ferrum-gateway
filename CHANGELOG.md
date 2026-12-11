@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- JSON Schemas (draft-07) for the gateway configuration, the tenant slice and the tenancy policy, so editors such as VS Code with yaml-language-server complete keys, explain them and flag mistakes while you type. `ferrum schema config|tenant-slice|tenancy` prints them; releases attach them; `config/examples/` reference them. They are derived from the model types and the validators' own limits, and cover structure and per-object rules; `ferrum check` stays authoritative for references, conflicts and files (ADR-008).
+- `ferrum admin`, a client for the admin API: `status`, `get`, `validate`, `diff`, `apply`, `rollback`, `metrics` and the tenant commands, over loopback HTTP, mutual TLS or a Unix socket. `apply` shows a diff of the canonical documents, asks before writing (or takes `--yes`), writes nothing when nothing changed, and sends `If-Match` with the revision it compared against, so a concurrent change stops it with exit code 4 instead of being overwritten. See the new guide page "Managing a running gateway with `ferrum admin`".
+
+### Fixed
+
+- `GET /v1/config` output can be written back again when a route sets `cors.allowCredentials: true`. Redaction turned that boolean into the string `"[redacted]"` (its key contains `credential`), so the edited document was refused with 422. Only strings are redacted now.
+- Admin API documentation: a read-only identity cannot call `config:validate` (403), a tenant's `config:validate` spends the tenant's write budget, a request without `Content-Type` is read as YAML (which accepts JSON), and configuration bodies are capped at 1 MiB whatever `maxBodyBytes` says.
+
 ## [0.1.0] - 2026-12-11
 
 First release. It summarizes the initial development line.

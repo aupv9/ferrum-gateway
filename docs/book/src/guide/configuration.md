@@ -109,6 +109,38 @@ What validation guarantees:
 
 What it cannot guarantee: that an upstream is reachable, that a JWKS URL answers, or that a certificate is trusted by your clients.
 
+## Editor support
+
+Ferrum publishes a JSON Schema for each configuration document, so an editor can complete keys, show what each one means and flag mistakes while you type. `ferrum schema` prints the schema that matches your binary:
+
+```sh
+ferrum schema config > ferrum.schema.json          # the gateway configuration
+ferrum schema tenant-slice > slice.schema.json     # a tenant's slice (PUT /v1/tenants/{t}/config)
+ferrum schema tenancy > tenancy.schema.json        # the tenancy policy (the Helm chart's tenancy.yaml)
+```
+
+Each release also attaches the three files, and they are in the repository under `crates/ferrum-config/schema/`. With VS Code and the YAML extension (yaml-language-server), point a file at a schema with a first-line comment:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/aupv9/ferrum-gateway/v0.1.0/crates/ferrum-config/schema/config.v1alpha1.json
+apiVersion: ferrum.io/v1alpha1
+```
+
+or map file names in the editor settings:
+
+```json
+{
+  "yaml.schemas": {
+    "./ferrum.schema.json": ["ferrum.yaml", "gateways/*.yaml"],
+    "./slice.schema.json": ["tenants/*.yaml"]
+  }
+}
+```
+
+The files in `config/examples/` carry such a comment already. Use the schema of the release you run; the URL above names the tag.
+
+The schema checks structure and each field on its own: types, unknown keys, enum values, numeric limits, the format of hosts, ids, headers, addresses and URLs, and rules inside one object (`path` or `pathPrefix`, exactly one of `upstream`, `backends` and `redirect`, the JWT algorithm and key source, and so on). It does not check references between objects, duplicate ids, route conflicts, files or tenant policy, so `ferrum check` stays the final word. The schema is also stricter than the parser about scalar types: `id: 123` is flagged although Ferrum would read it as the string `"123"`; quote such values.
+
 ## Secrets and file references
 
 Ferrum never takes secrets inline. Keys, tokens and certificates are files, referenced by path.

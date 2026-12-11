@@ -16,7 +16,7 @@ admin:
   authTokenFile: /etc/ferrum/admin.token
   persistenceDir: /var/lib/ferrum # last-known-good state + audit.jsonl
   historySize: 20                 # revisions kept for rollback (1..=1000)
-  maxBodyBytes: 1048576           # request body cap (<= 16 MiB)
+  maxBodyBytes: 1048576           # request body cap (<= 16 MiB; configuration documents are capped at 1 MiB anyway)
 ```
 
 - The token file must be 32..=4096 bytes (trailing whitespace trimmed) and, on unix, not
@@ -166,8 +166,8 @@ Rules shared by every tenant write:
   with a visible `excluded` entry, and everyone else is published.
 - **Write budget.** A tenant scope may do at most `budgets.maxWritesPerMinute` writes per minute
   (PUT, rollback, asset PUT/DELETE) from one token bucket per tenant: 429 `write_rate_exceeded` with
-  `Retry-After`, audit result `quota`. The platform scope and reads are not limited. `config:validate`
-  does not draw from the bucket (it is bounded by the body cap and the 64-connection admin cap).
+  `Retry-After`, audit result `quota`. The platform scope and reads are not limited. A tenant's
+  `config:validate` draws from the bucket too, because it runs the same compose and preflight as a write.
 - **ReadOnly role** (mTLS identities only): `GET` works inside the scope; PUT, validate, rollback and
   asset writes are 403 `read_only_identity`.
 - **SIGHUP** re-reads the file and submits it through the platform PUT path (tagged objects are

@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked          # 749 tests on the final round-7 tree after the lead verification (section 16.7), 748 after the review-fix pass (16.6), 747 after the integration pass (16.2), 741 on the final round-6 tree (section 15.2); 717 on the final round-5 tree (section 14.10; 716 before F-035, 704 on the final tree of section 13; 689 before the F-031 tests; 682 before the round-2 review fixes, 438 before v0.4, 354 before the hardening rounds)
 cargo build -p ferrum-bin --locked --examples   # no-op: the pingora_spike binary comes from the workspace build
 cd tests/integration
-for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke otel_smoke retry_smoke stream_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
+for t in standalone_smoke health_smoke failure_smoke lifecycle_smoke policy_smoke admin_smoke admin_hardening_smoke admin_cli_smoke otel_smoke retry_smoke stream_smoke tls_sni_smoke v03_routes_smoke tenant_isolation_smoke tenant_ssrf_smoke; do
   python3 -B $t.py ../../target/debug/ferrum || break; done
 python3 -B helm_ack_policy.py                  # needs helm
 python3 -B helm_dataplane_resources.py         # needs helm
@@ -1057,3 +1057,18 @@ With the user's approval the repository was pushed to a private GitHub repositor
 This is the first native amd64 evidence. `ferrum-bin/tests/fr15.rs` (WebSocket upgrade and gRPC through the proxy), which failed 9 tests under QEMU amd64 emulation (`docs/release.md`), passes on the amd64 runner (5 of 5 in the current file), so those failures were emulation artefacts. Not run: the release workflow (tag-triggered; ghcr push, keyless signing and attestation remain untested), and every amd64 performance measurement. The supply-chain workflow also runs daily (cron), which uses the private repository's Actions minutes. *(Removed on 2026-12-08 at the user's request: the supply-chain workflow now runs on push, pull request and by hand (`workflow_dispatch`), with no daily schedule, so new advisories are only caught by the next push or a manual run.)*
 
 Follow-up the same night: the second CI run (47873209643, on the docs-only commit `9da9f37`) failed on the amd64 job with `No space left on device` during `cargo build`, after `cargo test` had passed; the debug target of this workspace outgrows the hosted runner's free disk (the same problem the local gates solve with `CARGO_INCREMENTAL=0` and debug=0). `ci.yml` now sets `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` (commit `90931e8`); the third run (CI 47876025102, Supply chain 47876025183) passed every job: amd64 749 passed / 0 failed / 1 ignored and 95 `PASS` lines in 12 min, arm64 the same in 9 min, cargo audit, cargo deny and the SBOM/libssl job green.
+
+## 17. Configuration tooling: JSON Schema and `ferrum admin` (ADR-008, 2026-12-11)
+
+Design: [config-tooling-design.md](config-tooling-design.md). Local evidence on macOS arm64 (branch `feat/config-tooling`); CI runs the same suites on native Linux amd64 and arm64.
+
+| Check | Result |
+|---|---|
+| Schemas | `crates/ferrum-config/tests/schema.rs`: 10 tests pass. Generated equals committed (`config`, `tenant-slice`, `tenancy`); every definition and property described (200, 117 and 41 properties); only keywords the test validator implements; every `config/examples/*.yaml`, `fuzz/corpus/{config_parse,tenant_slice}` document and complete book example accepted; 55 configuration and 3 slice cases each rejected by both the schema and `ferrum_config::parse` (or `parse_slice`). |
+| Independent cross-check | Python `jsonschema` 4.26 (Draft 7, one-off, outside the repository): the three schemas are valid draft-07, all 17 repository documents accepted, 7 mutated documents rejected. |
+| Client library | `ferrum-admin-client`: 22 unit tests (URL parsing, transport options, error envelope and exit-code mapping, argument parsing, canonical YAML, Myers diff with a property test against a reference LCS) and 4 in-process tests against `AdminServer` (revisions, 412 mapping, rollback, error fields, unreachable server). |
+| Redaction fix | `ferrum-config` redact unit tests and `ferrum-admin/tests/api.rs` `get_output_can_be_put_back_with_cors_credentials` (GET, then PUT the same body with `If-Match`: 200). |
+| `admin_cli_smoke.py` | Real binary: status, get (YAML and JSON), unchanged apply writes nothing, diff exit 3, dry run, confirmation required without a terminal, apply, conflict through a PTY (another writer between diff and confirmation: exit 4, nothing written), rollback and its refusals, server and usage errors; Unix socket; mTLS (verified server, writer applies, read-only identity refused with `read_only_identity`, wrong server name and untrusted CA refused); tenants (list, diff, apply, unchanged, get, status, audit, assets, scope refusals, composed view). |
+| Full gate | fmt, clippy (all features, `-D warnings`), 804 Rust tests, all integration smokes (including `stream_smoke` and `admin_cli_smoke`), Helm checks, Pingora smoke, security and tenant security suites, tenant pilot, `cargo audit` (three triaged ignores), `cargo deny`: all pass. |
+
+Not checked: the schemas inside VS Code itself (yaml-language-server was not run; the cross-check above uses another draft-07 validator), and a release run with the schema assets (the next tag exercises it).

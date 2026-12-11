@@ -2,7 +2,7 @@
 
 This page documents the `ferrum` binary: its commands, exit codes and the signals it handles while running. Use it when you start the gateway from a shell, a container or a service manager.
 
-`ferrum` has no global flags besides `--help` and `--version`. Everything else is configured in the YAML file ([Configuration reference](configuration.md)) and a few [environment variables](environment.md). The Gateway API controller is a separate binary, `ferrum-controller`; see [Controller flags and Helm values](controller.md).
+`ferrum` has no global flags besides `--help` and `--version`. The gateway itself is configured in the YAML file ([Configuration reference](configuration.md)) and a few [environment variables](environment.md). The Gateway API controller is a separate binary, `ferrum-controller`; see [Controller flags and Helm values](controller.md).
 
 ## Synopsis
 
@@ -10,6 +10,8 @@ This page documents the `ferrum` binary: its commands, exit codes and the signal
 ferrum check [--deep] <config.yaml>
 ferrum run <config.yaml>
 ferrum run --kubernetes-secret <ns>/<name> [--kubernetes-status <ns>/<name>]
+ferrum admin <command> [flags]
+ferrum schema <config | tenant-slice | tenancy>
 ferrum version
 ferrum [--help | --version]
 ```
@@ -22,8 +24,13 @@ Ferrum Gateway
 Usage:
   ferrum check [--deep] <config.yaml>
   ferrum run <config.yaml>
+  ferrum admin <command> ...       (ferrum admin --help)
+  ferrum schema <config | tenant-slice | tenancy>
   ferrum version
   ferrum [--help | --version]
+
+`admin` inspects and changes a running gateway through its admin API: status, get, diff, apply, rollback.
+`schema` prints the JSON Schema of a configuration document, for editors (yaml-language-server).
 
 `run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and
 reports ACK/NACK into the status ConfigMap; it excludes a config path.
@@ -32,10 +39,10 @@ reports ACK/NACK into the status ConfigMap; it excludes a config path.
 `check --deep` also validates referenced files (JWKS, HMAC and admin token files,
 admin mTLS material) exactly as `run` does before serving.
 
-Exit codes: 0 success, 1 invalid config or startup failure, 2 usage error.
+Exit codes: 0 success, 1 invalid config or startup failure, 2 usage error (`admin` adds 3 and 4, see its help).
 ```
 
-There are no per-command help pages: `ferrum run --help` is a usage error (exit 2).
+Only `ferrum admin` has its own help (`ferrum admin --help`); `ferrum run --help` is a usage error (exit 2).
 
 ## `ferrum check`
 
@@ -81,6 +88,14 @@ Boots from a config Secret written by `ferrum-controller` instead of a file, wat
 
 > **Note:** Outside a cluster this command will contact whatever cluster your `KUBECONFIG` points to. Do not use it to try out the flag.
 
+## `ferrum schema <document>`
+
+Prints the JSON Schema (draft-07) of a configuration document to standard output and exits 0: `config` (the gateway configuration), `tenant-slice` (a tenant's slice) or `tenancy` (the tenancy policy). An unknown name is a usage error (exit 2). The schema matches the binary's version; see [Editor support](../guide/configuration.md#editor-support).
+
+## `ferrum admin <command>`
+
+The admin API client: `status`, `get`, `validate`, `diff`, `apply`, `rollback`, `metrics`, `tenants` and the `tenant` commands. It needs a running gateway with the admin API enabled. See [Managing a running gateway with `ferrum admin`](../guide/admin-cli.md) for the commands, connection flags and environment variables.
+
 ## `ferrum version`
 
 `ferrum version`, `ferrum --version` and `ferrum -V` print `ferrum 0.1.0` (the crate version) and exit 0.
@@ -92,6 +107,7 @@ Boots from a config Secret written by `ferrum-controller` instead of a file, wat
 | 0 | `check` passed, `version` or `--help` printed, or `run` shut down cleanly after SIGTERM. |
 | 1 | Invalid configuration, a failed asset check (unreadable or too-open secret file), a startup failure (listener bind failure, bad admin token, unrecoverable persisted state, invalid environment variable), or an abnormal failure while running. |
 | 2 | Usage error: unknown command, missing config path, bad `--kubernetes-*` flags. The usage text goes to standard error. |
+| 3, 4 | `ferrum admin` only: differences found (`diff`, `apply --dry-run`), and a configuration changed since it was read. See [its exit codes](../guide/admin-cli.md#output-and-exit-codes). |
 
 ## Signals
 

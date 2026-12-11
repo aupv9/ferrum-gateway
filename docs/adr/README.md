@@ -11,4 +11,4 @@ These records capture the decisions in the [technical design](../TDD.md).
 | [ADR-005 TLS backend selection](0005-tls-backend-selection.md) | OpenSSL selected for loopback prototype |
 | [ADR-006 Kubernetes configuration distribution](0006-kubernetes-config-distribution.md) | Accepted (v0.3) |
 | [ADR-007 Multi-tenancy (v0.4-alpha)](0007-multi-tenancy.md) | Accepted (v0.4-alpha; gaps in ACCEPTANCE section 9) |
-| [ADR-008 Configuration schema and admin client](0008-config-schema-and-admin-client.md) | Proposed |
+| [ADR-008 Configuration schema and admin client](0008-config-schema-and-admin-client.md) | Accepted |

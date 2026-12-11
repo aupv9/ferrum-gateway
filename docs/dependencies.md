@@ -46,7 +46,7 @@ Verified on rustc 1.98.1, edition 2024: `cargo check --workspace --all-features 
 | `futures` | 0.3 | `std`, `async-await` | controller, provider |
 | `tracing`, `tracing-subscriber` | 0.1 / 0.3 | subscriber: `fmt`, `json`, `env-filter` | controller |
 | `flate2` | 1 | `default-features = false`, `rust_backend` (miniz_oxide) | contract |
-| `serde-saphyr` | 2.2 | `deserialize` | gwapi (dev) |
+| `serde-saphyr` | 2.2 | `deserialize` | gwapi (dev); later config (decoder) and admin-client (`serialize`) |
 
 Outcomes of the P0 checks:
 
@@ -70,3 +70,19 @@ Outcomes of the P0 checks:
 ## v0.4 multi-tenancy (ferrum-tenancy)
 
 The new `ferrum-tenancy` crate adds no third-party dependencies: it depends only on `ferrum-model` and `serde` (already in the lockfile), with `serde_json` and `proptest` as dev-dependencies from the workspace. CIDR, host-claim, path-confinement and destination-policy logic is implemented in-tree on `std` (no `ipnet`, `ipnetwork` or `url` crates), and `Cargo.lock` gains only the workspace member entry. `ferrum-config`, `ferrum-admin`, `ferrum-proxy`, `ferrum-gwapi`, `ferrum-controller` and `ferrum-bin` depend on it; `ferrum-policy` and `ferrum-telemetry` deliberately do not.
+
+## Configuration schema and admin client (ADR-008)
+
+No new package in `Cargo.lock`: every crate below was already there. The lockfile gains the `ferrum-admin-client` member and new dependency edges only.
+
+| Dependency | Features | Used by | Rationale |
+|---|---|---|---|
+| `schemars` 1.2.3 | `default-features = false`, `derive`, `std`; **optional** | model, config (feature `schema`) | Derives the structure of the JSON Schemas from the model types. Only the `schema` feature enables it (the schema tests and the regeneration command); no shipped build links it. Already in the lockfile through kube and gateway-api. Supersedes the "not added: schemars directly" note of the v0.3 design for this purpose. |
+| `serde-saphyr` 2.2 | adds `serialize` | admin-client | YAML output of `ferrum admin` in canonical form. Its extra dependencies (`base64` 0.23, `nohash-hasher`, `zmij`) were already in the lockfile through kube; `base64` 0.23 and `nohash-hasher` are now also in the default `ferrum` build. |
+| `regex` 1 (dev) | default | config | Patterns of the hand-written test validator in `crates/ferrum-config/tests/schema/validator.rs`. Already in the lockfile. |
+
+Decisions:
+
+- **No JSON Schema validator crate.** The schema tests use a small validator for exactly the keywords the generated schemas use; a test fails if a schema ever uses a keyword it does not implement. `jsonschema` (even without default features) would add about fifteen crates for a test.
+- **No HTTP client crate for `ferrum admin`.** `ferrum-admin-client` uses hyper's HTTP/1 client connection, tokio-openssl and `UnixStream`, like the OTLP exporter and the JWKS fetch, and parses its arguments by hand like the other binaries.
+- **No diff crate.** The line diff (Myers) is about 150 lines with a property test against a reference LCS.

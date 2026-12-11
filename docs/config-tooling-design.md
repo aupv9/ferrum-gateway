@@ -1,6 +1,6 @@
 # Configuration tooling: JSON Schema and `ferrum admin`
 
-Status: design for [ADR-008](adr/0008-config-schema-and-admin-client.md). Scope: an editor schema for the configuration
+Status: implemented ([ACCEPTANCE](ACCEPTANCE.md) section 17); design of [ADR-008](adr/0008-config-schema-and-admin-client.md). Scope: an editor schema for the configuration
 documents, and a command-line client for the admin API. Out of scope: a web UI, client context files, an endpoint for
 old revision content, generating the reference tables from the schema, SchemaStore submission.
 
@@ -88,8 +88,10 @@ Scalars are typed in their canonical form; the schema can flag `id: 123` that th
 - Acceptance: every `config/examples/*.yaml`, every valid document of `fuzz/corpus/{config_parse,tenant_slice}`, and
   every complete YAML block (with `apiVersion`) in `docs/book` validates; blocks meant to be invalid carry a marker.
 - Rejection: a table of invalid snippets, each rejected by the schema and by `ferrum_config::parse`.
-- The validator is a dev-dependency chosen for the fewest new crates (`jsonschema` without default features, or
-  `boon`), recorded in [dependencies.md](dependencies.md).
+- The validator is hand-written (`tests/schema/validator.rs`) for exactly the keywords the generated schemas use, and a
+  test fails if a schema uses any other keyword. Patterns are written to mean the same in ECMA-262 and the `regex`
+  crate. A validator crate (`jsonschema`, `boon`) was rejected as about fifteen new crates for a test
+  ([dependencies.md](dependencies.md)).
 
 ### 2.5 Distribution
 

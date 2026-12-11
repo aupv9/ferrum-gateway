@@ -1,6 +1,6 @@
 # ADR-008 Configuration schema and admin client
 
-**Status** — Proposed. Design: [config-tooling-design.md](../config-tooling-design.md).
+**Status** — Accepted (implemented; see [config-tooling-design.md](../config-tooling-design.md) and [ACCEPTANCE](../ACCEPTANCE.md) section 17).
 
 ## Context
 
@@ -41,8 +41,8 @@ Facts that constrain the answer:
    overwritten.
 4. **No new runtime dependencies for the client.** It reuses hyper, tokio-openssl and openssl, parses arguments by hand
    like the other binaries, and implements its line diff itself. The only additions are `schemars` (optional, already in
-   the lockfile), the `serialize` feature of `serde-saphyr` (its dependencies are already in the lockfile) and a JSON
-   Schema validator as a dev-dependency.
+   the lockfile), the `serialize` feature of `serde-saphyr` (its dependencies are already in the lockfile). The schema tests use a
+   small hand-written validator for exactly the keywords the schemas use, not a validator crate.
 
 ## Consequences
 

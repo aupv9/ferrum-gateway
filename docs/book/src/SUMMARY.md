@@ -20,6 +20,7 @@
 - [WebSocket and gRPC](guide/websocket-grpc.md)
 - [Reload, drain and lifecycle](guide/lifecycle.md)
 - [Admin API](guide/admin-api.md)
+- [Managing a running gateway with `ferrum admin`](guide/admin-cli.md)
 - [Observability](guide/observability.md)
 - [Multi-tenancy](guide/multi-tenancy.md)
 

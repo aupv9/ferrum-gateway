@@ -1,6 +1,6 @@
 # Admin API
 
-The admin API lets you inspect, validate, apply and roll back the running configuration without restarting the gateway or touching the file. This page shows how to enable it securely and walks through the common tasks with `curl`. The complete endpoint table, status codes and error format are in the [Admin API reference](../reference/admin-api.md).
+The admin API lets you inspect, validate, apply and roll back the running configuration without restarting the gateway or touching the file. This page shows how to enable it securely and walks through the common tasks with `curl`. The complete endpoint table, status codes and error format are in the [Admin API reference](../reference/admin-api.md). For day-to-day changes, [`ferrum admin`](admin-cli.md) wraps these calls: it shows a diff before every write and sends `If-Match` for you.
 
 The API is off unless the configuration has an `admin` section. There are no default credentials.
 
@@ -58,7 +58,7 @@ admin:
 | `authTokenFile` | required | Bearer token file. A group- or world-readable or too-short file stops startup with exit code 1. |
 | `persistenceDir` | none | Directory for the last-known-good state and the audit log. |
 | `historySize` | 20 | Revisions retained for rollback, 1 to 1000. |
-| `maxBodyBytes` | 1048576 | Largest accepted request body, up to 16 MiB. |
+| `maxBodyBytes` | 1048576 | Largest accepted request body, up to 16 MiB. Configuration documents are limited to 1 MiB by the parser whatever this says. |
 | `mtls` | none | Client certificate authentication. Required to bind a non-loopback address. |
 
 The token is compared in constant time against a digest and is never logged or echoed. Repeated wrong tokens from one source are throttled: after five failures, requests from that source back off for 1 second, doubling up to 5 minutes, even if the next token is correct.
