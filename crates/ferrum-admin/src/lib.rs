@@ -2,7 +2,8 @@
 //! running configuration over a loopback or unix-socket HTTP/1.1 listener.
 
 mod audit;
-mod redact;
+// Lives in ferrum-config so clients can redact a local document the same way before diffing it (ADR-008).
+use ferrum_config::redact;
 mod server;
 mod service;
 mod tenant_http;

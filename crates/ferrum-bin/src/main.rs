@@ -1,7 +1,7 @@
 //! `ferrum` command line.
 //!
 //! Exit codes (stable): 0 success; 1 configuration, asset or startup failure;
-//! 2 usage error.
+//! 2 usage error. `ferrum admin` adds 3 (differences found) and 4 (revision conflict).
 
 mod admin_host;
 
@@ -13,7 +13,7 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::{env, path::Path, process::ExitCode};
 
-const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum version\n  ferrum [--help | --version]\n\n`run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and\nreports ACK/NACK into the status ConfigMap; it excludes a config path.\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material) exactly as `run` does before serving.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error.";
+const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum admin <command> ...       (ferrum admin --help)\n  ferrum schema <config | tenant-slice | tenancy>\n  ferrum version\n  ferrum [--help | --version]\n\n`admin` inspects and changes a running gateway through its admin API: status, get, diff, apply, rollback.\n`schema` prints the JSON Schema of a configuration document, for editors (yaml-language-server).\n\n`run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and\nreports ACK/NACK into the status ConfigMap; it excludes a config path.\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material) exactly as `run` does before serving.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error (`admin` adds 3 and 4, see its help).";
 
 /// Soft fd limit this process aims for; the hard limit caps it.
 const NOFILE_TARGET: u64 = 1_048_576;
@@ -68,6 +68,25 @@ fn main() -> ExitCode {
         [cmd, rest @ ..] if *cmd == "run" => {
             note_nofile(raise_nofile_limit());
             return run_kubernetes(rest);
+        }
+        [cmd, rest @ ..] if *cmd == "admin" => {
+            return ExitCode::from(ferrum_admin_client::cli::run(rest));
+        }
+        [cmd, name] if *cmd == "schema" => {
+            let document = name
+                .to_str()
+                .and_then(ferrum_config::schema::Document::from_name);
+            match document {
+                Some(document) => print!("{}", document.text()),
+                None => {
+                    let names: Vec<_> = ferrum_config::schema::Document::ALL
+                        .iter()
+                        .map(|d| d.name())
+                        .collect();
+                    eprintln!("ferrum schema: expected one of {}", names.join(", "));
+                    return ExitCode::from(2);
+                }
+            }
         }
         _ => {
             eprintln!("{HELP}");

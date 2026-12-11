@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/ferrum-admin",
+    "crates/ferrum-admin-client",
     "crates/ferrum-bin",
     "crates/ferrum-config",
     "crates/ferrum-controller",
@@ -55,6 +56,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+# Configuration JSON Schema generation only (ADR-008); already in the lockfile through kube and gateway-api.
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
 pingora = { version = "=0.9.1", default-features = false, features = ["openssl", "proxy"] }
 
 [workspace.lints.rust]

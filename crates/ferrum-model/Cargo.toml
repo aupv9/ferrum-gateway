@@ -9,6 +9,12 @@ publish.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+schemars = { workspace = true, optional = true }
+
+[features]
+# Derives `schemars::JsonSchema` for the configuration documents; used only to generate the committed
+# JSON Schema files (ferrum-config feature `schema`). No shipped build enables it.
+schema = ["dep:schemars"]
 
 [lints]
 workspace = true

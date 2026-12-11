@@ -1,6 +1,8 @@
 //! Read and validate a standalone Ferrum configuration without binding sockets.
 
+pub mod redact;
 mod revision;
+pub mod schema;
 pub mod tenancy;
 mod v02;
 mod v03;
@@ -40,7 +42,7 @@ const MAX_PEM_BYTES: usize = 1024 * 1024;
 pub const MAX_LISTENER_CERTIFICATES: usize = 64;
 /// Names one certificate may serve on a listener.
 pub const MAX_CERTIFICATE_HOSTS: usize = 256;
-const MAX_IN_FLIGHT: usize = usize::MAX >> 3;
+pub(crate) const MAX_IN_FLIGHT: usize = usize::MAX >> 3;
 
 #[derive(Debug)]
 pub struct ConfigError {
@@ -262,7 +264,13 @@ fn resolve_path(base: &Path, path: &mut PathBuf) {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<Config, ConfigError> {
+/// Decodes a configuration document without validating it and without reading any file it names.
+///
+/// The decode is as strict as [`parse`] (single document, no merge keys, strict booleans, unknown fields rejected,
+/// [`MAX_CONFIG_BYTES`]), so a document that fails here fails `ferrum check` with the same field path. Use it when
+/// the referenced files live elsewhere, as for a client that diffs a local file against a remote gateway; use
+/// [`parse`] or [`load`] to validate.
+pub fn decode(bytes: &[u8]) -> Result<Config, ConfigError> {
     decode_limited(bytes, MAX_CONFIG_BYTES)
 }
 

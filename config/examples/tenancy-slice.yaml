@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../crates/ferrum-config/schema/tenant-slice.v1alpha1.json
 # Slice of tenant `acme` (body of PUT /v1/tenants/acme/config, If-Match = tenant revision).
 # Ids are slice-local (composed as acme/<id>). References are local ids, `<tenant>/<id>` for
 # another tenant's upstream, or `platform/<id>`; cross-owner references need a platform grant.

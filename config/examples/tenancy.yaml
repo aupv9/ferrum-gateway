@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../crates/ferrum-config/schema/config.v1alpha1.json
 # v0.4 delegated multi-tenancy: platform configuration with two tenants (see
 # docs/configuration.md "Multi-tenancy (v0.4)" and docs/adr/0007-multi-tenancy.md).
 # Tenants edit their own slice through the admin API (PUT /v1/tenants/{id}/config, body:

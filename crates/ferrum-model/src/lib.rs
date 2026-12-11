@@ -8,7 +8,13 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: &str = "ferrum.io/v1alpha1";
 
+/// Longest DNS name `dns_name` accepts (without the optional trailing dot).
+pub const MAX_DNS_NAME_BYTES: usize = 253;
+/// Longest DNS label `dns_name` accepts.
+pub const MAX_DNS_LABEL_BYTES: usize = 63;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub api_version: String,
@@ -29,6 +35,7 @@ pub struct Config {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Listener {
     pub name: String,
@@ -47,6 +54,7 @@ pub struct Listener {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ListenerProtocol {
     Http,
@@ -54,6 +62,7 @@ pub enum ListenerProtocol {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListenerTls {
     /// Legacy single-certificate form. When set together with `key_file` this is the
@@ -72,6 +81,7 @@ pub struct ListenerTls {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListenerCertificate {
     pub cert_file: PathBuf,
@@ -90,6 +100,7 @@ pub struct ListenerCertificate {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
     pub id: String,
@@ -178,6 +189,7 @@ pub const DEFAULT_CORS_MAX_AGE_SECS: u32 = 5;
 
 /// One mirror target. Without `percent` and `fraction` every request is mirrored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteMirror {
     /// Upstream id receiving the copy (tenant slices use local ids).
@@ -191,6 +203,7 @@ pub struct RouteMirror {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MirrorFraction {
     /// 0..=`denominator`.
@@ -210,6 +223,7 @@ fn default_mirror_denominator() -> u32 {
 /// Gateway API `HTTPCORSFilter`. Origin rules: `*`, or `scheme://host[:port]` with scheme `http`
 /// or `https`, where the host may be `*` or start with a `*.` wildcard label.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteCors {
     /// 1..=64 origin rules.
@@ -236,6 +250,7 @@ pub struct RouteCors {
 pub const MAX_CORS_MAX_AGE_SECS: u32 = 86_400;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeaderMatch {
     pub name: String,
@@ -243,6 +258,7 @@ pub struct HeaderMatch {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueryMatch {
     pub name: String,
@@ -250,6 +266,7 @@ pub struct QueryMatch {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteBackend {
     /// `None` is an invalid backend; requests selecting it answer 500.
@@ -266,6 +283,7 @@ fn default_backend_weight() -> u32 {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum RedirectScheme {
     Http,
@@ -273,6 +291,7 @@ pub enum RedirectScheme {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteRedirect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +311,7 @@ fn default_redirect_status() -> u16 {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteRewrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +321,7 @@ pub struct RouteRewrite {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PathModifier {
     ReplaceFullPath { value: String },
@@ -312,6 +333,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteAuth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +342,7 @@ pub struct RouteAuth {
 
 /// JWT verification policy. `none` is not representable; HS* needs `hmac_secret_file`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JwtAuth {
     pub issuers: Vec<String>,
@@ -346,6 +369,7 @@ pub struct JwtAuth {
 
 /// Pre-authentication limiter: always keyed by client IP.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreAuthRateLimit {
     pub requests_per_second: u32,
@@ -359,6 +383,7 @@ fn default_clock_skew_secs() -> u64 {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum JwtAlgorithm {
     RS256,
     RS384,
@@ -382,6 +407,7 @@ impl JwtAlgorithm {
 
 /// JWKS location: a local file and/or an https URL, with bounded caching.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JwksConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +444,7 @@ fn default_jwks_max_bytes() -> usize {
 
 /// Where the bearer token comes from: `header` (lowercase-insensitive) minus `prefix`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JwtTokenSource {
     #[serde(default = "default_token_header")]
@@ -444,6 +471,7 @@ fn default_token_prefix() -> String {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RateLimit {
     pub requests_per_second: u32,
@@ -466,6 +494,7 @@ fn default_rate_limit_max_keys() -> usize {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum RateLimitKey {
     /// One shared bucket for the route.
@@ -479,6 +508,7 @@ pub enum RateLimitKey {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeaderTransforms {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -488,6 +518,7 @@ pub struct HeaderTransforms {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeaderRules {
     /// Replace any existing values.
@@ -502,6 +533,7 @@ pub struct HeaderRules {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeaderEntry {
     pub name: String,
@@ -509,6 +541,7 @@ pub struct HeaderEntry {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetryPolicy {
     /// Additional attempts after the first; 0 disables retries, 1 is the maximum.
@@ -553,6 +586,7 @@ fn default_retry_budget_percent() -> u32 {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CircuitBreaker {
     /// Consecutive failures that open the circuit.
@@ -569,6 +603,7 @@ fn default_half_open_probes() -> u32 {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum LoadBalancing {
     #[default]
@@ -578,6 +613,7 @@ pub enum LoadBalancing {
 
 /// Admin API. Bind a loopback address or a unix socket, unless `mtls` is set.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -608,6 +644,7 @@ fn default_admin_max_body_bytes() -> u64 {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminMtls {
     pub cert_file: PathBuf,
@@ -622,6 +659,7 @@ pub struct AdminMtls {
 /// Maps a verified client certificate to an admin role. `subject` is matched exactly against
 /// the certificate's SAN entries (DNS, URI, email) and then its subject common name.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminIdentity {
     pub subject: String,
@@ -632,6 +670,7 @@ pub struct AdminIdentity {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum AdminRole {
     /// GET endpoints only. Every write, including `config:validate`, is refused with 403
@@ -642,6 +681,7 @@ pub enum AdminRole {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TelemetryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -650,6 +690,7 @@ pub struct TelemetryConfig {
 
 /// OTLP/HTTP trace export; export is asynchronous with a bounded queue.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OtelConfig {
     #[serde(default)]
@@ -676,6 +717,7 @@ fn default_otel_timeout_ms() -> u64 {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Upstream {
     pub id: String,
@@ -710,6 +752,7 @@ fn is_default_protocol(value: &UpstreamProtocol) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum UpstreamProtocol {
     #[default]
@@ -722,6 +765,7 @@ fn is_default_lb(value: &LoadBalancing) -> bool {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Endpoint {
     pub address: SocketAddr,
@@ -729,6 +773,7 @@ pub struct Endpoint {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HealthCheck {
     pub path: String,
@@ -739,6 +784,7 @@ pub struct HealthCheck {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Limits {
     pub max_header_bytes: u64,
@@ -809,6 +855,7 @@ fn is_default_budgets(value: &TenantBudgets) -> bool {
 
 /// Platform-authored tenancy policy. Its presence turns delegated mode on.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenancyConfig {
     /// 1..=`MAX_TENANTS`.
@@ -841,6 +888,7 @@ fn is_default_platform(value: &PlatformPolicy) -> bool {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlatformPolicy {
     /// `None` = 10% of `limits.maxInFlight` (minimum 1); must be below `maxInFlight`.
@@ -855,6 +903,7 @@ pub struct PlatformPolicy {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Tenant {
     pub id: String,
@@ -883,6 +932,7 @@ fn is_default_destinations(value: &DestinationPolicy) -> bool {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantBudgets {
     pub max_routes: usize,
@@ -926,6 +976,7 @@ impl Default for TenantBudgets {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantRate {
     pub requests_per_second: u32,
@@ -933,6 +984,7 @@ pub struct TenantRate {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DestinationPolicy {
     /// CIDRs; EMPTY means the tenant may not define any endpoint (deny by default).
@@ -950,6 +1002,7 @@ pub struct DestinationPolicy {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PortRange {
     pub from: u16,
@@ -957,6 +1010,7 @@ pub struct PortRange {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Grant {
     /// Tenant id or `platform`.
@@ -969,6 +1023,7 @@ pub struct Grant {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum GrantKind {
     /// Certificates and secrets are never shareable across tenants.
@@ -977,6 +1032,7 @@ pub enum GrantKind {
 
 /// Tenant-owned slice: the admin API body and what the composer consumes.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantSlice {
     pub api_version: String,
@@ -991,6 +1047,7 @@ pub struct TenantSlice {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantCertificate {
     pub id: String,
@@ -1039,13 +1096,13 @@ pub fn parse_route_host(value: &str) -> Result<RouteHost<'_>, &'static str> {
 /// Validate an ASCII DNS hostname and omit its optional root dot.
 pub fn dns_name(value: &str) -> Option<&str> {
     let name = value.strip_suffix('.').unwrap_or(value);
-    if name.len() > 253 {
+    if name.len() > MAX_DNS_NAME_BYTES {
         return None;
     }
     name.split('.')
         .all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.len() <= MAX_DNS_LABEL_BYTES
                 && !label.starts_with('-')
                 && !label.ends_with('-')
                 && label
@@ -1057,6 +1114,7 @@ pub fn dns_name(value: &str) -> Option<&str> {
 
 /// What a request path may do with `%2F` (`/`) and `%5C` (`\`) (`limits.escapedSlashes`).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum EscapedSlashes {
     /// Answer 400. A backend that decodes them would split the path into other segments than

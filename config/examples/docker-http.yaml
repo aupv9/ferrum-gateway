@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../crates/ferrum-config/schema/config.v1alpha1.json
 apiVersion: ferrum.io/v1alpha1
 listeners:
   - name: public

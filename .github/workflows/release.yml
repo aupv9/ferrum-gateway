@@ -4,7 +4,7 @@ name: Release
 #   - ghcr.io/<owner>/<repo>:<tag>, a linux/amd64 + linux/arm64 image (feature `kubernetes`, both binaries);
 #     each platform is built natively on its own runner, then joined into one index;
 #   - oci://ghcr.io/<owner>/charts/ferrum-gateway:<version>, the Helm chart, whose default image is the one above;
-#   - a GitHub Release with notes from CHANGELOG.md, Linux binaries, image SBOMs and SHA256SUMS.
+#   - a GitHub Release with notes from CHANGELOG.md, Linux binaries, image SBOMs, configuration schemas and SHA256SUMS.
 # The image index, each platform image and the chart are signed keylessly (cosign, Sigstore OIDC, public Rekor log),
 # each platform image carries a CycloneDX SBOM attestation, and SHA256SUMS is signed as a Sigstore bundle.
 # Everything is addressed by digest. The job fails before publishing anything if the tag, the workspace version,
@@ -369,6 +369,12 @@ jobs:
         with:
           name: chart
           path: dist
+      - name: Configuration schemas
+        run: |
+          set -euo pipefail
+          for f in crates/ferrum-config/schema/*.v1alpha1.json; do
+            cp "$f" "dist/ferrum-${VERSION}-schema-$(basename "$f")"
+          done
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.6   # security fixes in verification (GHSA-2x42-5f92-cm4x and others)
@@ -379,7 +385,7 @@ jobs:
           # The public Sigstore services (Fulcio, Rekor) answer 5xx now and then; signing again is harmless.
           retry() { for n in 1 2 3 4; do "$@" && return 0; echo "::warning::attempt $n of '$1 $2' failed"; sleep $((n * 15)); done; "$@"; }
           ls -l dist
-          [ "$(find dist -maxdepth 1 -type f | wc -l)" -eq 5 ] || { echo "::error::expected 5 assets (2 binaries, 2 SBOMs, 1 chart)"; exit 1; }
+          [ "$(find dist -maxdepth 1 -type f | wc -l)" -eq 8 ] || { echo "::error::expected 8 assets (2 binaries, 2 SBOMs, 1 chart, 3 schemas)"; exit 1; }
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
           retry cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
           retry cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.sigstore.json \
@@ -417,6 +423,8 @@ jobs:
             echo '```'
             echo
             echo "Linux binaries: \`ferrum-${VERSION}-linux-{amd64,arm64}.tar.gz\` below. They link the system OpenSSL 3 (\`libssl.so.3\`) and need glibc ${glibc#GLIBC_} or newer (Ubuntu 24.04, Debian 13 or later)."
+            echo
+            echo "Configuration schemas (JSON Schema draft-07, for editors such as VS Code with yaml-language-server): \`ferrum-${VERSION}-schema-*.json\` below, or \`ferrum schema config\`."
             echo
             echo "## Verify"
             echo

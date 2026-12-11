@@ -15,8 +15,8 @@ pub use confine::{ConfineError, confine_path};
 pub use destination::{CompiledDestination, DenyReason, Verdict};
 pub use host::{claims_overlap, covered_by_any, covers, normalize_host};
 pub use id::{
-    IdError, PLATFORM_OWNER, RESERVED_TENANT_IDS, RefTarget, TenantId, classify_ref, is_local_id,
-    qualify, split_qualified,
+    IdError, MAX_LOCAL_ID, MAX_TENANT_ID, PLATFORM_OWNER, RESERVED_TENANT_IDS, RefTarget, TenantId,
+    classify_ref, is_local_id, qualify, split_qualified,
 };
 pub use net::{Cidr, NetError, builtin_denied};
 pub use report::{

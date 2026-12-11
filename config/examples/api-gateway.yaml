@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../crates/ferrum-config/schema/config.v1alpha1.json
 # v0.2 reference: JWT auth, rate limiting, header transforms, circuit breaker,
 # least-active-requests balancing, retry policy, WebSocket opt-in, admin API and OTLP export.
 # File references resolve relative to this file. `ferrum check` does not read the secrets;

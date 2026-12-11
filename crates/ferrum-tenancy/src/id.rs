@@ -4,8 +4,10 @@ pub const RESERVED_TENANT_IDS: &[&str] = &["platform", "system", "ferrum", "defa
 /// Owner name that denotes platform-owned objects in cross-tenant references.
 pub const PLATFORM_OWNER: &str = "platform";
 
-const MAX_TENANT_ID: usize = 32;
-const MAX_LOCAL_ID: usize = 128;
+/// Longest tenant id.
+pub const MAX_TENANT_ID: usize = 32;
+/// Longest slice-local object id.
+pub const MAX_LOCAL_ID: usize = 128;
 
 /// A syntactically valid, non-reserved tenant identifier.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

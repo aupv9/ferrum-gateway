@@ -3,7 +3,7 @@
 //! `validate_*` functions here are pure (no file access) so `ferrum check` works on a config
 //! without its secrets. File-backed material is checked by [`validate_assets`].
 
-use std::{collections::HashSet, net::SocketAddr, path::Path};
+use std::{collections::HashSet, net::SocketAddr, ops::RangeInclusive, path::Path};
 
 use ferrum_model::{
     AdminConfig, AdminIdentity, CircuitBreaker, Config, HeaderRules, HeaderTransforms, JwksConfig,
@@ -21,6 +21,39 @@ pub const MAX_URL_BYTES: usize = 2048;
 pub const MIN_SECRET_BYTES: usize = 32;
 pub const MAX_SECRET_BYTES: usize = 4096;
 pub const MAX_ADMIN_HISTORY: usize = 1000;
+/// Longest issuer, audience or admin identity subject.
+pub(crate) const MAX_JWT_TEXT_BYTES: usize = 256;
+/// Longest claim name (required claims, rate-limit claim key).
+pub(crate) const MAX_CLAIM_NAME_BYTES: usize = 64;
+/// Longest token prefix of `tokenSource`.
+pub(crate) const MAX_TOKEN_PREFIX_BYTES: usize = 32;
+/// Largest `clockSkewSecs`.
+pub(crate) const MAX_CLOCK_SKEW_SECS: u64 = 300;
+/// Bounds of rate limits (route and pre-auth): requests per second, burst, tracked keys.
+pub(crate) const RATE_PER_SECOND: RangeInclusive<u64> = 1..=1_000_000;
+pub(crate) const RATE_BURST: RangeInclusive<u64> = 1..=10_000_000;
+pub(crate) const RATE_KEYS: RangeInclusive<u64> = 1..=1_000_000;
+/// Bounds of the JWKS settings.
+pub(crate) const JWKS_REFRESH_SECS: RangeInclusive<u64> = 10..=86_400;
+pub(crate) const JWKS_FETCH_TIMEOUT_MS: RangeInclusive<u64> = 1..=30_000;
+pub(crate) const JWKS_KEYS: RangeInclusive<u64> = 1..=256;
+pub(crate) const JWKS_KEY_AGE_SECS: RangeInclusive<u64> = 60..=30 * 86_400;
+pub(crate) const JWKS_BYTES: RangeInclusive<u64> = 1024..=1_048_576;
+/// Bounds of the retry budget percentage and of `maxExtraAttempts` without `codes`.
+pub(crate) const RETRY_BUDGET_PERCENT: RangeInclusive<u64> = 1..=100;
+pub(crate) const MAX_RETRY_ATTEMPTS_WITHOUT_CODES: u64 = 1;
+/// Bounds of the circuit breaker settings.
+pub(crate) const BREAKER_FAILURES: RangeInclusive<u64> = 1..=1_000;
+pub(crate) const BREAKER_OPEN_MS: RangeInclusive<u64> = 100..=3_600_000;
+pub(crate) const BREAKER_PROBES: RangeInclusive<u64> = 1..=100;
+/// Most mTLS identities of the admin API, and the largest `maxBodyBytes`.
+pub(crate) const MAX_ADMIN_IDENTITIES: usize = 64;
+pub(crate) const MAX_ADMIN_BODY_BYTES: u64 = 16 * 1024 * 1024;
+/// Bounds of the OTLP exporter queue and timeout.
+pub(crate) const OTEL_QUEUE_SIZE: RangeInclusive<u64> = 1..=65_536;
+pub(crate) const OTEL_TIMEOUT_MS: RangeInclusive<u64> = 1..=60_000;
+/// Longest file path.
+pub(crate) const MAX_PATH_BYTES: usize = 4096;
 
 /// Headers whose manipulation would break framing or proxy semantics.
 const FORBIDDEN_HEADERS: &[&str] = &[
@@ -85,12 +118,22 @@ fn validate_text_list(values: &[String], field: &str, max_len: usize, require: b
 }
 
 fn validate_jwt(jwt: &JwtAuth, base: &str) -> Result<()> {
-    validate_text_list(&jwt.issuers, &format!("{base}.issuers"), 256, true)?;
-    validate_text_list(&jwt.audiences, &format!("{base}.audiences"), 256, true)?;
+    validate_text_list(
+        &jwt.issuers,
+        &format!("{base}.issuers"),
+        MAX_JWT_TEXT_BYTES,
+        true,
+    )?;
+    validate_text_list(
+        &jwt.audiences,
+        &format!("{base}.audiences"),
+        MAX_JWT_TEXT_BYTES,
+        true,
+    )?;
     validate_text_list(
         &jwt.required_claims,
         &format!("{base}.requiredClaims"),
-        64,
+        MAX_CLAIM_NAME_BYTES,
         false,
     )?;
     let field = format!("{base}.algorithms");
@@ -142,35 +185,37 @@ fn validate_jwt(jwt: &JwtAuth, base: &str) -> Result<()> {
     }
     if let Some(limit) = &jwt.pre_auth_rate_limit {
         let field = format!("{base}.preAuthRateLimit");
-        range(
+        within(
             u64::from(limit.requests_per_second),
-            1,
-            1_000_000,
+            &RATE_PER_SECOND,
             &format!("{field}.requestsPerSecond"),
         )?;
-        range(
+        within(
             u64::from(limit.burst),
-            1,
-            10_000_000,
+            &RATE_BURST,
             &format!("{field}.burst"),
         )?;
-        range(
+        within(
             limit.max_keys as u64,
-            1,
-            1_000_000,
+            &RATE_KEYS,
             &format!("{field}.maxKeys"),
         )?;
     }
-    if jwt.clock_skew_secs > 300 {
-        return err(format!("{base}.clockSkewSecs"), "expected at most 300");
+    if jwt.clock_skew_secs > MAX_CLOCK_SKEW_SECS {
+        return err(
+            format!("{base}.clockSkewSecs"),
+            format!("expected at most {MAX_CLOCK_SKEW_SECS}"),
+        );
     }
     let source = format!("{base}.tokenSource");
     validate_header_name(&jwt.token_source.header, &format!("{source}.header"))?;
     let prefix = &jwt.token_source.prefix;
-    if prefix.len() > 32 || prefix.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if prefix.len() > MAX_TOKEN_PREFIX_BYTES
+        || prefix.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return err(
             format!("{source}.prefix"),
-            "expected at most 32 characters without whitespace",
+            format!("expected at most {MAX_TOKEN_PREFIX_BYTES} characters without whitespace"),
         );
     }
     Ok(())
@@ -186,21 +231,19 @@ fn validate_jwks(jwks: &JwksConfig, base: &str) -> Result<()> {
     if let Some(url) = &jwks.url {
         validate_url(url, &format!("{base}.url"), true)?;
     }
-    range(
+    within(
         jwks.refresh_interval_secs,
-        10,
-        86_400,
+        &JWKS_REFRESH_SECS,
         &format!("{base}.refreshIntervalSecs"),
     )?;
-    range(
+    within(
         jwks.fetch_timeout_ms,
-        1,
-        30_000,
+        &JWKS_FETCH_TIMEOUT_MS,
         &format!("{base}.fetchTimeoutMs"),
     )?;
-    range(jwks.max_keys as u64, 1, 256, &format!("{base}.maxKeys"))?;
+    within(jwks.max_keys as u64, &JWKS_KEYS, &format!("{base}.maxKeys"))?;
     if let Some(age) = jwks.max_key_age_secs {
-        range(age, 60, 30 * 86_400, &format!("{base}.maxKeyAgeSecs"))?;
+        within(age, &JWKS_KEY_AGE_SECS, &format!("{base}.maxKeyAgeSecs"))?;
         if age < jwks.refresh_interval_secs {
             return err(
                 format!("{base}.maxKeyAgeSecs"),
@@ -208,31 +251,27 @@ fn validate_jwks(jwks: &JwksConfig, base: &str) -> Result<()> {
             );
         }
     }
-    range(
+    within(
         jwks.max_bytes as u64,
-        1024,
-        1_048_576,
+        &JWKS_BYTES,
         &format!("{base}.maxBytes"),
     )
 }
 
 fn validate_rate_limit(limit: &RateLimit, has_jwt: bool, base: &str) -> Result<()> {
-    range(
+    within(
         u64::from(limit.requests_per_second),
-        1,
-        1_000_000,
+        &RATE_PER_SECOND,
         &format!("{base}.requestsPerSecond"),
     )?;
-    range(
+    within(
         u64::from(limit.burst),
-        1,
-        10_000_000,
+        &RATE_BURST,
         &format!("{base}.burst"),
     )?;
-    range(
+    within(
         limit.max_keys as u64,
-        1,
-        1_000_000,
+        &RATE_KEYS,
         &format!("{base}.maxKeys"),
     )?;
     match (limit.key, &limit.claim) {
@@ -244,12 +283,12 @@ fn validate_rate_limit(limit: &RateLimit, has_jwt: bool, base: &str) -> Result<(
                 );
             }
             if name.is_empty()
-                || name.len() > 64
+                || name.len() > MAX_CLAIM_NAME_BYTES
                 || name.chars().any(|c| c.is_control() || c.is_whitespace())
             {
                 return err(
                     format!("{base}.claim"),
-                    "expected 1 to 64 characters without whitespace",
+                    format!("expected 1 to {MAX_CLAIM_NAME_BYTES} characters without whitespace"),
                 );
             }
         }
@@ -382,7 +421,7 @@ pub(crate) fn validate_header_value(value: &str, field: &str) -> Result<()> {
 fn validate_retry(retry: &RetryPolicy, base: &str) -> Result<()> {
     // Without `codes` the FR-08 limit of one extra attempt stands; `codes` opts in to more.
     let max_attempts = if retry.codes.is_empty() {
-        1
+        MAX_RETRY_ATTEMPTS_WITHOUT_CODES
     } else {
         u64::from(MAX_RETRY_ATTEMPTS)
     };
@@ -420,31 +459,27 @@ fn validate_retry(retry: &RetryPolicy, base: &str) -> Result<()> {
         u64::from(ferrum_model::MAX_RETRY_FLOOR_PER_SECOND),
         &format!("{base}.minRetriesPerSecond"),
     )?;
-    range(
+    within(
         u64::from(retry.budget_percent),
-        1,
-        100,
+        &RETRY_BUDGET_PERCENT,
         &format!("{base}.budgetPercent"),
     )
 }
 
 pub(crate) fn validate_circuit_breaker(breaker: &CircuitBreaker, base: &str) -> Result<()> {
-    range(
+    within(
         u64::from(breaker.failure_threshold),
-        1,
-        1_000,
+        &BREAKER_FAILURES,
         &format!("{base}.failureThreshold"),
     )?;
-    range(
+    within(
         breaker.open_duration_ms,
-        100,
-        3_600_000,
+        &BREAKER_OPEN_MS,
         &format!("{base}.openDurationMs"),
     )?;
-    range(
+    within(
         u64::from(breaker.half_open_max_probes),
-        1,
-        100,
+        &BREAKER_PROBES,
         &format!("{base}.halfOpenMaxProbes"),
     )
 }
@@ -491,7 +526,7 @@ pub(crate) fn validate_admin(config: &Config) -> Result<()> {
     range(
         admin.max_body_bytes,
         1,
-        16 * 1024 * 1024,
+        MAX_ADMIN_BODY_BYTES,
         "admin.maxBodyBytes",
     )
 }
@@ -501,19 +536,22 @@ fn validate_admin_identities(
     identities: &[AdminIdentity],
     field: &str,
 ) -> Result<()> {
-    if identities.len() > 64 {
-        return err(field, "expected at most 64 identities");
+    if identities.len() > MAX_ADMIN_IDENTITIES {
+        return err(
+            field,
+            format!("expected at most {MAX_ADMIN_IDENTITIES} identities"),
+        );
     }
     let mut seen = HashSet::new();
     for (index, identity) in identities.iter().enumerate() {
         let subject = &identity.subject;
         if subject.is_empty()
-            || subject.len() > 256
+            || subject.len() > MAX_JWT_TEXT_BYTES
             || subject.chars().any(|c| c.is_control() || c.is_whitespace())
         {
             return err(
                 format!("{field}[{index}].subject"),
-                "expected 1 to 256 characters without whitespace",
+                format!("expected 1 to {MAX_JWT_TEXT_BYTES} characters without whitespace"),
             );
         }
         if !seen.insert(subject.as_str()) {
@@ -574,13 +612,20 @@ fn validate_otel(otel: &OtelConfig, base: &str) -> Result<()> {
             "expected a number between 0 and 1",
         );
     }
-    range(
+    within(
         otel.queue_size as u64,
-        1,
-        65_536,
+        &OTEL_QUEUE_SIZE,
         &format!("{base}.queueSize"),
     )?;
-    range(otel.timeout_ms, 1, 60_000, &format!("{base}.timeoutMs"))
+    within(
+        otel.timeout_ms,
+        &OTEL_TIMEOUT_MS,
+        &format!("{base}.timeoutMs"),
+    )
+}
+
+fn within(value: u64, bounds: &RangeInclusive<u64>, field: &str) -> Result<()> {
+    range(value, *bounds.start(), *bounds.end(), field)
 }
 
 fn range(value: u64, min: u64, max: u64, field: &str) -> Result<()> {
@@ -592,7 +637,7 @@ fn range(value: u64, min: u64, max: u64, field: &str) -> Result<()> {
 }
 
 fn validate_path(path: &Path, field: &str) -> Result<()> {
-    if path.as_os_str().is_empty() || path.as_os_str().len() > 4096 {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_PATH_BYTES {
         return err(field, "expected a non-empty file path");
     }
     Ok(())

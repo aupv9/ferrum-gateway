@@ -260,6 +260,35 @@ async fn get_config_redacts_secrets_but_keeps_paths() {
     assert!(!r.body.contains(TOKEN));
 }
 
+/// `GET /v1/config` output can be written back unchanged. `cors.allowCredentials: true` matches the `credential`
+/// needle of the redaction and used to come back as the string "[redacted]", which the PUT then refused (422).
+#[tokio::test]
+async fn get_output_can_be_put_back_with_cors_credentials() {
+    let mut value: serde_json::Value = serde_json::from_str(&config_json("/one")).unwrap();
+    value["routes"][0]["cors"] = serde_json::json!({
+        "allowOrigins": ["https://app.example.com"],
+        "allowCredentials": true,
+    });
+    let config = ferrum_config::parse(value.to_string().as_bytes()).unwrap();
+    let manager = Arc::new(ConfigService::open(config, 2, None, Arc::new(NoopApplier)).unwrap());
+    let h = start_with(manager, 1 << 20, None).await;
+    let r = authed(&h, "GET", "/v1/config", &[], b"").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let got = r.json();
+    assert_eq!(got["config"]["routes"][0]["cors"]["allowCredentials"], true);
+    let body = got["config"].to_string();
+    let r = authed(
+        &h,
+        "PUT",
+        "/v1/config",
+        &[JSON, ("if-match", "\"1\"")],
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["revision"], 2);
+}
+
 #[tokio::test]
 async fn validate_endpoint_distinguishes_400_422_415_413() {
     let h = start_with(service(Arc::new(NoopApplier)), 1024, None).await;

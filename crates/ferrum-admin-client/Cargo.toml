@@ -1,0 +1,33 @@
+[package]
+name = "ferrum-admin-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Client for the admin API and the `ferrum admin` command (ADR-008). No dependency beyond what the gateway already
+# uses: hyper's HTTP/1 client over tokio, tokio-openssl for TLS, and serde-saphyr's serializer for YAML output.
+[dependencies]
+bytes.workspace = true
+ferrum-config = { path = "../ferrum-config" }
+ferrum-model = { path = "../ferrum-model" }
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+openssl.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr = { workspace = true, features = ["serialize"] }
+tokio.workspace = true
+tokio-openssl.workspace = true
+
+[dev-dependencies]
+ferrum-admin = { path = "../ferrum-admin" }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

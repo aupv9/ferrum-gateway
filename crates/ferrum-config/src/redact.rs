@@ -1,8 +1,11 @@
-//! Redaction of configuration before it leaves the process through the admin API.
+//! Redaction of configuration before it leaves the process through the admin API (`GET /v1/config`).
 //!
 //! Ferrum configs reference secrets by file path, so paths are kept (operators
-//! need them) while any inline secret-looking value and URL credentials are
+//! need them) while any inline secret-looking string and URL credentials are
 //! removed defensively, including in fields added by future schema versions.
+//! The output stays a valid document: what `GET` returns can be edited and `PUT` back.
+//! It lives here rather than in the admin server so a client can redact a local
+//! document the same way before diffing it against the server's (ADR-008).
 
 use ferrum_model::{Config, TenantSlice};
 use serde_json::Value;
@@ -67,10 +70,10 @@ fn redact_value(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
-                // Containers (e.g. `tokenSource: {header, prefix}`) are recursed into so the output stays
-                // a valid config that can be edited and PUT back; only scalars are secrets.
-                if sensitive_key(key) && !child.is_null() && !child.is_object() && !child.is_array()
-                {
+                // Only strings can hold a secret. Containers (e.g. `tokenSource: {header, prefix}`) are
+                // recursed into, and booleans and numbers are kept (`cors.allowCredentials: true` matches
+                // `credential`), so the output stays a valid config that can be edited and PUT back.
+                if sensitive_key(key) && child.is_string() {
                     *child = Value::String(REDACTED.into());
                 } else {
                     redact_value(child);
@@ -139,5 +142,42 @@ mod tests {
             "https://[redacted]@collector.example.com:4318/v1/traces?x=1"
         );
         assert_eq!(value["plain"], "https://collector.example.com/a@b");
+    }
+
+    #[test]
+    fn non_string_values_under_sensitive_keys_are_kept() {
+        let mut value = serde_json::json!({
+            "allowCredentials": true,
+            "maxTokens": 32,
+            "tokenSource": {"header": "authorization"},
+            "secret": "s3cr3t",
+        });
+        redact_value(&mut value);
+        assert_eq!(value["allowCredentials"], true);
+        assert_eq!(value["maxTokens"], 32);
+        assert_eq!(value["tokenSource"]["header"], "authorization");
+        assert_eq!(value["secret"], REDACTED);
+    }
+
+    /// What `GET /v1/config` returns decodes as a configuration again, with nothing changed when the document
+    /// holds no inline secret; `allowCredentials: true` used to come back as the string "[redacted]".
+    #[test]
+    fn redacted_config_decodes_back_unchanged() {
+        let document = br#"{
+            "apiVersion": "ferrum.io/v1alpha1",
+            "listeners": [{"name": "web", "bind": "127.0.0.1:8080", "protocol": "http"}],
+            "routes": [{"id": "r", "listener": "web", "host": "api.example.com", "pathPrefix": "/", "upstream": "u",
+                        "cors": {"allowOrigins": ["https://app.example.com"], "allowCredentials": true}}],
+            "upstreams": [{"id": "u", "tls": false, "endpoints": [{"address": "127.0.0.1:9001", "weight": 1}]}]
+        }"#;
+        let config = crate::decode(document).expect("decode");
+        let redacted = redact_config(&config);
+        let again =
+            crate::decode(redacted.to_string().as_bytes()).expect("redacted output decodes");
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&config).unwrap()
+        );
+        assert_eq!(redacted["routes"][0]["cors"]["allowCredentials"], true);
     }
 }

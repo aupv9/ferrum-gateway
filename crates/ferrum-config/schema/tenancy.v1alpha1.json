@@ -1,0 +1,410 @@
+{
+  "$comment": "Generated from the Ferrum model types and crates/ferrum-config/src/schema/overlay.rs; do not edit. Regenerate with UPDATE_GOLDEN=1 cargo test -p ferrum-config --features schema --test schema. Advisory: `ferrum check` also verifies references, uniqueness and files. Document: tenancy.",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "DestinationPolicy": {
+      "additionalProperties": false,
+      "description": "Where a tenant's endpoints and JWKS fetches may connect. Addresses in the built-in deny list (loopback, link-local, metadata, multicast, reserved and similar) are refused unless opted out.",
+      "properties": {
+        "allowDeniedNetworks": {
+          "description": "Narrow networks (at most a /16 for IPv4, /48 for IPv6) the tenant may use although the built-in deny list refuses them. At most 256.",
+          "items": {
+            "pattern": "^[0-9A-Fa-f:.]+(?:/[0-9]{1,3})?$",
+            "patternErrorMessage": "Expected an IP address or a network such as 10.0.0.0/8.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "allowNetworks": {
+          "description": "Networks (CIDR) the tenant's endpoints may use. Empty means the tenant may not define any endpoint. At most 256.",
+          "items": {
+            "pattern": "^[0-9A-Fa-f:.]+(?:/[0-9]{1,3})?$",
+            "patternErrorMessage": "Expected an IP address or a network such as 10.0.0.0/8.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "allowPorts": {
+          "description": "Port ranges the tenant's endpoints may use, at most 256. Default: 80, 443 and 1024 to 65535.",
+          "items": {
+            "$ref": "#/definitions/PortRange"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "jwksHosts": {
+          "description": "Exact DNS names a tenant's `jwks.url` may use. At most 256.",
+          "items": {
+            "maxLength": 254,
+            "pattern": "^(?:\\*|\\[[0-9A-Fa-f:.]+\\]|(?:\\*\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?)$",
+            "patternErrorMessage": "Expected an exact DNS name.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Grant": {
+      "additionalProperties": false,
+      "description": "Lets one tenant (or the platform) share an upstream with another tenant. Authored by the platform; no self-grants.",
+      "properties": {
+        "kind": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/GrantKind"
+            }
+          ],
+          "description": "What is shared. Only `upstream` exists; certificates and secrets are never shareable."
+        },
+        "name": {
+          "description": "Local id of the upstream, or `*` for all of the owner's upstreams.",
+          "pattern": "^(?:\\*|[A-Za-z0-9][A-Za-z0-9._-]{0,127})$",
+          "patternErrorMessage": "Expected a local id or *.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Tenant id of the owner, or `platform` for a platform upstream.",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "patternErrorMessage": "Expected lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Tenant id that may use it.",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "patternErrorMessage": "Expected lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "kind",
+        "name",
+        "to"
+      ],
+      "type": "object"
+    },
+    "GrantKind": {
+      "description": "The kind of object a grant shares. Only upstreams can be shared.",
+      "oneOf": [
+        {
+          "const": "upstream",
+          "type": "string"
+        }
+      ]
+    },
+    "PlatformPolicy": {
+      "additionalProperties": false,
+      "description": "Rules the platform imposes on all tenants.",
+      "properties": {
+        "denyNetworks": {
+          "description": "Networks (CIDR) tenants may never reach, with no opt-out. At most 256.",
+          "items": {
+            "pattern": "^[0-9A-Fa-f:.]+(?:/[0-9]{1,3})?$",
+            "patternErrorMessage": "Expected an IP address or a network such as 10.0.0.0/8.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "maxTenantRoutes": {
+          "description": "Most routes all tenants may have together; positive. Default: only the global limit of 10,000 routes applies.",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reserveInFlight": {
+          "description": "In-flight requests that tenant traffic can never take, so the platform keeps working. At least 1 and below `limits.maxInFlight`. Default: 10% of `limits.maxInFlight`, minimum 1.",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PortRange": {
+      "additionalProperties": false,
+      "description": "An inclusive range of ports.",
+      "properties": {
+        "from": {
+          "description": "First port, from 1 up to `to`.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "to": {
+          "description": "Last port, at most 65535 and not below `from`.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "Tenant": {
+      "additionalProperties": false,
+      "description": "A tenant: the hosts it owns, where it may attach, how much it may use and where its upstreams may point.",
+      "properties": {
+        "assetDir": {
+          "description": "Directory that confines the tenant's files (certificates, keys, CA and JWKS files). Default: `<persistenceDir>/tenants/<id>`. Must not equal or nest another tenant's.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "budgets": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TenantBudgets"
+            }
+          ],
+          "description": "What the tenant may use. Every key has a default."
+        },
+        "destinations": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DestinationPolicy"
+            }
+          ],
+          "description": "Where the tenant's upstreams and JWKS URLs may point (protection against server-side request forgery)."
+        },
+        "gateways": {
+          "description": "Kubernetes Gateways the tenant owns, as `namespace/name`. At most 256.",
+          "items": {
+            "pattern": "^[^/]+/[\\s\\S]+$",
+            "patternErrorMessage": "Expected namespace/name.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "hosts": {
+          "description": "Hosts the tenant owns: exact names, `*.suffix` wildcards or `*`. 1 to 256 entries. Claims of different tenants must not overlap, and a platform route cannot sit inside a claim.",
+          "items": {
+            "maxLength": 254,
+            "pattern": "^(?:\\*|\\[[0-9A-Fa-f:.]+\\]|(?:\\*\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?)$",
+            "patternErrorMessage": "Expected a DNS name, *.suffix wildcard or *.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        "id": {
+          "description": "Identifier: 1 to 32 characters, lowercase letters, digits and hyphens, starting and ending with a letter or digit. `platform`, `system`, `ferrum`, `default` and names starting `xn--` are reserved.",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "patternErrorMessage": "Expected lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
+          "type": "string"
+        },
+        "listeners": {
+          "description": "Platform listeners the tenant may attach routes and certificates to. At most 256. A listener with `tenant` set to this id is dedicated to it.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "tokenFile": {
+          "description": "File with the tenant's admin bearer token, same rules as `admin.authTokenFile`. All tokens must differ.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "hosts"
+      ],
+      "type": "object"
+    },
+    "TenantBudgets": {
+      "additionalProperties": false,
+      "description": "Limits for one tenant. Counts are enforced when the tenant submits a slice; concurrency, WebSocket and rate limits at request time. Hard upper limits apply.",
+      "properties": {
+        "maxCertificates": {
+          "default": 8,
+          "description": "Certificates the tenant may serve, 0 to 64. Default 8. The sum on one listener plus the listener's own certificates must stay within 64.",
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxConfigBytes": {
+          "default": 262144,
+          "description": "Largest slice, in bytes, 1 to 1,048,576. Default 262144.",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxConnections": {
+          "description": "Connections across all of the tenant's dedicated listeners, at least 1 and at most `limits.maxConnections`. The tenant must own at least one dedicated listener. Absent means no tenant-wide cap.",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxEndpoints": {
+          "default": 200,
+          "description": "Endpoints across the tenant's upstreams, 1 to 100,000. Default 200.",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxInFlight": {
+          "default": 256,
+          "description": "Requests the tenant may have in flight, 1 to 1,000,000 and at most `limits.maxInFlight` minus the platform reserve. Default 256; beyond it the tenant gets 429.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxJwksUrls": {
+          "default": 0,
+          "description": "JWKS URLs the tenant may use, 0 to 1,000. Default 0, which forbids `jwks.url`.",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxRateLimitKeys": {
+          "default": 50000,
+          "description": "Rate-limit buckets the tenant's routes may track in total, 0 to 1,000,000. Default 50000.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxRoutes": {
+          "default": 100,
+          "description": "Routes the tenant may have, 1 to 10,000. Default 100. The sum over all tenants must fit the platform route pool.",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxTimeoutMs": {
+          "default": 60000,
+          "description": "Longest `timeoutMs` a tenant route may set, in milliseconds, 30,000 to 3,600,000. Default 60000.",
+          "maximum": 3600000,
+          "minimum": 30000,
+          "type": "integer"
+        },
+        "maxUpstreams": {
+          "default": 20,
+          "description": "Upstreams the tenant may have, 1 to 10,000. Default 20.",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWebsocketConnections": {
+          "default": 64,
+          "description": "Concurrent WebSocket connections, 0 to 1,000,000. Default 64. 0 forbids WebSocket routes.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxWritesPerMinute": {
+          "default": 30,
+          "description": "Writes and validations the tenant may submit per minute, 1 to 6,000. Default 30.",
+          "maximum": 6000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rate": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TenantRate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Aggregate request rate of the tenant. Absent means no tenant-wide rate limit."
+        }
+      },
+      "type": "object"
+    },
+    "TenantRate": {
+      "additionalProperties": false,
+      "description": "A tenant-wide token-bucket rate limit.",
+      "properties": {
+        "burst": {
+          "description": "Requests the bucket can hold, so the tenant may send this many at once. Positive.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "requestsPerSecond": {
+          "description": "Sustained requests per second for the whole tenant. Positive.",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requestsPerSecond",
+        "burst"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Delegated multi-tenancy: which tenants exist, what they may use, and the platform's own policy. Tenants share one process, so this is logical isolation only.",
+  "properties": {
+    "grants": {
+      "description": "Permissions to use another owner's upstream, authored by the platform. At most 1024.",
+      "items": {
+        "$ref": "#/definitions/Grant"
+      },
+      "maxItems": 1024,
+      "type": "array"
+    },
+    "maxTenantLabels": {
+      "default": 64,
+      "description": "Most tenant label values kept in metrics, 1 to 256. Default 64. Further tenants share the `_overflow` series.",
+      "maximum": 256,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "platform": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/PlatformPolicy"
+        }
+      ],
+      "description": "Policy that applies to every tenant."
+    },
+    "platformNamespaces": {
+      "description": "Kubernetes namespaces that belong to the platform rather than to a tenant. Kubernetes only.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tenants": {
+      "description": "The tenants, 1 to 256. Host claims of different tenants must not overlap.",
+      "items": {
+        "$ref": "#/definitions/Tenant"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "tenants"
+  ],
+  "title": "Ferrum Gateway tenancy policy (ferrum.io/v1alpha1)",
+  "type": "object"
+}

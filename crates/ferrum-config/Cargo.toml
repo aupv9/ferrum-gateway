@@ -17,9 +17,20 @@ serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 serde_path_to_error = "0.1"
+schemars = { workspace = true, optional = true }
+
+[features]
+# Regenerates the committed JSON Schemas (crates/ferrum-config/schema/*.json) from the model types; the schemas
+# themselves are always available as constants. Used by tests/schema.rs; no shipped build enables it.
+schema = ["dep:schemars", "ferrum-model/schema"]
 
 [dev-dependencies]
+regex = "1"
 tempfile = "3"
+
+[[test]]
+name = "schema"
+required-features = ["schema"]
 
 [lints]
 workspace = true

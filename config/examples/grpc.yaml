@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../crates/ferrum-config/schema/config.v1alpha1.json
 # gRPC and WebSocket (FR-15). Qualified by crates/ferrum-bin/tests/fr15.rs.
 #
 # gRPC needs HTTP/2 end to end:

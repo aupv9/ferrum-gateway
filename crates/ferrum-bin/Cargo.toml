@@ -23,6 +23,7 @@ ferrum-model = { path = "../ferrum-model" }
 ferrum-tenancy = { path = "../ferrum-tenancy" }
 tokio.workspace = true
 ferrum-admin = { path = "../ferrum-admin" }
+ferrum-admin-client = { path = "../ferrum-admin-client" }
 ferrum-config = { path = "../ferrum-config" }
 ferrum-proxy = { path = "../ferrum-proxy" }
 

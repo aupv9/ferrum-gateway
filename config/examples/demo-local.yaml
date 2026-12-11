@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../crates/ferrum-config/schema/config.v1alpha1.json
 # Local acceptance demo (HS256 JWT, rate limit, admin API). See docs/ACCEPTANCE.md.
 # Run from the repo root; secrets live in /tmp/ferrum-demo (created by the doc's steps).
 apiVersion: ferrum.io/v1alpha1

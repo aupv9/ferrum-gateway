@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use ferrum_model::{
-    MAX_CORS_ENTRIES, MAX_CORS_MAX_AGE_SECS, MAX_MIRROR_DENOMINATOR, MAX_ROUTE_MIRRORS,
-    PathModifier, Route, RouteCors, dns_name, validate_route_path,
+    MAX_CORS_ENTRIES, MAX_CORS_MAX_AGE_SECS, MAX_DNS_LABEL_BYTES, MAX_DNS_NAME_BYTES,
+    MAX_MIRROR_DENOMINATOR, MAX_ROUTE_MIRRORS, PathModifier, Route, RouteCors, dns_name,
+    validate_route_path,
 };
 
 use crate::{
@@ -16,11 +17,13 @@ pub const MAX_MATCHES: usize = 16;
 pub const MAX_BACKENDS: usize = 64;
 pub const MAX_BACKEND_WEIGHT: u32 = 1_000_000;
 pub const MAX_LABEL_BYTES: usize = 253;
+/// Largest mirror `percent`.
+pub(crate) const MAX_MIRROR_PERCENT: u32 = 100;
 
-const METHODS: &[&str] = &[
+pub(crate) const METHODS: &[&str] = &[
     "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
 ];
-const REDIRECT_STATUSES: &[u16] = &[301, 302, 303, 307, 308];
+pub(crate) const REDIRECT_STATUSES: &[u16] = &[301, 302, 303, 307, 308];
 
 type Result<T> = std::result::Result<T, ConfigError>;
 
@@ -294,8 +297,11 @@ fn validate_mirrors(
             (Some(_), Some(_)) => {
                 return err(field, "percent and fraction are mutually exclusive");
             }
-            (Some(percent), None) if percent > 100 => {
-                return err(format!("{field}.percent"), "expected between 0 and 100");
+            (Some(percent), None) if percent > MAX_MIRROR_PERCENT => {
+                return err(
+                    format!("{field}.percent"),
+                    format!("expected between 0 and {MAX_MIRROR_PERCENT}"),
+                );
             }
             (None, Some(fraction)) => {
                 if !(1..=MAX_MIRROR_DENOMINATOR).contains(&fraction.denominator) {
@@ -415,10 +421,10 @@ fn valid_cors_origin(origin: &str) -> bool {
     }
     let name = host.strip_prefix("*.").unwrap_or(host);
     !name.is_empty()
-        && name.len() <= 253
+        && name.len() <= MAX_DNS_NAME_BYTES
         && name.split('.').all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.len() <= MAX_DNS_LABEL_BYTES
                 && label
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')

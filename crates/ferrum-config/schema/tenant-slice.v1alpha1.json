@@ -1,0 +1,1927 @@
+{
+  "$comment": "Generated from the Ferrum model types and crates/ferrum-config/src/schema/overlay.rs; do not edit. Regenerate with UPDATE_GOLDEN=1 cargo test -p ferrum-config --features schema --test schema. Advisory: `ferrum check` also verifies references, uniqueness and files. Document: tenant-slice.",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "CircuitBreaker": {
+      "additionalProperties": false,
+      "description": "Stops sending requests to an endpoint that keeps failing, then probes it before trusting it again.",
+      "properties": {
+        "failureThreshold": {
+          "description": "Consecutive failures that open the circuit, 1 to 1,000.",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "halfOpenMaxProbes": {
+          "default": 1,
+          "description": "Concurrent probe requests while half-open, 1 to 100. Default 1.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "openDurationMs": {
+          "description": "How long the circuit stays open before probing, in milliseconds, 100 to 3,600,000.",
+          "maximum": 3600000,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "failureThreshold",
+        "openDurationMs"
+      ],
+      "type": "object"
+    },
+    "Endpoint": {
+      "additionalProperties": false,
+      "description": "One backend server.",
+      "properties": {
+        "address": {
+          "description": "IP address and port, for example `10.0.0.10:8080`. DNS names are not supported; the port must not be 0 and the address not unspecified.",
+          "pattern": "^(?:[0-9]{1,3}(?:\\.[0-9]{1,3}){3}|\\[[0-9A-Fa-f:.%]+\\]):[0-9]*[1-9][0-9]*$",
+          "patternErrorMessage": "Expected ip:port with a nonzero port, for example 0.0.0.0:8080 or [::1]:8080.",
+          "type": "string"
+        },
+        "weight": {
+          "description": "Relative share of the traffic; a positive whole number.",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "address",
+        "weight"
+      ],
+      "type": "object"
+    },
+    "HeaderEntry": {
+      "additionalProperties": false,
+      "description": "A header name and the value to write.",
+      "properties": {
+        "name": {
+          "description": "Header name, 1 to 128 characters.",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+          "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Header value, at most 4096 visible ASCII characters.",
+          "maxLength": 4096,
+          "pattern": "^[\\t\\x20-\\x7e]*$",
+          "patternErrorMessage": "Expected visible ASCII characters without control characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "HeaderMatch": {
+      "additionalProperties": false,
+      "description": "An exact match on a request header.",
+      "properties": {
+        "name": {
+          "description": "Header name, case-insensitive, at most 128 characters.",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+          "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Exact header value, at most 4096 visible ASCII characters.",
+          "maxLength": 4096,
+          "pattern": "^[\\t\\x20-\\x7e]*$",
+          "patternErrorMessage": "Expected visible ASCII characters without control characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "HeaderRules": {
+      "additionalProperties": false,
+      "description": "Header edits: `set` replaces, `add` appends, `remove` deletes. Hop-by-hop headers, `host` and `content-length` cannot be changed.",
+      "properties": {
+        "add": {
+          "description": "Headers to append, keeping existing values. At most 32.",
+          "items": {
+            "$ref": "#/definitions/HeaderEntry"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "remove": {
+          "description": "Names of headers to delete. At most 32, no duplicates, none also set or added.",
+          "items": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+            "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "set": {
+          "description": "Headers to replace or create. At most 32; a name cannot appear twice.",
+          "items": {
+            "$ref": "#/definitions/HeaderEntry"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "HeaderTransforms": {
+      "additionalProperties": false,
+      "description": "Header changes for one route.",
+      "properties": {
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HeaderRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Changes applied to the request before it is forwarded."
+        },
+        "response": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HeaderRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Changes applied to the response before it is sent to the client."
+        }
+      },
+      "type": "object"
+    },
+    "HealthCheck": {
+      "additionalProperties": false,
+      "description": "An active HTTP probe. Every key is required and positive.",
+      "properties": {
+        "healthyThreshold": {
+          "description": "Consecutive successes that mark an endpoint healthy again.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "intervalMs": {
+          "description": "Time between probes, in milliseconds.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Path to request, starting with `/`.",
+          "pattern": "^/[A-Za-z0-9._~!$&'()*+,=:@/%-]*$",
+          "patternErrorMessage": "Expected a path that starts with / and uses only URL path characters.",
+          "type": "string"
+        },
+        "timeoutMs": {
+          "description": "Timeout of one probe, in milliseconds. Must not exceed `intervalMs`.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "unhealthyThreshold": {
+          "description": "Consecutive failures that mark an endpoint unhealthy.",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "intervalMs",
+        "timeoutMs",
+        "unhealthyThreshold",
+        "healthyThreshold"
+      ],
+      "type": "object"
+    },
+    "JwksConfig": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "file": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "file"
+              ]
+            },
+            {
+              "properties": {
+                "url": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "url"
+              ]
+            }
+          ],
+          "errorMessage": "expected file and/or url"
+        }
+      ],
+      "description": "The JSON Web Key Set that verifies tokens. Set `file`, `url` or both.",
+      "properties": {
+        "fetchTimeoutMs": {
+          "default": 2000,
+          "description": "Timeout of one fetch, in milliseconds, 1 to 30,000. Default 2000.",
+          "maximum": 30000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "file": {
+          "description": "Local JWKS file.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxBytes": {
+          "default": 262144,
+          "description": "Largest key set accepted, in bytes, 1,024 to 1,048,576. Default 262144.",
+          "maximum": 1048576,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxKeyAgeSecs": {
+          "description": "Stop trusting keys this many seconds after the last successful load, 60 to 2,592,000 and at least `refreshIntervalSecs`. Default: no limit.",
+          "maximum": 2592000,
+          "minimum": 60,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxKeys": {
+          "default": 32,
+          "description": "Most keys accepted in the set, 1 to 256. Default 32.",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "refreshIntervalSecs": {
+          "default": 300,
+          "description": "How often to refetch the keys, in seconds, 10 to 86,400. Default 300.",
+          "maximum": 86400,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "url": {
+          "description": "`https://` URL of the key set, up to 2048 characters, without credentials, query or fragment. Only the gateway fetches it.",
+          "maxLength": 2048,
+          "pattern": "^https://[\\x21-\\x22\\x24-\\x3e\\x40-\\x7e]+$",
+          "patternErrorMessage": "Expected an https:// URL without a query or fragment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "JwtAlgorithm": {
+      "description": "A JWT signature algorithm. HS* are shared-secret; the others are public-key.",
+      "enum": [
+        "RS256",
+        "RS384",
+        "RS512",
+        "PS256",
+        "PS384",
+        "PS512",
+        "ES256",
+        "ES384",
+        "EdDSA",
+        "HS256",
+        "HS384",
+        "HS512"
+      ],
+      "type": "string"
+    },
+    "JwtAuth": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "algorithms": {
+                  "items": {
+                    "enum": [
+                      "HS256",
+                      "HS384",
+                      "HS512"
+                    ]
+                  }
+                },
+                "hmacSecretFile": {
+                  "not": {
+                    "type": "null"
+                  }
+                },
+                "jwks": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "hmacSecretFile"
+              ]
+            },
+            {
+              "properties": {
+                "algorithms": {
+                  "items": {
+                    "not": {
+                      "enum": [
+                        "HS256",
+                        "HS384",
+                        "HS512"
+                      ]
+                    }
+                  }
+                },
+                "hmacSecretFile": {
+                  "type": "null"
+                },
+                "jwks": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "jwks"
+              ]
+            }
+          ],
+          "errorMessage": "HS* algorithms need hmacSecretFile and no jwks; asymmetric algorithms need jwks and no hmacSecretFile; do not mix them"
+        }
+      ],
+      "description": "JWT verification. The `exp` claim is always required. HS* and asymmetric algorithms cannot be mixed on one route.",
+      "properties": {
+        "algorithms": {
+          "description": "Signature algorithms accepted. At least one, no duplicates. Either all HS* (with `hmacSecretFile`) or all asymmetric (with `jwks`). `none` cannot be written.",
+          "items": {
+            "$ref": "#/definitions/JwtAlgorithm"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "audiences": {
+          "description": "Accepted `aud` values: 1 to 16 entries of 1 to 256 characters without whitespace.",
+          "items": {
+            "maxLength": 256,
+            "pattern": "^[^\\x00-\\x20\\x7f-\\xa0]+$",
+            "patternErrorMessage": "Expected a value without whitespace or control characters.",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "clockSkewSecs": {
+          "default": 60,
+          "description": "Tolerance for `exp` and `nbf`, in seconds, 0 to 300. Default 60.",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hmacSecretFile": {
+          "description": "File with the shared secret (32 to 4096 bytes, not accessible by group or others). Required with HS* algorithms, not allowed otherwise.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issuers": {
+          "description": "Accepted `iss` values: 1 to 16 entries of 1 to 256 characters without whitespace.",
+          "items": {
+            "maxLength": 256,
+            "pattern": "^[^\\x00-\\x20\\x7f-\\xa0]+$",
+            "patternErrorMessage": "Expected a value without whitespace or control characters.",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "jwks": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JwksConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to get the public keys. Required with asymmetric algorithms, not allowed with HS*."
+        },
+        "preAuthRateLimit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PreAuthRateLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Per-client-IP limit applied before signature verification, to bound the CPU spent on unauthenticated requests."
+        },
+        "requiredClaims": {
+          "description": "Claims that must be present besides `exp`. At most 16, each 1 to 64 characters without whitespace.",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[^\\x00-\\x20\\x7f-\\xa0]+$",
+            "patternErrorMessage": "Expected a value without whitespace or control characters.",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "tokenSource": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/JwtTokenSource"
+            }
+          ],
+          "default": {
+            "header": "authorization",
+            "prefix": "Bearer"
+          },
+          "description": "Where to read the token. Default: the `Authorization` header with the `Bearer` prefix."
+        }
+      },
+      "required": [
+        "issuers",
+        "audiences",
+        "algorithms"
+      ],
+      "type": "object"
+    },
+    "JwtTokenSource": {
+      "additionalProperties": false,
+      "description": "Where the token travels in the request.",
+      "properties": {
+        "header": {
+          "default": "authorization",
+          "description": "Header that carries the token. Default `authorization`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+          "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+          "type": "string"
+        },
+        "prefix": {
+          "default": "Bearer",
+          "description": "Scheme prefix in front of the token, up to 32 characters without whitespace. Default `Bearer`. Empty means the whole value is the token.",
+          "maxLength": 32,
+          "pattern": "^[^\\x00-\\x20\\x7f-\\xa0]*$",
+          "patternErrorMessage": "Expected a value without whitespace or control characters.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LoadBalancing": {
+      "description": "Endpoint selection: by weight in turn, or the endpoint with the fewest active requests.",
+      "enum": [
+        "weightedRoundRobin",
+        "leastActiveRequests"
+      ],
+      "type": "string"
+    },
+    "MirrorFraction": {
+      "additionalProperties": false,
+      "description": "A share of requests written as numerator over denominator.",
+      "properties": {
+        "denominator": {
+          "default": 100,
+          "description": "Size of the group, 1 to 1,000,000. Default 100.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "numerator": {
+          "description": "Requests mirrored out of every `denominator`. From 0 up to the denominator.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "numerator"
+      ],
+      "type": "object"
+    },
+    "PathModifier": {
+      "allOf": [
+        {
+          "properties": {
+            "value": {
+              "pattern": "^/[A-Za-z0-9._~!$&'()*+,=:@/%-]*$",
+              "patternErrorMessage": "Expected a path that starts with / and uses only URL path characters.",
+              "type": "string"
+            }
+          }
+        }
+      ],
+      "description": "A path change: `type` is `replaceFullPath` (use `value` as the whole path) or `replacePrefixMatch` (swap the matched prefix for `value`; needs a route with `pathPrefix`). `value` starts with `/` and is canonical.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "replaceFullPath",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "replacePrefixMatch",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PreAuthRateLimit": {
+      "additionalProperties": false,
+      "description": "A per-client-IP rate limit applied before the token is verified.",
+      "properties": {
+        "burst": {
+          "description": "Extra requests a client may send at once, 1 to 10,000,000.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxKeys": {
+          "default": 10000,
+          "description": "Client IPs tracked at once, 1 to 1,000,000. Default 10000. Least recently used entries are evicted beyond it.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "requestsPerSecond": {
+          "description": "Sustained requests per second per client IP, 1 to 1,000,000.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requestsPerSecond",
+        "burst"
+      ],
+      "type": "object"
+    },
+    "QueryMatch": {
+      "additionalProperties": false,
+      "description": "An exact match on a query parameter.",
+      "properties": {
+        "name": {
+          "description": "Parameter name, case-sensitive, 1 to 4096 bytes.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "value": {
+          "description": "Exact parameter value, at most 4096 bytes.",
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "RateLimit": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "header": {
+                "type": "null"
+              }
+            }
+          },
+          "errorMessage": "key header requires header, and header requires key: header",
+          "if": {
+            "properties": {
+              "key": {
+                "const": "header"
+              }
+            },
+            "required": [
+              "key"
+            ]
+          },
+          "then": {
+            "properties": {
+              "header": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "header"
+            ]
+          }
+        },
+        {
+          "else": {
+            "properties": {
+              "claim": {
+                "type": "null"
+              }
+            }
+          },
+          "errorMessage": "key jwtClaim requires claim, and claim requires key: jwtClaim",
+          "if": {
+            "properties": {
+              "key": {
+                "const": "jwtClaim"
+              }
+            },
+            "required": [
+              "key"
+            ]
+          },
+          "then": {
+            "properties": {
+              "claim": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "claim"
+            ]
+          }
+        }
+      ],
+      "description": "A token-bucket rate limit. Over the limit the gateway answers 429 with `Retry-After`.",
+      "properties": {
+        "burst": {
+          "description": "Requests a bucket can hold, so a client may send this many at once, 1 to 10,000,000.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "claim": {
+          "description": "Claim whose value picks the bucket, up to 64 characters. Required with `key: jwtClaim` (the route needs `auth.jwt`), not allowed otherwise. Requests without the claim share one bucket.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x20\\x7f-\\xa0]+$",
+          "patternErrorMessage": "Expected a value without whitespace or control characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "description": "Header whose value picks the bucket. Required with `key: header`, not allowed otherwise.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+          "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RateLimitKey"
+            }
+          ],
+          "default": "route",
+          "description": "What gets its own bucket: the whole `route` (default), each `clientIp`, each value of a `header` (selectable by clients unless a trusted proxy sets it), or each value of a `jwtClaim`."
+        },
+        "maxKeys": {
+          "default": 10000,
+          "description": "Buckets tracked at once, 1 to 1,000,000. Default 10000. Least recently used buckets are evicted beyond it.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "requestsPerSecond": {
+          "description": "Sustained requests per second per bucket, 1 to 1,000,000.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requestsPerSecond",
+        "burst"
+      ],
+      "type": "object"
+    },
+    "RateLimitKey": {
+      "description": "What a rate limit counts separately: the route as a whole, each client IP, each header value or each JWT claim value.",
+      "oneOf": [
+        {
+          "enum": [
+            "clientIp"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "route",
+          "type": "string"
+        },
+        {
+          "const": "header",
+          "type": "string"
+        },
+        {
+          "const": "jwtClaim",
+          "type": "string"
+        }
+      ]
+    },
+    "RedirectScheme": {
+      "description": "The scheme of a redirect target.",
+      "enum": [
+        "http",
+        "https"
+      ],
+      "type": "string"
+    },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "errorMessage": "maxExtraAttempts is at most 1 unless codes is set",
+          "if": {
+            "not": {
+              "properties": {
+                "codes": {
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "codes"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "maxExtraAttempts": {
+                "maximum": 1
+              }
+            }
+          }
+        }
+      ],
+      "description": "Retries of a failed attempt on another endpoint. Only replayable requests are retried (idempotent methods with a body that fits the replay buffer), within a budget so retries cannot amplify an outage.",
+      "properties": {
+        "backoffMs": {
+          "description": "Delay before each retry, in milliseconds. Absent: retry at once.",
+          "maximum": 5000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "budgetPercent": {
+          "default": 20,
+          "description": "Retries allowed as a percentage of recent requests to the upstream (1 to 100). Default 20.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "codes": {
+          "description": "Upstream status codes (400 to 599) that also trigger a retry, besides connection errors. Setting it allows up to 3 extra attempts. It never makes a non-replayable request replayable.",
+          "items": {
+            "maximum": 599,
+            "minimum": 400,
+            "type": "integer"
+          },
+          "maxItems": 32,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "maxExtraAttempts": {
+          "default": 1,
+          "description": "Attempts after the first. 0 disables retries. At most 1 unless `codes` is set, then at most 3. Default 1.",
+          "maximum": 3,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minRetriesPerSecond": {
+          "description": "Retries per second per upstream allowed even when the percentage budget is spent, so low-traffic routes can retry. 0 (the default) means no floor.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RouteAuth": {
+      "additionalProperties": false,
+      "description": "Authentication of a route.",
+      "properties": {
+        "jwt": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JwtAuth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verify a JSON Web Token on every request. Bad signatures answer 401, wrong issuer, audience or claims answer 403."
+        }
+      },
+      "type": "object"
+    },
+    "RouteBackend": {
+      "additionalProperties": false,
+      "description": "One weighted destination of a route.",
+      "properties": {
+        "headers": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HeaderRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Request header changes applied only when this backend is chosen."
+        },
+        "upstream": {
+          "description": "Id of the upstream. A backend without it answers 500 when selected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "weight": {
+          "default": 1,
+          "description": "Relative share of the traffic, 0 to 1,000,000. Default 1. At least one backend needs a positive weight.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RouteCors": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "errorMessage": "* cannot combine with other entries",
+          "properties": {
+            "allowMethods": {
+              "anyOf": [
+                {
+                  "maxItems": 1
+                },
+                {
+                  "items": {
+                    "not": {
+                      "const": "*"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "errorMessage": "* cannot combine with other entries",
+          "properties": {
+            "allowHeaders": {
+              "anyOf": [
+                {
+                  "maxItems": 1
+                },
+                {
+                  "items": {
+                    "not": {
+                      "const": "*"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "errorMessage": "* cannot combine with other entries",
+          "properties": {
+            "exposeHeaders": {
+              "anyOf": [
+                {
+                  "maxItems": 1
+                },
+                {
+                  "items": {
+                    "not": {
+                      "const": "*"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Cross-origin resource sharing policy of a route.",
+      "properties": {
+        "allowCredentials": {
+          "description": "Allow cookies and credentials. With `allowOrigins: ['*']` every origin is reflected; tenant routes may not do this. Default `false`.",
+          "type": "boolean"
+        },
+        "allowHeaders": {
+          "description": "Request headers allowed in cross-origin requests: header names (at most 64) or a lone `*`.",
+          "items": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+            "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "allowMethods": {
+          "description": "Methods allowed in cross-origin requests: uppercase method names (at most 9) or a lone `*`.",
+          "items": {
+            "enum": [
+              "GET",
+              "HEAD",
+              "POST",
+              "PUT",
+              "DELETE",
+              "CONNECT",
+              "OPTIONS",
+              "TRACE",
+              "PATCH",
+              "*"
+            ],
+            "type": "string"
+          },
+          "maxItems": 9,
+          "type": "array"
+        },
+        "allowOrigins": {
+          "default": [],
+          "description": "Origins allowed to call the route: `*`, or `http(s)://host[:port]` where the host is `*`, a name, or `*.` and a name. 1 to 64 entries.",
+          "items": {
+            "pattern": "^(?:\\*|https?://(?:\\*|(?:\\*\\.)?[A-Za-z0-9_-]{1,63}(?:\\.[A-Za-z0-9_-]{1,63})*)(?::[0-9]{1,5})?)$",
+            "patternErrorMessage": "Expected *, or http(s)://host[:port] (the host may be * or *.name).",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "exposeHeaders": {
+          "description": "Response headers that scripts may read: header names (at most 64) or a lone `*`.",
+          "items": {
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+            "patternErrorMessage": "Expected a header name: letters, digits and !#$%&'*+-.^_`|~.",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "maxAge": {
+          "description": "How long browsers may cache a preflight answer, in seconds, 1 to 86,400. Default 5.",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RouteMirror": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "errorMessage": "percent and fraction are mutually exclusive",
+          "not": {
+            "anyOf": [
+              {
+                "allOf": [
+                  {
+                    "properties": {
+                      "percent": {
+                        "not": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "required": [
+                      "percent"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "fraction": {
+                        "not": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "required": [
+                      "fraction"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "description": "Sends a copy of some requests to another upstream. The mirror's response is discarded.",
+      "properties": {
+        "fraction": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MirrorFraction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Share of requests to mirror as a fraction, for shares below 1%. Exclusive with `percent`."
+        },
+        "percent": {
+          "description": "Share of requests to mirror, 0 to 100. Exclusive with `fraction`. With neither, every request is mirrored.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "upstream": {
+          "description": "Id of the upstream that receives the copies.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upstream"
+      ],
+      "type": "object"
+    },
+    "RouteRedirect": {
+      "additionalProperties": false,
+      "description": "Answer with an HTTP redirect. Keys you leave out keep the value of the request.",
+      "properties": {
+        "hostname": {
+          "description": "New DNS hostname, without a trailing dot. Default: keep the request's.",
+          "maxLength": 253,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
+          "patternErrorMessage": "Expected a DNS hostname without a trailing dot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PathModifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to change the path: `replaceFullPath`, or `replacePrefixMatch` (the route then needs a `pathPrefix`). Default: keep the request's path."
+        },
+        "port": {
+          "description": "New port, 1 to 65535. Default: keep the request's.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RedirectScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New scheme, `http` or `https`. Default: keep the request's."
+        },
+        "statusCode": {
+          "default": 302,
+          "description": "Redirect status: 301, 302, 303, 307 or 308. Default 302.",
+          "enum": [
+            301,
+            302,
+            303,
+            307,
+            308
+          ],
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RouteRewrite": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "hostname": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "hostname"
+              ]
+            },
+            {
+              "properties": {
+                "path": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          ],
+          "errorMessage": "expected a hostname or a path"
+        }
+      ],
+      "description": "Rewrites the host or path before the request is forwarded. Set at least one of the two.",
+      "properties": {
+        "hostname": {
+          "description": "Host header to send to the upstream, a DNS name without a trailing dot.",
+          "maxLength": 253,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
+          "patternErrorMessage": "Expected a DNS hostname without a trailing dot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PathModifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to change the path: `replaceFullPath`, or `replacePrefixMatch` (the route then needs a `pathPrefix`)."
+        }
+      },
+      "type": "object"
+    },
+    "TenantCertificate": {
+      "additionalProperties": false,
+      "description": "A certificate and key a tenant serves on one or more HTTPS listeners.",
+      "properties": {
+        "certFile": {
+          "description": "PEM certificate chain, leaf first. A relative file name inside the tenant's asset directory.",
+          "type": "string"
+        },
+        "hosts": {
+          "default": [],
+          "description": "Names this certificate serves; each must be covered by the certificate and by the tenant's host claims. Default: the certificate's DNS names. At most 256.",
+          "items": {
+            "pattern": "^(?:\\*\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$",
+            "patternErrorMessage": "Expected a DNS name or a *.name wildcard.",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "id": {
+          "description": "Identifier of the certificate within this slice: letters, digits, dot, underscore and hyphen, at most 128 characters, starting with a letter or digit.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "patternErrorMessage": "Expected letters, digits, dot, underscore and hyphen, starting with a letter or digit.",
+          "type": "string"
+        },
+        "keyFile": {
+          "description": "Unencrypted PEM private key matching the leaf. A relative file name inside the tenant's asset directory.",
+          "type": "string"
+        },
+        "listeners": {
+          "description": "Names of the HTTPS listeners that serve this certificate (1 to 64). The tenant must be allowed to use them.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "certFile",
+        "keyFile",
+        "listeners"
+      ],
+      "type": "object"
+    },
+    "TenantRoute": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "errorMessage": "specify exactly one of path and pathPrefix",
+          "oneOf": [
+            {
+              "properties": {
+                "path": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "path"
+              ]
+            },
+            {
+              "properties": {
+                "pathPrefix": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "pathPrefix"
+              ]
+            }
+          ]
+        },
+        {
+          "errorMessage": "specify exactly one of upstream, backends and redirect",
+          "oneOf": [
+            {
+              "properties": {
+                "upstream": {
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "upstream"
+              ]
+            },
+            {
+              "properties": {
+                "backends": {
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "backends"
+              ]
+            },
+            {
+              "properties": {
+                "redirect": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "redirect"
+              ]
+            }
+          ]
+        },
+        {
+          "errorMessage": "redirect cannot combine with rewrite, mirrors or backendTimeoutMs",
+          "if": {
+            "properties": {
+              "redirect": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "redirect"
+            ]
+          },
+          "then": {
+            "allOf": [
+              {
+                "properties": {
+                  "backendTimeoutMs": {
+                    "type": "null"
+                  },
+                  "rewrite": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "mirrors": {
+                    "maxItems": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "errorMessage": "replacePrefixMatch requires a route with pathPrefix",
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "redirect": {
+                    "properties": {
+                      "path": {
+                        "properties": {
+                          "type": {
+                            "const": "replacePrefixMatch"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "redirect"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "rewrite": {
+                    "properties": {
+                      "path": {
+                        "properties": {
+                          "type": {
+                            "const": "replacePrefixMatch"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "rewrite"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "pathPrefix": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "pathPrefix"
+            ]
+          }
+        },
+        {
+          "errorMessage": "rate limit key jwtClaim requires auth.jwt on the route",
+          "if": {
+            "properties": {
+              "rateLimit": {
+                "properties": {
+                  "key": {
+                    "const": "jwtClaim"
+                  }
+                },
+                "required": [
+                  "key"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "rateLimit"
+            ],
+            "type": "object"
+          },
+          "then": {
+            "properties": {
+              "auth": {
+                "properties": {
+                  "jwt": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "jwt"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "auth"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "description": "A rule that matches requests by host, path and optional method, headers and query, then forwards them (`upstream` or `backends`) or answers with a `redirect`. Exactly one of those three is required.",
+      "properties": {
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RouteAuth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Authentication required before the request is forwarded."
+        },
+        "backendTimeoutMs": {
+          "description": "Deadline of one attempt to a backend, in milliseconds. Positive, not above a non-zero `timeoutMs`, and not with `redirect`.",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "backends": {
+          "description": "Weighted backends that share the traffic, for canaries and blue/green. At most 64; at least one needs a positive weight. Use instead of `upstream`.",
+          "items": {
+            "$ref": "#/definitions/RouteBackend"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "cors": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RouteCors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cross-origin policy. The gateway answers preflight requests itself, before authentication and the rate limit."
+        },
+        "headerMatches": {
+          "description": "Exact request header matches that must all hold. At most 16, names case-insensitive and unique.",
+          "items": {
+            "$ref": "#/definitions/HeaderMatch"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "headers": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HeaderTransforms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Header changes applied to the request and the response."
+        },
+        "host": {
+          "description": "Host to match: an exact DNS name, an IP address, a bracketed IPv6 address, `*.example.com` for subdomains, or `*` for any host.",
+          "maxLength": 254,
+          "pattern": "^(?:\\*|\\[[0-9A-Fa-f:.]+\\]|(?:\\*\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?)$",
+          "patternErrorMessage": "Expected a DNS name, IP address, *.suffix wildcard or *.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Identifier of the route within this slice: letters, digits, dot, underscore and hyphen, at most 128 characters, starting with a letter or digit.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "patternErrorMessage": "Expected letters, digits, dot, underscore and hyphen, starting with a letter or digit.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Value of the `route` label in metrics and the access log. Default: the route's `id`. 1 to 253 characters, no control characters.",
+          "maxLength": 253,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+          "patternErrorMessage": "Expected 1 to 253 characters without control characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listener": {
+          "description": "Name of the listener the route attaches to.",
+          "type": "string"
+        },
+        "method": {
+          "description": "Match only this HTTP method (uppercase). Default: any method.",
+          "enum": [
+            "GET",
+            "HEAD",
+            "POST",
+            "PUT",
+            "DELETE",
+            "CONNECT",
+            "OPTIONS",
+            "TRACE",
+            "PATCH",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mirrors": {
+          "description": "Copies of a share of the requests sent to other upstreams; their responses are discarded. At most 8; not with `redirect`.",
+          "items": {
+            "$ref": "#/definitions/RouteMirror"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "order": {
+          "description": "Final tie-break between routes that otherwise match equally; the lower number wins.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Exact path to match. Set exactly one of `path` and `pathPrefix`. Paths start with `/` and must be canonical: no `.` or `..` segments, no empty segments, no `;`, no `%2F` or `%5C`, and uppercase hex in escapes.",
+          "pattern": "^/[A-Za-z0-9._~!$&'()*+,=:@/%-]*$",
+          "patternErrorMessage": "Expected a path that starts with / and uses only URL path characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pathPrefix": {
+          "description": "Path prefix to match on segment boundaries. Set exactly one of `path` and `pathPrefix`. Same canonical form as `path`.",
+          "pattern": "^/[A-Za-z0-9._~!$&'()*+,=:@/%-]*$",
+          "patternErrorMessage": "Expected a path that starts with / and uses only URL path characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queryMatches": {
+          "description": "Exact query parameter matches that must all hold. At most 16, names case-sensitive and unique.",
+          "items": {
+            "$ref": "#/definitions/QueryMatch"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "rateLimit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RateLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Limits the request rate of this route, over the limit the gateway answers 429 with `Retry-After`."
+        },
+        "redirect": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RouteRedirect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Answer with an HTTP redirect instead of forwarding. Not combinable with `upstream`, `backends`, `rewrite`, `mirrors` or `backendTimeoutMs`."
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RetryPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Retry policy for failed attempts. Without it the built-in defaults apply (a retry budget of 10%)."
+        },
+        "rewrite": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RouteRewrite"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Rewrite the host or path before forwarding. Needs `upstream` or `backends`; not with `redirect`."
+        },
+        "timeoutMs": {
+          "description": "Deadline for the whole request in milliseconds, measured from its start. Default 30000. `0` removes the deadline (each idle gap is then bounded by 5 minutes), for streams; tenant routes may not use 0.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "upstream": {
+          "default": "",
+          "description": "Id of the upstream that receives the request. Leave out (or empty) when you use `backends` or `redirect`.",
+          "type": "string"
+        },
+        "websocket": {
+          "description": "Allow WebSocket upgrades on this route. Default `false`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "listener",
+        "host"
+      ],
+      "type": "object"
+    },
+    "TenantUpstream": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "errorMessage": "expected at least one endpoint unless the upstream is dynamic",
+          "if": {
+            "not": {
+              "properties": {
+                "dynamic": {
+                  "const": true
+                }
+              },
+              "required": [
+                "dynamic"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "endpoints": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "else": {
+            "properties": {
+              "caFile": {
+                "type": "null"
+              },
+              "tlsName": {
+                "type": "null"
+              }
+            }
+          },
+          "errorMessage": "tls requires tlsName; tlsName and caFile require tls",
+          "if": {
+            "properties": {
+              "tls": {
+                "const": true
+              }
+            },
+            "required": [
+              "tls"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tlsName": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "tlsName"
+            ]
+          }
+        }
+      ],
+      "description": "A group of endpoints that routes forward to, with load balancing, optional TLS, health checks and a circuit breaker.",
+      "properties": {
+        "caFile": {
+          "description": "PEM bundle of the certificate authorities that sign the endpoint certificates (up to 1 MiB). Needs `tls: true`; default: the built-in trust roots.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "circuitBreaker": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CircuitBreaker"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Per-endpoint circuit breaker. Absent means disabled. When every circuit of an upstream is open the gateway answers 503."
+        },
+        "dynamic": {
+          "const": false,
+          "default": false,
+          "description": "Tenants cannot declare dynamic upstreams; leave it out or set false.",
+          "type": "boolean"
+        },
+        "endpoints": {
+          "description": "Backend servers as `address` (IP and port, no DNS names) and `weight`. At least one unless `dynamic` is true; addresses are unique per upstream.",
+          "items": {
+            "$ref": "#/definitions/Endpoint"
+          },
+          "type": "array"
+        },
+        "healthCheck": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HealthCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Active HTTP probe of each endpoint. Absent means no active checks."
+        },
+        "id": {
+          "description": "Identifier of the upstream within this slice: letters, digits, dot, underscore and hyphen, at most 128 characters, starting with a letter or digit.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "patternErrorMessage": "Expected letters, digits, dot, underscore and hyphen, starting with a letter or digit.",
+          "type": "string"
+        },
+        "loadBalancing": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/LoadBalancing"
+            }
+          ],
+          "description": "How endpoints are chosen. Default `weightedRoundRobin`."
+        },
+        "protocol": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/UpstreamProtocol"
+            }
+          ],
+          "description": "`http2` is h2 over TLS (ALPN) or prior-knowledge h2c, needed for gRPC. Default `http1`."
+        },
+        "tls": {
+          "default": false,
+          "description": "Use TLS to the endpoints. Certificates and hostnames are always verified. Default `false`.",
+          "type": "boolean"
+        },
+        "tlsName": {
+          "description": "DNS name the endpoint certificate must match. Required with `tls: true`, not allowed without it.",
+          "maxLength": 254,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$",
+          "patternErrorMessage": "Expected a DNS name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "endpoints"
+      ],
+      "type": "object"
+    },
+    "UpstreamProtocol": {
+      "description": "The HTTP version used towards the endpoints.",
+      "enum": [
+        "http1",
+        "http2"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "What one tenant manages: its routes, upstreams and certificates. Ids are local to the tenant; the platform qualifies them as `tenant/id`. Listeners, `tenant` tags, `scope` and dynamic upstreams are not available to tenants.",
+  "properties": {
+    "apiVersion": {
+      "const": "ferrum.io/v1alpha1",
+      "description": "Must be `ferrum.io/v1alpha1`.",
+      "type": "string"
+    },
+    "certificates": {
+      "default": [],
+      "description": "Certificates the tenant serves on the HTTPS listeners it may use. Files are relative names inside the tenant's asset directory.",
+      "items": {
+        "$ref": "#/definitions/TenantCertificate"
+      },
+      "type": "array"
+    },
+    "routes": {
+      "default": [],
+      "description": "The tenant's routes. They may attach only to listeners the platform permits and match only the tenant's hosts.",
+      "items": {
+        "$ref": "#/definitions/TenantRoute"
+      },
+      "type": "array"
+    },
+    "upstreams": {
+      "default": [],
+      "description": "The tenant's upstreams. Endpoints must fall inside the tenant's allowed networks and ports.",
+      "items": {
+        "$ref": "#/definitions/TenantUpstream"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "apiVersion"
+  ],
+  "title": "Ferrum Gateway tenant slice (ferrum.io/v1alpha1)",
+  "type": "object"
+}

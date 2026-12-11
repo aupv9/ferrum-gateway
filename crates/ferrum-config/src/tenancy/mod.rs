@@ -32,7 +32,7 @@ pub use slice::{
 };
 pub use verify::verify_composed;
 
-pub(crate) use platform::validate_tenancy_assets;
+pub(crate) use platform::{DEFAULT_ROUTE_TIMEOUT_MS, validate_tenancy_assets};
 pub(crate) use slice::reject_tenant_fields;
 
 #[derive(Clone, Copy, Debug)]
