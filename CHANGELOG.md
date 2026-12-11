@@ -36,6 +36,11 @@ No version has been tagged yet. The workspace version is `0.1.0`. This entry sum
 - Single-host, indicative scale and soak evidence (100k concurrent connections held, TDD section 16 matrix, churn soaks) in `docs/benchmarks/`.
 - Apache License 2.0, documentation book (`docs/book`), logo and community health files.
 
+### Fixed
+
+- Gateway API `timeouts.request: 0s` now disables the request timeout, as the specification and this documentation say. It was dropped, so the 30-second default applied and ended every Server-Sent Events stream after 30 seconds (F-046). `timeoutMs: 0`, previously refused, means the same in standalone configurations: no end-to-end deadline, each idle gap bounded by 5 minutes. Tenant routes can't use it.
+- Platform GRPCRoutes get no end-to-end deadline. A GRPCRoute has no `timeouts`, so every call, streaming ones included, ended at the 30-second default, which clients saw as an HTTP/2 reset (`UNKNOWN`); gRPC clients carry their own deadline (F-047).
+
 ### Known gaps before a stable release
 
 - No 72-hour soak, no dedicated-host benchmarks and no NGINX baseline comparison yet.

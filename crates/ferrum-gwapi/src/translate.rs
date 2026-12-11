@@ -1086,6 +1086,7 @@ struct RuleOut {
     matches: Vec<MatchOut>,
     action: Action,
     headers: Option<HeaderTransforms>,
+    /// `timeouts.request`; `0s` (disabled) is kept as `0`, which removes the end-to-end deadline.
     timeout_ms: Option<u64>,
     /// `timeouts.backendRequest` (HTTPRouteBackendTimeout); `None` also for `0s` (disabled).
     backend_timeout_ms: Option<u64>,
@@ -1310,12 +1311,23 @@ fn analyze_rule(
     if prefix_modifier && matches.iter().any(|m| m.path_prefix.is_none()) {
         unsupported.get_or_insert("ReplacePrefixMatch requires PathPrefix matches".to_owned());
     }
-    let timeout_ms = rule
+    // `request: 0s` disables the timeout: kept as `0`, it removes the route's end-to-end deadline
+    // (F-046). Dropping it, as before, left the gateway's 30 s default in place.
+    let mut timeout_ms = rule
         .timeouts
         .as_ref()
         .and_then(|t| t.request.as_deref())
-        .and_then(parse_duration_ms)
-        .filter(|ms| *ms > 0);
+        .and_then(parse_duration_ms);
+    // A GRPCRoute has no timeouts, and the 30 s default ended every longer call, streams
+    // included (F-047). gRPC clients carry their own deadline (`grpc-timeout`): a platform
+    // GRPCRoute gets no end-to-end deadline, each idle gap staying bounded. A tenant's keeps the
+    // default, within its timeout budget.
+    if timeout_ms.is_none()
+        && ctx.grpc_routes.contains(route)
+        && matches!(ctx.route_owner, Owner::Platform)
+    {
+        timeout_ms = Some(0);
+    }
     // HTTPRouteBackendTimeout: `0s` disables; a value above the request timeout (the CRD forbids
     // it) is bounded by it.
     let backend_timeout_ms = rule
@@ -1324,7 +1336,11 @@ fn analyze_rule(
         .and_then(|t| t.backend_request.as_deref())
         .and_then(parse_duration_ms)
         .filter(|ms| *ms > 0)
-        .map(|ms| timeout_ms.map_or(ms, |request| ms.min(request)));
+        .map(|ms| {
+            timeout_ms
+                .filter(|request| *request > 0)
+                .map_or(ms, |request| ms.min(request))
+        });
     if let Some(text) = rule
         .timeouts
         .as_ref()

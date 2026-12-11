@@ -26,7 +26,7 @@ routes:
 | `order` | Optional tie-break, lower wins. |
 | `upstream`, `backends`, `redirect` | Exactly one action. |
 | `rewrite` | Optional, only with `upstream` or `backends`. |
-| `timeoutMs` | Whole-request deadline, default 30000. See [Health checks, retries and circuit breaking](resilience.md#timeouts). |
+| `timeoutMs` | Whole-request deadline, default 30000; `0` for none (idle gaps stay bounded). See [Health checks, retries and circuit breaking](resilience.md#timeouts). |
 | `label` | Optional name for metrics, traces and logs. Defaults to `id`. |
 
 A request that matches no route gets `404`. A request with no `Host` header, several `Host` headers, or a `Host` that disagrees with an absolute-form request target gets `400`.

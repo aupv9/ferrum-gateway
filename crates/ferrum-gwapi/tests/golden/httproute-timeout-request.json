@@ -17,6 +17,7 @@
         "listener": "p80",
         "order": 100,
         "pathPrefix": "/disable-request-timeout",
+        "timeoutMs": 0,
         "upstream": "gateway-conformance-infra/infra-backend-v1:8080"
       }
     ],

@@ -246,7 +246,7 @@ spec:
 
 Timeout and retry behavior:
 
-- `timeouts.request` bounds the whole request. `timeouts.backendRequest` bounds one upstream attempt and is capped by `request`. A value of `0s` disables the timeout.
+- `timeouts.request` bounds the whole request. `timeouts.backendRequest` bounds one upstream attempt and is capped by `request`. A value of `0s` disables the timeout. For `request`, that removes the end-to-end deadline, so Server-Sent Events and long streams run as long as they flow; each idle gap (no bytes either way) is still bounded by 5 minutes. A tenant's route can't disable it.
 - `retry.codes` takes values from 400 to 599 (at most 32). `retry.attempts` is capped at 3 when `codes` is set, and at 1 when only connection errors trigger retries. `retry.backoff` is capped at 5 seconds.
 - Ferrum applies a conservative retry budget to Gateway API retries: a request earns 20 percent of its allowed retries, with a floor of 50 retries per second per upstream. Gateway API itself has no budget concept.
 
@@ -282,6 +282,8 @@ A weight of `0` receives no traffic. If every backend of a rule has weight `0`, 
 ## GRPCRoute
 
 A `GRPCRoute` attaches to the same listeners as an HTTPRoute. Ferrum lowers it to the equivalent HTTP/2 route, and backends speak HTTP/2 without TLS (h2c) even when the Service has no `appProtocol`.
+
+A `GRPCRoute` has no `timeouts`. gRPC clients send their own deadline (`grpc-timeout`), and server-streaming calls last as long as the client listens, so a platform GRPCRoute gets no end-to-end deadline; each idle gap is bounded by 5 minutes. A tenant's GRPCRoute keeps the 30-second default, within its timeout budget.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

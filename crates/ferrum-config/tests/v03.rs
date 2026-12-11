@@ -180,6 +180,18 @@ fn fr16_ext_valid_mirror_cors_retry_timeout_routes() {
     }
 }
 
+// F-046: `timeoutMs: 0` removes the end-to-end deadline (it was refused, and Gateway API's `0s`
+// fell back to the 30 s default); a backend timeout under it has no total to exceed.
+#[test]
+fn f046_zero_route_timeout_is_valid() {
+    for extra in [
+        "upstream: u, timeoutMs: 0",
+        "upstream: u, timeoutMs: 0, backendTimeoutMs: 60000",
+    ] {
+        assert_eq!(field(extra), None, "{extra}");
+    }
+}
+
 #[test]
 fn fr16_ext_invalid_mirror_cors_retry_timeout_routes_name_the_field() {
     for (extra, expected) in [

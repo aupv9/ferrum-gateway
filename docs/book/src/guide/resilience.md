@@ -139,7 +139,7 @@ A breaker complements health checks: probes catch an endpoint that is down, and 
 
 | Setting | Default | Effect |
 |---|---|---|
-| `routes[].timeoutMs` | 30000 | Deadline for the whole request, from arrival to the last response byte, across retries. Passing it before response headers answers `504`. |
+| `routes[].timeoutMs` | 30000 | Deadline for the whole request, from arrival to the last response byte, across retries. Passing it before response headers answers `504`. `0` removes it: each idle gap (no bytes either way) is bounded by 5 minutes instead, for Server-Sent Events and long gRPC streams. |
 | `routes[].backendTimeoutMs` | none | Deadline of one attempt to a backend. Must be positive and at most `timeoutMs`. Not allowed with `redirect`. |
 | connect timeout | `min(timeoutMs, 5 s)` | Time to connect to a backend. |
 

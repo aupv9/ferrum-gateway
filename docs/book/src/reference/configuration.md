@@ -97,8 +97,8 @@ A route has a match (`host`, `path` or `pathPrefix`, plus optional `method`, `he
 | `backends` | list | none | Weighted backends, at most 64. See below. |
 | `redirect` | map | none | Answer with a redirect. See below. |
 | `rewrite` | map | none | Rewrite host or path before forwarding. Not with `redirect`. |
-| `timeoutMs` | int | 30000 | Deadline for the whole request, measured from its start. Must be positive. |
-| `backendTimeoutMs` | int | none | Deadline of one attempt to a backend. Positive, not above `timeoutMs`, not with `redirect`. |
+| `timeoutMs` | int | 30000 | Deadline for the whole request, measured from its start. `0` removes it: each idle gap (no bytes either way) is bounded by 5 minutes instead, for Server-Sent Events and long streams. Not `0` on tenant routes. |
+| `backendTimeoutMs` | int | none | Deadline of one attempt to a backend. Positive, not above a non-zero `timeoutMs`, not with `redirect`. |
 | `websocket` | bool | `false` | Allow WebSocket upgrades on this route. |
 | `auth.jwt` | map | none | [JWT verification](#routesauthjwt). |
 | `rateLimit` | map | none | [Rate limit](#routesratelimit). |

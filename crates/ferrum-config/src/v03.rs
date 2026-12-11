@@ -244,7 +244,11 @@ fn validate_backend_timeout(route: &Route, base: &str) -> Result<()> {
             "backendTimeoutMs cannot combine with redirect",
         );
     }
-    if route.timeout_ms.is_some_and(|total| backend > total) {
+    // `timeoutMs: 0` has no end-to-end deadline to exceed.
+    if route
+        .timeout_ms
+        .is_some_and(|total| total > 0 && backend > total)
+    {
         return err(
             format!("{base}.backendTimeoutMs"),
             "backendTimeoutMs must not exceed timeoutMs",

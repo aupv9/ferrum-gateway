@@ -140,8 +140,9 @@ tls:
 
 ## Routes
 
-`id`, `listener`, `host`, `path` or `pathPrefix`, `upstream`, `timeoutMs` (default 30000),
-plus optional policies applied in this order: JWT, rate limit, request header transforms
+`id`, `listener`, `host`, `path` or `pathPrefix`, `upstream`, `timeoutMs` (default 30000; `0`
+removes the end-to-end deadline and bounds each idle gap by 5 minutes instead, for Server-Sent
+Events and long streams; not on tenant routes), plus optional policies applied in this order: JWT, rate limit, request header transforms
 (then response header transforms on the way back).
 
 - `auth.jwt` (FR-12): `issuers`, `audiences`, `algorithms` (RS/PS/ES/EdDSA/HS families; `none`
@@ -188,7 +189,7 @@ plus optional policies applied in this order: JWT, rate limit, request header tr
   label); a connect that fails on a local resource (descriptors, memory) is counted in `upstream_local_errors_total`
   instead and never here. A retried request that eventually succeeds still shows its failed attempts, which makes a dead
   endpoint visible even when clients only see 200.
-- `backendTimeoutMs` (positive; must not exceed `timeoutMs` when both are set; not with `redirect`): timeout of one
+- `backendTimeoutMs` (positive; must not exceed a non-zero `timeoutMs`; not with `redirect`): timeout of one
   attempt to a backend (Gateway API `timeouts.backendRequest`). `timeoutMs` keeps bounding the whole request.
   Limit: before response headers the attempt is cut exactly at the bound (504). After headers the bound is
   enforced per read of the upstream (read timeout equals the bound) and at the next body chunk, so a backend that
@@ -253,7 +254,7 @@ Behaviour to know:
   (h2c upgrade and any other token are refused; HTTP/2 extended CONNECT is not supported).
 - After the 101, the route `timeoutMs` bounds each idle gap rather than the total lifetime; an
   upgraded connection holds one `maxInFlight` permit for its life.
-- gRPC: set `timeoutMs` for the longest stream; `limits.maxBodyBytes` counts the total of
+- gRPC: set `timeoutMs` for the longest call, or `0` for streams; `limits.maxBodyBytes` counts the total of
   request message bytes on a call. Retries never apply (POST, non-replayable).
 - Plain listeners accept prior-knowledge h2c.
 - **Not qualified / not claimed:** gRPC to an upstream over TLS (`tls: true` with
