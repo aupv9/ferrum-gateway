@@ -1,6 +1,6 @@
 # ADR-006 Kubernetes configuration distribution
 
-**Status** — Proposed (v0.3 design; see [v0.3-kubernetes-design.md](../v0.3-kubernetes-design.md)).
+**Status** — Accepted (implemented in v0.3; see [v0.3-kubernetes-design.md](../v0.3-kubernetes-design.md) and [ACCEPTANCE](../ACCEPTANCE.md) section 6).
 
 ## Context
 

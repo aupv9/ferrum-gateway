@@ -1,6 +1,6 @@
 # ADR-007 Multi-tenancy (tenant foundations)
 
-**Status** - Proposed (v0.4-alpha design; see [v0.4-multitenancy-design.md](../v0.4-multitenancy-design.md)).
+**Status** — Accepted (implemented as v0.4-alpha; see [v0.4-multitenancy-design.md](../v0.4-multitenancy-design.md), and [ACCEPTANCE](../ACCEPTANCE.md) section 9 for deviations and open gaps).
 Requirement FR-17, roadmap F-029/F-030, TDD section 12.
 
 ## Context

@@ -631,7 +631,8 @@ pub struct AdminIdentity {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AdminRole {
-    /// GET endpoints and `config:validate` only.
+    /// GET endpoints only. Every write, including `config:validate`, is refused with 403
+    /// `read_only_identity`.
     ReadOnly,
     /// Everything, including PUT config and rollback.
     Write,

@@ -1,6 +1,6 @@
 # ADR-004 Versioned configuration
 
-**Status** — Proposed.
+**Status** — Accepted (implemented; see [ACCEPTANCE](../ACCEPTANCE.md)).
 
 Use YAML for standalone configuration with a versioned, JSON-compatible schema. Use JSON for the future admin API. Validate and compile before publication.
 

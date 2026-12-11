@@ -106,10 +106,12 @@ impl ServeHttp for Operations {
     }
 }
 
-/// One deployment-facing shutdown deadline. On SIGTERM/SIGINT the gateway, in order and all
-/// within `grace` measured from the signal: reports unready and closes admission, stops
-/// accepting connections, then waits for admitted requests. Requests still running at the
-/// deadline are abandoned when Pingora proceeds to exit (its own allowances are zero).
+/// One deployment-facing shutdown deadline. On SIGTERM the gateway, in order and all within
+/// `grace` measured from the signal: reports unready and closes admission, stops accepting
+/// connections, then waits for admitted requests. Requests still running at the deadline are
+/// abandoned when Pingora proceeds to exit (its own allowances are zero). Any other shutdown
+/// signal (SIGINT/Ctrl+C, SIGQUIT) runs the first two steps but does not wait: in-flight
+/// requests are abandoned at once. Queued trace spans are flushed in either case.
 pub(crate) struct DrainSignal {
     pub permits: Arc<Semaphore>,
     pub capacity: usize,

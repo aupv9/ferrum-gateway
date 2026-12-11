@@ -21,7 +21,6 @@ These gates from the product requirements are still open:
 - **72-hour soak** on a dedicated host with no unexplained memory growth or crash. Only shorter soaks (up to 60 minutes) have run so far.
 - **Benchmarks on dedicated hosts against an NGINX baseline** with the same topology. Existing numbers are single-host and indicative ([Performance and limits](../operations/performance.md)).
 - **First release**: run the release workflow (signed multi-arch image on ghcr.io with SBOM and provenance) on a pre-release tag, and publish binaries.
-- Promote the architecture decision records that are implemented from "Proposed" to "Accepted".
 
 ## Later (P2)
 
