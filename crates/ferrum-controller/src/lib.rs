@@ -14,6 +14,7 @@ pub mod leader;
 pub mod policy;
 pub mod provision;
 pub mod queue;
+pub mod ratelimit_policy;
 pub mod reconcile;
 pub mod status;
 pub mod stores;

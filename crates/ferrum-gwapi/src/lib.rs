@@ -5,9 +5,14 @@
 mod delegated;
 pub mod grpc;
 mod hostname;
+pub mod ratelimit;
 mod translate;
 
 pub use hostname::{effective_hosts, intersect as intersect_hostnames};
+pub use ratelimit::{
+    GatewayLimits, PolicyBackend, PolicyBinding, PolicyEntry, RateLimitBindings, RateLimitInput,
+    RateLimitPolicy, Readiness, TargetRef, TargetState, TargetStatus, gateway_limits,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -216,5 +221,19 @@ pub fn translate_class(class: &GatewayClass, opts: &Options) -> ClassOutcome {
 }
 
 pub fn translate_gateway(view: &dyn ClusterView, gw: &ObjectKey, opts: &Options) -> GatewayOutcome {
-    translate::translate(view, gw, opts)
+    translate::translate(view, gw, opts, None).0
+}
+
+/// [`translate_gateway`] with the FR-19 policy of the Gateway (design
+/// `docs/distributed-rate-limiting-design.md` section 7.3). Routes bound to a policy that cannot be
+/// enforced on this Gateway (no backend, conflicting bindings) are `Accepted=False/UnsupportedValue`
+/// and not emitted; everything else is the output of [`translate_gateway`], byte for byte. The
+/// bindings feed [`gateway_limits`] once the controller has selected the published routes.
+pub fn translate_gateway_with_rate_limits(
+    view: &dyn ClusterView,
+    gw: &ObjectKey,
+    opts: &Options,
+    rate_limits: &RateLimitInput<'_>,
+) -> (GatewayOutcome, RateLimitBindings) {
+    translate::translate(view, gw, opts, Some(rate_limits))
 }

@@ -28,6 +28,7 @@ use gateway_api::apis::standard::httproutes::{
 
 use crate::delegated::{Delegation, Owner};
 use crate::hostname::{effective_hosts, valid_host};
+use crate::ratelimit::{Bind, Binder, RateLimitBindings, RateLimitInput};
 use crate::{
     ClusterView, Condition, Dependencies, GatewayOutcome, GatewayStatusOut, HTTPRoute,
     ListenerStatusOut, ObjectKey, Options, ParentStatusOut, RouteStatusOut, SecretLookup,
@@ -133,17 +134,18 @@ pub(crate) fn translate(
     view: &dyn ClusterView,
     gw_key: &ObjectKey,
     opts: &Options,
-) -> GatewayOutcome {
+    rate_limits: Option<&RateLimitInput<'_>>,
+) -> (GatewayOutcome, RateLimitBindings) {
     let mut out = empty_outcome(0);
     let Some(gw) = view.gateway(gw_key) else {
-        return out;
+        return (out, RateLimitBindings::default());
     };
     out.gateway.generation = gw.metadata.generation.unwrap_or(0);
     let class_ours = view
         .gateway_class(&gw.spec.gateway_class_name)
         .is_some_and(|class| class.spec.controller_name == opts.controller_name);
     if !class_ours {
-        return out;
+        return (out, RateLimitBindings::default());
     }
     out.owned = true;
     if let Some(infra) = &gw.spec.infrastructure {
@@ -188,6 +190,8 @@ pub(crate) fn translate(
         .map(|(k, _)| k.clone())
         .collect();
 
+    // FR-19: targets are resolved by original object identity before anything is emitted.
+    let mut binder = rate_limits.map(|input| Binder::new(input, gw_key));
     let mut upstreams: BTreeMap<String, Upstream> = BTreeMap::new();
     let mut emitted: Vec<Route> = Vec::new();
     let mut route_status = Vec::new();
@@ -218,6 +222,23 @@ pub(crate) fn translate(
         }
         let route_owner = ctx.route_owner.clone();
         let analysis = analyze_route(&mut ctx, key, route, &mut upstreams);
+        let bind = match &binder {
+            Some(b) => {
+                let (kind, origin) = match crate::grpc::origin_key(route) {
+                    Some(origin) if ctx.grpc_routes.contains(key) => {
+                        (ferrum_config::TargetKind::GrpcRoute, origin)
+                    }
+                    _ => (ferrum_config::TargetKind::HttpRoute, key.clone()),
+                };
+                b.bind(kind, &origin, &route_owner)
+            }
+            None => Bind::Free,
+        };
+        let refusal = match &bind {
+            Bind::Refused(_, _, why) => Some(why.clone()),
+            _ => None,
+        };
+        let mut refused = false;
         let mut parents = Vec::new();
         // (port, isolation scope) -> hosts the route serves there.
         let mut served: Served = BTreeMap::new();
@@ -234,6 +255,14 @@ pub(crate) fn translate(
             {
                 result.accepted = cond("Accepted", false, "UnsupportedValue", why.clone());
                 result.admitted.clear();
+            }
+            // A bound route is enforced or not served on this Gateway, never served unlimited.
+            if result.accepted.status
+                && let Some(why) = &refusal
+            {
+                result.accepted = cond("Accepted", false, "UnsupportedValue", why.clone());
+                result.admitted.clear();
+                refused = true;
             }
             if result.accepted.status {
                 accepted_any = true;
@@ -263,6 +292,10 @@ pub(crate) fn translate(
         if parents.is_empty() {
             continue;
         }
+        if refused && let (Some(b), Bind::Refused(targets, state, why)) = (binder.as_mut(), &bind) {
+            b.refused(targets, *state, &route_owner, why);
+        }
+        let first_emitted = emitted.len();
         if accepted_any && let Some(deleg) = ctx.deleg.as_mut() {
             // Budget pass, in precedence order: the oldest routes keep their place.
             let mut probe = Vec::new();
@@ -289,6 +322,9 @@ pub(crate) fn translate(
             }
         } else if accepted_any {
             emit_routes(&mut emitted, position, key, &analysis, &served);
+        }
+        if let (Some(b), Bind::Bound(Some(target))) = (binder.as_mut(), &bind) {
+            b.emitted(*target, &emitted[first_emitted..]);
         }
         for index in attached {
             listeners[index].attached.insert(key.clone());
@@ -503,7 +539,7 @@ pub(crate) fn translate(
     if let Some(deleg) = ctx.deleg {
         out.tenant_excluded = deleg.excluded;
     }
-    out
+    (out, binder.map(|b| b.bindings).unwrap_or_default())
 }
 
 fn sanitize_infra(map: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
