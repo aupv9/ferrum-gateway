@@ -307,10 +307,10 @@ async fn fr19_fake_store_counts_a_cancelled_call_once() {
     assert_eq!(fake.calls(), 2);
 }
 
+/// RL-02 replaced the RL-01 placeholder; the script itself is tested in `bucket/tests.rs`.
 #[test]
-fn fr19_placeholder_script_never_admits() {
+fn fr19_bucket_protocol_constants() {
     assert_eq!(bucket::PROTOCOL, 1);
     assert_eq!(bucket::REPLY_LEN, 6);
-    assert!(bucket::SCRIPT.contains("redis.error_reply"));
-    assert!(!bucket::SCRIPT.contains("redis.call"));
+    assert!(bucket::SCRIPT.contains("redis.call('TIME')"));
 }
