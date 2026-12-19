@@ -108,6 +108,8 @@ mod tests {
             admin: None,
             telemetry: None,
             tenancy: None,
+            rate_limit_backend: None,
+            distributed_rate_limits: Vec::new(),
         }
     }
 

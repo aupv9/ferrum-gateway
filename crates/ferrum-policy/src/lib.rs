@@ -2,8 +2,10 @@
 //!
 //! This crate is a pure library. The proxy compiles a [`JwtVerifier`] and a
 //! [`RateLimiter`] per route at config-compile time, shares them through `Arc`,
-//! and maps rejections to HTTP with [`PolicyOutcome`].
+//! and maps rejections to HTTP with [`PolicyOutcome`]. [`distributed`] holds the FR-19 shared
+//! rate-limit types and store boundary.
 
+pub mod distributed;
 mod jwks;
 mod jwt;
 mod outcome;

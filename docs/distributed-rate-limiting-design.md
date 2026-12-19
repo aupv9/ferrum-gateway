@@ -569,7 +569,7 @@ Mixed-generation rules are those of section 4.4 plus the local guard of section 
 
 | Process | Sees a config with distributed fields | Result |
 |---|---|---|
-| Binary before RL-01 | unknown field | rejected (`ferrum check` 2, boot exit 1, reload/NACK keeps last good) |
+| Binary before RL-01 | unknown field | rejected (`ferrum check` and boot exit 1, reload/NACK keeps last good) |
 | RL-01 .. RL-04 build | activation guard | rejected the same way, explicitly "not supported by this build" |
 | RL-05 and later | enforced | applied |
 
@@ -637,24 +637,56 @@ distributed fields makes new pods reject their boot config and crash-loop; the r
 
 ## 13. Interfaces for RL-01
 
-All *(proposed)*; RL-01 owns names and may refine them, recording changes here first.
+Proposed by RL-00 and landed by RL-01 with the refinements marked **(RL-01)**. Everything else in
+this document stays pending until its owner lands it.
 
 - `ferrum-model`: `Config::rate_limit_backend: Option<RateLimitBackend>`,
   `Config::distributed_rate_limits: Vec<DistributedRateLimit>`, `RateLimitBackend`,
   `BackendBreaker { failures, open_ms }`, `DistributedRateLimit`, `DistributedKind { Route, Tenant }`,
   `FailureMode { Open, Closed }`, constants `MAX_DISTRIBUTED_RATE_LIMITS = 1024`,
   `MAX_DISTRIBUTED_RATE = 1_000_000`, `MAX_DISTRIBUTED_BURST = 1_000_000`,
-  `MAX_DISTRIBUTED_ROUTES = 10_000`.
+  `MAX_DISTRIBUTED_ROUTES = 10_000`. **(RL-01)** Also `DISTRIBUTED_PLATFORM_OWNER` (`platform`),
+  `DISTRIBUTED_STANDALONE_GATEWAY` (`standalone`), `DEFAULT_BACKEND_*` defaults,
+  `RateLimitBackend::gateway_name()`, `DistributedRateLimit::owner_name()` and
+  `DistributedKind::as_str()`: the single source of the identity defaults. Rust types follow
+  section 2.2 (`u8` percentages, `usize` `maxConnections`, `u32` generation with `0` rejected by
+  validation). `kind: route` is not serialized (default).
 - `ferrum-config`: validation rules 2.2 (one function for both kinds), the activation guard,
   `passwordFile` mode rule, generation guard helper used by preflight (RL-05 wires it).
+  **(RL-01)** Names: `validate_distributed(&Config)` (pure, run by `validate`);
+  `read_backend_files(&RateLimitBackend) -> BackendFiles` (CA, username, password; run by
+  `validate_assets`, so by `ferrum check --deep`, boot, SIGHUP, admin apply and the Kubernetes
+  provider; never connects); `check_generations(active, candidate)`;
+  `reject_unsupported_distributed(&Config)`, run last by every validation entry point, returns a
+  `ConfigError` whose new `kind()` is `ConfigErrorKind::Unsupported` (message
+  `DISTRIBUTED_UNSUPPORTED`); `TranslatedId` / `TargetKind` parse and print the section 7.3 IDs.
+  Rule refinements: a backend whose `gateway` is `<namespace>/<name>` (the translator's form; the
+  name part may be a DNS subdomain) requires every `id` to be a `TranslatedId` whose shape matches
+  `kind`, the same translated `id` under two owners is `conflicting id`, and every route of a
+  translated route entry must be expanded from the named object (its ID, without the `<tenant>/`
+  qualification, starts with `<ns>/<name>/` or `<ns>/grpcroute_<name>/`); a tenant has at most one
+  `kind: tenant` entry; one trailing newline (`\n` or `\r\n`) is removed from the credential files;
+  the password must not contain control characters.
 - `ferrum-policy::distributed` (module boundaries only in RL-01): `BucketIdentity { realm, gateway,
   owner, kind, id }` with `key()`; `CheckArgs { rate, burst, generation }`; `ReplyCode`;
   `CheckOutcome { Allowed { stale }, Denied { retry_after, stale } }`;
   `CheckError { Timeout, Busy, Connect, Tls, Auth, Reply, Io, BreakerOpen { retry_after }, Conflict, Malformed }`;
   `#[async_trait] trait DistributedStore { async fn check(&self, req: CheckRequest) -> Result<CheckOutcome, CheckError>; }`
   with `CheckRequest { key, args, owner: OwnerClass, budget: Duration }`; a counting `FakeStore`.
+  **(RL-01)** `BucketIdentity` fields are private: `new(realm, gateway, owner, kind, id) ->
+  Result<_, IdentityError>` (realm 1..=32 of `[a-z0-9-]`, other parts 1..=65535 bytes, so `key()`
+  is infallible), `from_config(&RateLimitBackend, &DistributedRateLimit)`, accessors,
+  `encoding()`, `owner_class()`. `CheckRequest::key` is `Arc<str>`; `OwnerClass { Platform,
+  Tenant(Arc<str>) }`; `DistributedStore: Send + Sync`; `CheckArgs::from_config`,
+  `ReplyCode::{from_code, code}`, `CheckOutcome::policy_outcome()` (same `Retry-After` rounding as
+  `Decision::outcome`) and `CheckError::reason()` (the section 6 label). `FakeStore`:
+  `allowing()`, `answering(result)`, `with_delay(d)`, `push(result)`, `calls()`, `requests()`.
+  Predeclared files: `bucket.rs` (`PROTOCOL`, `REPLY_LEN`, `SCRIPT`) and `bucket.lua` (a
+  placeholder that answers every call with an error reply and touches no key) for RL-02;
+  `client.rs`, `pool.rs`, `breaker.rs` (empty, documented) for RL-03.
 - Dependencies: none new. `ferrum-policy` already has `openssl`, `tokio-openssl`, `tokio`;
   `async-trait` is a workspace dependency to add to `ferrum-policy`. `Cargo.lock` gains no package.
+  **(RL-01)** Verified: the lockfile diff is the single `async-trait` edge of `ferrum-policy`.
 
 ## 14. Open questions
 

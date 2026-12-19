@@ -26,6 +26,13 @@ pub struct Config {
     /// v0.4 delegated multi-tenancy. Absent means the single-tenant v0.3 behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenancy: Option<TenancyConfig>,
+    /// FR-19 shared store for distributed rate limits (platform-authored). Absent means no
+    /// store: no connection is ever opened. Required when `distributed_rate_limits` is non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_backend: Option<RateLimitBackend>,
+    /// FR-19 distributed rate limits (platform-authored). Empty means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distributed_rate_limits: Vec<DistributedRateLimit>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1004,6 +1011,185 @@ pub struct TenantCertificate {
     pub listeners: Vec<String>,
 }
 
+// ---------------------------------------------------------------------------------------------
+// FR-19 distributed rate limiting (design docs/distributed-rate-limiting-design.md section 2)
+// ---------------------------------------------------------------------------------------------
+
+/// Maximum entries in `distributedRateLimits`.
+pub const MAX_DISTRIBUTED_RATE_LIMITS: usize = 1024;
+/// Largest accepted `distributedRateLimits[].requestsPerSecond`.
+pub const MAX_DISTRIBUTED_RATE: u32 = 1_000_000;
+/// Largest accepted `distributedRateLimits[].burst`.
+pub const MAX_DISTRIBUTED_BURST: u32 = 1_000_000;
+/// Maximum route IDs one `kind: route` entry may list.
+pub const MAX_DISTRIBUTED_ROUTES: usize = 10_000;
+/// Owner of an entry without `owner` (equal to `ferrum_tenancy::PLATFORM_OWNER`).
+pub const DISTRIBUTED_PLATFORM_OWNER: &str = "platform";
+/// Gateway of a backend without `gateway`.
+pub const DISTRIBUTED_STANDALONE_GATEWAY: &str = "standalone";
+
+/// Default `rateLimitBackend.timeoutMs`.
+pub const DEFAULT_BACKEND_TIMEOUT_MS: u64 = 50;
+/// Default `rateLimitBackend.connectTimeoutMs`.
+pub const DEFAULT_BACKEND_CONNECT_TIMEOUT_MS: u64 = 1_000;
+/// Default `rateLimitBackend.maxConnections`.
+pub const DEFAULT_BACKEND_MAX_CONNECTIONS: usize = 8;
+/// Default `rateLimitBackend.tenantSharePercent`.
+pub const DEFAULT_BACKEND_TENANT_SHARE_PERCENT: u8 = 50;
+/// Default `rateLimitBackend.platformReservePercent`.
+pub const DEFAULT_BACKEND_PLATFORM_RESERVE_PERCENT: u8 = 25;
+/// Default `rateLimitBackend.breaker.failures`.
+pub const DEFAULT_BACKEND_BREAKER_FAILURES: u32 = 5;
+/// Default `rateLimitBackend.breaker.openMs`.
+pub const DEFAULT_BACKEND_BREAKER_OPEN_MS: u64 = 5_000;
+
+/// One Redis primary shared by every data-plane process of a Gateway (or standalone fleet).
+/// TLS is mandatory; credentials are only ever read from files.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RateLimitBackend {
+    /// Key prefix and ACL boundary, `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`.
+    pub realm: String,
+    /// `<namespace>/<name>` of the Kubernetes Gateway (set by the translator), or a DNS label.
+    /// Absent means [`DISTRIBUTED_STANDALONE_GATEWAY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    /// `host:port` of one Redis primary; no scheme, no credentials.
+    pub endpoint: String,
+    /// SNI and verified hostname; default: the host of `endpoint` (required for an IP literal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    /// PEM bundle with the only trusted CA certificates (the system store is not used).
+    pub ca_file: PathBuf,
+    pub username_file: PathBuf,
+    pub password_file: PathBuf,
+    /// Whole check budget: waiting for a connection, sending and reading the reply.
+    #[serde(default = "default_backend_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_backend_connect_timeout_ms")]
+    pub connect_timeout_ms: u64,
+    /// Sockets per process.
+    #[serde(default = "default_backend_max_connections")]
+    pub max_connections: usize,
+    /// Share of connections and waiters one tenant owner may hold.
+    #[serde(default = "default_backend_tenant_share_percent")]
+    pub tenant_share_percent: u8,
+    /// Share of connections and waiters kept for platform-owned checks.
+    #[serde(default = "default_backend_platform_reserve_percent")]
+    pub platform_reserve_percent: u8,
+    #[serde(default)]
+    pub breaker: BackendBreaker,
+}
+
+impl RateLimitBackend {
+    /// The gateway part of a bucket identity.
+    pub fn gateway_name(&self) -> &str {
+        self.gateway
+            .as_deref()
+            .unwrap_or(DISTRIBUTED_STANDALONE_GATEWAY)
+    }
+}
+
+fn default_backend_timeout_ms() -> u64 {
+    DEFAULT_BACKEND_TIMEOUT_MS
+}
+fn default_backend_connect_timeout_ms() -> u64 {
+    DEFAULT_BACKEND_CONNECT_TIMEOUT_MS
+}
+fn default_backend_max_connections() -> usize {
+    DEFAULT_BACKEND_MAX_CONNECTIONS
+}
+fn default_backend_tenant_share_percent() -> u8 {
+    DEFAULT_BACKEND_TENANT_SHARE_PERCENT
+}
+fn default_backend_platform_reserve_percent() -> u8 {
+    DEFAULT_BACKEND_PLATFORM_RESERVE_PERCENT
+}
+
+/// Process-wide breaker of the backend client.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackendBreaker {
+    /// Consecutive failures that open the breaker.
+    pub failures: u32,
+    /// How long it stays open before one probe is admitted.
+    pub open_ms: u64,
+}
+
+impl Default for BackendBreaker {
+    fn default() -> Self {
+        Self {
+            failures: DEFAULT_BACKEND_BREAKER_FAILURES,
+            open_ms: DEFAULT_BACKEND_BREAKER_OPEN_MS,
+        }
+    }
+}
+
+/// One shared token bucket.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DistributedRateLimit {
+    /// `[A-Za-z0-9._/-]`, 1..=253 bytes, unique per owner.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "is_default_distributed_kind")]
+    pub kind: DistributedKind,
+    /// A declared tenant; absent means the platform. Required for `kind: tenant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// `kind: route`: compiled route IDs sharing the bucket. Forbidden for `kind: tenant`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
+    pub requests_per_second: u32,
+    pub burst: u32,
+    /// Fences parameter changes across processes; must increase when rate or burst changes.
+    pub generation: u32,
+    /// Required: there is no default (FR-19 asks for an explicit policy).
+    pub failure_mode: FailureMode,
+}
+
+impl DistributedRateLimit {
+    /// The owner part of a bucket identity ([`DISTRIBUTED_PLATFORM_OWNER`] when absent).
+    pub fn owner_name(&self) -> &str {
+        self.owner.as_deref().unwrap_or(DISTRIBUTED_PLATFORM_OWNER)
+    }
+}
+
+fn is_default_distributed_kind(value: &DistributedKind) -> bool {
+    *value == DistributedKind::Route
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum DistributedKind {
+    /// The listed routes share one bucket.
+    #[default]
+    Route,
+    /// Every route owned by the tenant shares one bucket.
+    Tenant,
+}
+
+impl DistributedKind {
+    /// Wire name, as used in bucket identities and metric labels.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Route => "route",
+            Self::Tenant => "tenant",
+        }
+    }
+}
+
+/// What a check that cannot reach a decision does.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailureMode {
+    /// Continue to the upstream (counted).
+    Open,
+    /// Answer 503.
+    Closed,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RouteHost<'a> {
     Exact(&'a str),
@@ -1269,6 +1455,96 @@ mod tests {
         let cert: ListenerCertificate =
             serde_json::from_str(r#"{"certFile":"a","keyFile":"b"}"#).unwrap();
         assert!(!serde_json::to_string(&cert).unwrap().contains("tenant"));
+    }
+
+    #[test]
+    fn fr19_absent_distributed_fields_serialize_to_old_json() {
+        let json = r#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[],"routes":[],"upstreams":[],"limits":{"maxHeaderBytes":32768,"maxBodyBytes":10485760,"maxInFlight":10000,"maxConnections":10000,"escapedSlashes":"reject"}}"#;
+        let cfg: Config = serde_json::from_str(json).unwrap();
+        assert!(cfg.rate_limit_backend.is_none());
+        assert!(cfg.distributed_rate_limits.is_empty());
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), json);
+    }
+
+    #[test]
+    fn fr19_distributed_fields_round_trip_with_defaults() {
+        let json = r#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[],"routes":[],"upstreams":[],
+          "rateLimitBackend":{"realm":"prod-eu1","endpoint":"redis.example:6380",
+            "caFile":"/ca.crt","usernameFile":"/u","passwordFile":"/p"},
+          "distributedRateLimits":[
+            {"id":"orders","routes":["orders"],"requestsPerSecond":100,"burst":200,"generation":1,"failureMode":"closed"},
+            {"id":"acme-total","kind":"tenant","owner":"acme","requestsPerSecond":1,"burst":2,"generation":3,"failureMode":"open"}]}"#;
+        let cfg: Config = serde_json::from_str(json).unwrap();
+        let backend = cfg.rate_limit_backend.as_ref().unwrap();
+        assert_eq!(backend.gateway_name(), DISTRIBUTED_STANDALONE_GATEWAY);
+        assert_eq!(backend.timeout_ms, 50);
+        assert_eq!(backend.connect_timeout_ms, 1_000);
+        assert_eq!(backend.max_connections, 8);
+        assert_eq!(backend.tenant_share_percent, 50);
+        assert_eq!(backend.platform_reserve_percent, 25);
+        assert_eq!(backend.breaker, BackendBreaker::default());
+        assert_eq!(backend.breaker.failures, 5);
+        assert_eq!(backend.breaker.open_ms, 5_000);
+        let [route, tenant] = cfg.distributed_rate_limits.as_slice() else {
+            panic!("two entries");
+        };
+        assert_eq!(route.kind, DistributedKind::Route);
+        assert_eq!(route.owner_name(), "platform");
+        assert_eq!(route.failure_mode, FailureMode::Closed);
+        assert_eq!(tenant.kind.as_str(), "tenant");
+        assert_eq!(tenant.owner_name(), "acme");
+        let out = serde_json::to_string(&cfg).unwrap();
+        // The default kind is not written; an explicit tenant kind is.
+        assert_eq!(out.matches("\"kind\"").count(), 1, "{out}");
+        let again: Config = serde_json::from_str(&out).unwrap();
+        assert_eq!(again.rate_limit_backend, cfg.rate_limit_backend);
+        assert_eq!(again.distributed_rate_limits, cfg.distributed_rate_limits);
+    }
+
+    #[test]
+    fn fr19_distributed_fields_are_strict() {
+        let entry = r#""id":"a","routes":["r"],"requestsPerSecond":1,"burst":1,"generation":1"#;
+        // failureMode has no default.
+        assert!(serde_json::from_str::<DistributedRateLimit>(&format!("{{{entry}}}")).is_err());
+        let ok = format!(r#"{{{entry},"failureMode":"open"}}"#);
+        serde_json::from_str::<DistributedRateLimit>(&ok).unwrap();
+        for bad in [
+            format!(r#"{{{entry},"failureMode":"open","x":1}}"#),
+            format!(r#"{{{entry},"failureMode":"sometimes"}}"#),
+            format!(r#"{{{entry},"failureMode":"open","kind":"client"}}"#),
+            format!(r#"{{{entry},"failureMode":"Open"}}"#),
+        ] {
+            assert!(
+                serde_json::from_str::<DistributedRateLimit>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+        let backend =
+            r#""realm":"r","endpoint":"h:1","caFile":"c","usernameFile":"u","passwordFile":"p""#;
+        serde_json::from_str::<RateLimitBackend>(&format!("{{{backend}}}")).unwrap();
+        for bad in [
+            format!(r#"{{{backend},"password":"inline"}}"#),
+            format!(r#"{{{backend},"breaker":{{"failures":1,"x":1}}}}"#),
+            format!(r#"{{{backend},"tenantSharePercent":300}}"#),
+        ] {
+            assert!(
+                serde_json::from_str::<RateLimitBackend>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+        // Tenants have nowhere to write a distributed limit.
+        assert!(
+            serde_json::from_str::<TenantSlice>(
+                r#"{"apiVersion":"ferrum.io/v1alpha1","distributedRateLimits":[]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<Route>(
+                r#"{"id":"r","listener":"l","host":"*","distributedRateLimits":[]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

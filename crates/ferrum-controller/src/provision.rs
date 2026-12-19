@@ -776,6 +776,8 @@ mod tests {
             admin: None,
             telemetry: None,
             tenancy: None,
+            rate_limit_backend: None,
+            distributed_rate_limits: Vec::new(),
         };
         let assets = vec![Asset::new(b"-----BEGIN PRIVATE KEY-----sentinel".to_vec())];
         let json = serde_json::to_vec(&config).unwrap_or_default();

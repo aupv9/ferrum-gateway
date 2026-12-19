@@ -103,6 +103,8 @@ pub fn validate_policy(policy: &TenancyConfig) -> Result<(), String> {
         admin: None,
         telemetry: None,
         tenancy: Some(policy.clone()),
+        rate_limit_backend: None,
+        distributed_rate_limits: Vec::new(),
     };
     ferrum_config::tenancy::validate_tenancy(&stand_in)
         .map_err(|e| format!("invalid tenancy policy: {e}"))?;

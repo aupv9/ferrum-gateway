@@ -1,10 +1,17 @@
 //! Read and validate a standalone Ferrum configuration without binding sockets.
 
+mod distributed;
 mod revision;
 pub mod tenancy;
 mod v02;
 mod v03;
 
+pub use distributed::{
+    BACKEND_PASSWORD_FORBIDDEN_MODE, BackendFiles, DISTRIBUTED_UNSUPPORTED, MAX_BACKEND_CA_BYTES,
+    MAX_BACKEND_CA_CERTIFICATES, MAX_BACKEND_PASSWORD_BYTES, MAX_BACKEND_USERNAME_BYTES,
+    MIN_BACKEND_PASSWORD_BYTES, TargetKind, TranslatedId, check_generations, read_backend_files,
+    reject_unsupported_distributed, validate_distributed,
+};
 pub use revision::{
     RecoveredState, Revision, RevisionError, RevisionManager, StateStore, StoreError,
     config_digest, sha256_hex,
@@ -46,6 +53,18 @@ const MAX_IN_FLIGHT: usize = usize::MAX >> 3;
 pub struct ConfigError {
     field: String,
     message: String,
+    kind: ConfigErrorKind,
+}
+
+/// Why a configuration was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConfigErrorKind {
+    /// The configuration is malformed or violates a rule.
+    Invalid,
+    /// The configuration is valid but asks for a capability this build cannot enforce (for
+    /// example an FR-19 distributed rate limit before the enforcement path exists). It must be
+    /// refused like an invalid one, never accepted and skipped.
+    Unsupported,
 }
 
 impl ConfigError {
@@ -53,11 +72,23 @@ impl ConfigError {
         Self {
             field: field.into(),
             message: message.into(),
+            kind: ConfigErrorKind::Invalid,
+        }
+    }
+
+    fn unsupported(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            kind: ConfigErrorKind::Unsupported,
+            ..Self::new(field, message)
         }
     }
 
     pub fn field(&self) -> &str {
         &self.field
+    }
+
+    pub fn kind(&self) -> ConfigErrorKind {
+        self.kind
     }
 
     /// The message without the field path (never contains file contents or secrets).
@@ -206,6 +237,11 @@ pub fn load_with_assets_limited(
                     resolve_path(base, file);
                 }
             }
+        }
+        if let Some(backend) = &mut config.rate_limit_backend {
+            resolve_path(base, &mut backend.ca_file);
+            resolve_path(base, &mut backend.username_file);
+            resolve_path(base, &mut backend.password_file);
         }
     }
     let mut assets = TlsAssets::default();
@@ -415,7 +451,9 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
     if config.tenancy.is_some() {
         tenancy::verify_composed(config, &[])?;
     }
-    Ok(())
+    distributed::validate_distributed(config)?;
+    // Last, so an invalid entry reports its own field first. RL-05 removes the guard.
+    distributed::reject_unsupported_distributed(config)
 }
 
 fn validate_limits(config: &Config) -> Result<(), ConfigError> {

@@ -414,6 +414,8 @@ pub(crate) fn translate(
         admin: None,
         telemetry: None,
         tenancy,
+        rate_limit_backend: None,
+        distributed_rate_limits: Vec::new(),
     };
     out.assets = referenced_assets(&out.config, &ctx.assets);
     out.listener_hash = ferrum_k8s_contract::listener_hash(&out.config);
@@ -524,6 +526,8 @@ fn empty_outcome(generation: i64) -> GatewayOutcome {
             admin: None,
             telemetry: None,
             tenancy: None,
+            rate_limit_backend: None,
+            distributed_rate_limits: Vec::new(),
         },
         infrastructure: crate::Infrastructure::default(),
         assets: Vec::new(),
