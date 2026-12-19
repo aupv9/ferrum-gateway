@@ -50,7 +50,7 @@ pub fn parse_policy(text: &str) -> Result<TenancyConfig, String> {
     Ok(policy)
 }
 
-fn short(e: &serde_saphyr::Error) -> String {
+pub(crate) fn short(e: &serde_saphyr::Error) -> String {
     // Single line, bounded: the YAML error text names a field or a position, not a secret.
     e.to_string()
         .lines()
