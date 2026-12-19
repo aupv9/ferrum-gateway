@@ -1,0 +1,87 @@
+name: Distributed rate limit
+
+# FR-19 integration lane (RL-08). It runs against a real TLS Redis, so it lives outside the
+# default Cargo suite in ci.yml, which stays independent of external services. In this lane an
+# unavailable Redis fixture FAILS the job: nothing here may be skipped.
+'on':
+  push:
+    paths-ignore: ['docs/**', '**.md']   # documentation-only changes run the Docs workflow instead
+  pull_request:
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned Redis: the upstream release tarball, verified against the SHA-256 published in
+  # github.com/redis/redis-hashes, built with TLS. 7.0.15 is the version the F-048 spike
+  # measured (docs/spikes/F-048-distributed-rate-limit.md). Change both values together.
+  REDIS_VERSION: 7.0.15
+  REDIS_SHA256: 98066f5363504b26c34dd20fbcc3c957990d764cdf42576c836fc021073f4341
+
+jobs:
+  redis:
+    name: Redis fixture and FR-19 integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential libssl-dev pkg-config
+
+      - name: Build pinned Redis ${{ env.REDIS_VERSION }} with TLS
+        run: |
+          set -euo pipefail
+          tarball="$RUNNER_TEMP/redis-$REDIS_VERSION.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" \
+            "https://download.redis.io/releases/redis-$REDIS_VERSION.tar.gz"
+          echo "$REDIS_SHA256  $tarball" | sha256sum --check --strict -
+          tar -xzf "$tarball" -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/redis-$REDIS_VERSION" -j"$(nproc)" BUILD_TLS=yes USE_SYSTEMD=no \
+            redis-server > "$RUNNER_TEMP/redis-build.log" 2>&1 \
+            || { tail -50 "$RUNNER_TEMP/redis-build.log"; exit 1; }
+          binary="$RUNNER_TEMP/redis-$REDIS_VERSION/src/redis-server"
+          "$binary" --version
+          ldd "$binary" | grep -q 'libssl\.so' || { echo "redis-server lacks TLS"; exit 1; }
+          echo "FERRUM_REDIS_SERVER=$binary" >> "$GITHUB_ENV"
+          echo "FERRUM_REDIS_VERSION=$REDIS_VERSION" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/rl"
+          echo "FERRUM_FIXTURE_DIR=$RUNNER_TEMP/rl" >> "$GITHUB_ENV"
+
+      # Two runs from a clean state; any failure, or zero executed cases, exits non-zero.
+      - name: Redis fixture self-test
+        run: |
+          set -o pipefail
+          for run in 1 2; do
+            python3 -B tests/integration/redis_fixture.py --self-test \
+              --expect-version "$REDIS_VERSION" 2>&1 \
+              | tee "$RUNNER_TEMP/redis-fixture-selftest-$run.log"
+          done
+
+      # The fixture generates 64-hex-digit passwords; none may reach the job output.
+      - name: No credentials in output
+        run: |
+          if grep -Eq '[0-9a-f]{64}' "$RUNNER_TEMP"/redis-fixture-selftest-*.log; then
+            echo "credential-shaped value found in self-test output"; exit 1
+          fi
+          test -z "$(ls -A "$RUNNER_TEMP/rl")" || { echo "fixture left files behind"; exit 1; }
+
+      # RL-09 placeholder: the multi-process proxy suite joins this job when it lands, using the
+      # same pinned Redis ($FERRUM_REDIS_SERVER) and failing, never skipping, without it:
+      #   cargo build --workspace --locked
+      #   python3 -B tests/integration/distributed_rate_limit_smoke.py target/debug/ferrum
+
+      - name: Upload self-test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: redis-fixture-selftest
+          path: ${{ runner.temp }}/redis-fixture-selftest-*.log
+          if-no-files-found: ignore
+          retention-days: 14
