@@ -1,11 +1,18 @@
 //! W3C trace context helpers, sampling, and the proxied-request span model.
 //!
 //! Spans are built only from typed, validated fields. Request headers, URLs and
-//! query strings never reach span attributes, so credentials cannot leak.
+//! query strings never reach span attributes, so credentials cannot leak. The FR-19
+//! distributed rate-limit attributes carry closed label values only (never a key, endpoint,
+//! credential or store error text).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::safe_id;
+use crate::{DistributedDecision, safe_id};
+
+/// Server-span attribute: the distributed rate-limit check's `outcome` label.
+pub const ATTR_DISTRIBUTED_OUTCOME: &str = "ferrum.rate_limit.distributed.outcome";
+/// Server-span attribute: the distributed rate-limit check's `reason` label.
+pub const ATTR_DISTRIBUTED_REASON: &str = "ferrum.rate_limit.distributed.reason";
 
 /// A parsed or generated W3C `traceparent` value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +181,7 @@ pub struct RequestTrace {
     upstream_span_id: [u8; 8],
     sampled: bool,
     started: SystemTime,
+    distributed: Option<DistributedDecision>,
 }
 
 impl RequestTrace {
@@ -202,7 +210,16 @@ impl RequestTrace {
             upstream_span_id: upstream,
             sampled,
             started,
+            distributed: None,
         }
+    }
+
+    /// Record the decision of the route's distributed rate-limit check; the server span then
+    /// carries [`ATTR_DISTRIBUTED_OUTCOME`] and [`ATTR_DISTRIBUTED_REASON`]. Not called for an
+    /// unbound route, so its span is unchanged. A later call replaces the value (set
+    /// [`DistributedDecision::Cancelled`] before the await and the result after it).
+    pub fn set_distributed(&mut self, decision: DistributedDecision) {
+        self.distributed = Some(decision);
     }
 
     pub fn is_sampled(&self) -> bool {
@@ -269,6 +286,16 @@ impl RequestTrace {
         }
         if let Some(class) = safe_id(info.error_class) {
             attributes.push(("ferrum.error_class", AttrValue::Str(class.to_owned())));
+        }
+        if let Some(decision) = self.distributed {
+            attributes.push((
+                ATTR_DISTRIBUTED_OUTCOME,
+                AttrValue::Str(decision.outcome().as_str().to_owned()),
+            ));
+            attributes.push((
+                ATTR_DISTRIBUTED_REASON,
+                AttrValue::Str(decision.reason().as_str().to_owned()),
+            ));
         }
         let error = match status {
             Some(code) => code >= 500,
@@ -451,5 +478,61 @@ mod tests {
         let spans = trace.into_spans(&RequestSpanInfo::default());
         assert_eq!(spans[0].trace_id, parent.trace_id);
         assert_eq!(spans[0].parent_span_id, Some(parent.span_id));
+    }
+
+    // FR-19: the server span carries the distributed outcome and reason only when the route
+    // has a binding; the upstream span never does; the values are closed labels.
+    #[test]
+    fn fr19_span_attributes_only_for_bound_routes() {
+        let info = RequestSpanInfo {
+            route: Some("orders"),
+            upstream_started_after: Some(Duration::from_millis(1)),
+            upstream_duration: Some(Duration::from_millis(2)),
+            total: Duration::from_millis(5),
+            ..RequestSpanInfo::default()
+        };
+        let unbound = RequestTrace::new(&[5; 32], None, true, SystemTime::now()).into_spans(&info);
+        assert!(!format!("{unbound:?}").contains("ferrum.rate_limit"));
+
+        for decision in crate::DistributedDecision::all() {
+            let mut trace = RequestTrace::new(&[5; 32], None, true, SystemTime::now());
+            trace.set_distributed(crate::DistributedDecision::Cancelled);
+            trace.set_distributed(decision);
+            let spans = trace.into_spans(&info);
+            let attribute = |key: &str| {
+                spans[0]
+                    .attributes
+                    .iter()
+                    .filter(|(name, _)| *name == key)
+                    .map(|(_, value)| value.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                attribute(ATTR_DISTRIBUTED_OUTCOME),
+                [AttrValue::Str(decision.outcome().as_str().to_owned())]
+            );
+            assert_eq!(
+                attribute(ATTR_DISTRIBUTED_REASON),
+                [AttrValue::Str(decision.reason().as_str().to_owned())]
+            );
+            assert!(
+                spans[1]
+                    .attributes
+                    .iter()
+                    .all(|(name, _)| !name.starts_with("ferrum.rate_limit"))
+            );
+        }
+        assert_eq!(
+            ATTR_DISTRIBUTED_OUTCOME,
+            "ferrum.rate_limit.distributed.outcome"
+        );
+        assert_eq!(
+            ATTR_DISTRIBUTED_REASON,
+            "ferrum.rate_limit.distributed.reason"
+        );
+        // Unsampled requests still produce nothing.
+        let mut unsampled = RequestTrace::new(&[5; 32], None, false, SystemTime::now());
+        unsampled.set_distributed(crate::DistributedDecision::Denied);
+        assert!(unsampled.into_spans(&info).is_empty());
     }
 }

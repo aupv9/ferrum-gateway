@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::safe_id;
@@ -306,6 +306,8 @@ struct TenantObs {
     excluded: [u64; EXCLUDED_KINDS.len()],
     routes: BTreeMap<String, [u64; STATUS_CLASSES.len()]>,
     route_overflow: [u64; STATUS_CLASSES.len()],
+    /// `tenant_distributed_rate_limit_checks_total` by [`DistributedOutcome`].
+    distributed: [u64; DistributedOutcome::ALL.len()],
 }
 
 /// Circuit breaker state exported as a gauge (0 closed, 1 half-open, 2 open).
@@ -326,6 +328,286 @@ pub enum SpanDropReason {
 
 const SPAN_DROP_REASONS: [&str; 3] = ["queue_full", "export_failed", "shutdown"];
 
+// FR-19 distributed rate limiting (design section 6). Every label below comes from a closed enum:
+// the recording API takes no string except the owning tenant, which goes through the tenant
+// label cap and `_overflow` like every other tenant series. Route, policy, key, endpoint,
+// credential and driver or server error text cannot reach a label, a log field or a span.
+
+/// Which budget a distributed check debits (label `kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedCheckKind {
+    Route = 0,
+    Tenant = 1,
+}
+
+impl DistributedCheckKind {
+    pub const ALL: [Self; 2] = [Self::Route, Self::Tenant];
+
+    pub fn as_str(self) -> &'static str {
+        ["route", "tenant"][self as usize]
+    }
+}
+
+/// Why a distributed check reached no decision (design section 5). Closed set; the store's
+/// error maps onto it one to one, and no driver or server text is ever kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedFailure {
+    Timeout = 0,
+    Busy,
+    Connect,
+    Tls,
+    Auth,
+    Reply,
+    Io,
+    BreakerOpen,
+    Conflict,
+    Malformed,
+}
+
+impl DistributedFailure {
+    pub const ALL: [Self; 10] = [
+        Self::Timeout,
+        Self::Busy,
+        Self::Connect,
+        Self::Tls,
+        Self::Auth,
+        Self::Reply,
+        Self::Io,
+        Self::BreakerOpen,
+        Self::Conflict,
+        Self::Malformed,
+    ];
+
+    /// The `reason` label of this failure.
+    pub fn reason(self) -> DistributedReason {
+        DistributedReason::ALL[self as usize + 1]
+    }
+}
+
+/// Label `outcome` of `distributed_rate_limit_checks_total` and the access-log field
+/// `rate_limit_distributed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedOutcome {
+    Allowed = 0,
+    Denied,
+    FailedOpen,
+    FailedClosed,
+    Deadline,
+    Cancelled,
+}
+
+impl DistributedOutcome {
+    pub const ALL: [Self; 6] = [
+        Self::Allowed,
+        Self::Denied,
+        Self::FailedOpen,
+        Self::FailedClosed,
+        Self::Deadline,
+        Self::Cancelled,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        [
+            "allowed",
+            "denied",
+            "failed_open",
+            "failed_closed",
+            "deadline",
+            "cancelled",
+        ][self as usize]
+    }
+}
+
+/// Label `reason` of `distributed_rate_limit_checks_total` and the access-log field
+/// `rate_limit_distributed_reason`. `None` (label `none`) for a decision, a cancellation, and
+/// nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedReason {
+    None = 0,
+    Timeout,
+    Busy,
+    Connect,
+    Tls,
+    Auth,
+    Reply,
+    Io,
+    BreakerOpen,
+    Conflict,
+    Malformed,
+    Deadline,
+}
+
+impl DistributedReason {
+    pub const ALL: [Self; 12] = [
+        Self::None,
+        Self::Timeout,
+        Self::Busy,
+        Self::Connect,
+        Self::Tls,
+        Self::Auth,
+        Self::Reply,
+        Self::Io,
+        Self::BreakerOpen,
+        Self::Conflict,
+        Self::Malformed,
+        Self::Deadline,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        [
+            "none",
+            "timeout",
+            "busy",
+            "connect",
+            "tls",
+            "auth",
+            "reply",
+            "io",
+            "breaker_open",
+            "conflict",
+            "malformed",
+            "deadline",
+        ][self as usize]
+    }
+}
+
+/// How a distributed check ended, as reported by its caller. Cancellation is not a variant: a
+/// [`DistributedCheck`] dropped without [`finish`](DistributedCheck::finish) records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedCheckResult {
+    /// The store spent a token. `stale`: decided under newer stored parameters.
+    Allowed { stale: bool },
+    /// The store denied the request (429). `stale` as for `Allowed`.
+    Denied { stale: bool },
+    /// No decision; `failureMode: open` let the request continue.
+    FailedOpen(DistributedFailure),
+    /// No decision; `failureMode: closed` answered 503.
+    FailedClosed(DistributedFailure),
+    /// The route deadline ended before or while checking (504).
+    Deadline,
+}
+
+/// The terminal state of one check: one `checks_total` series, and the values of the access-log
+/// fields and span attributes. Every value maps to exactly one valid `(outcome, reason)` pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedDecision {
+    Allowed,
+    Denied,
+    FailedOpen(DistributedFailure),
+    FailedClosed(DistributedFailure),
+    Deadline,
+    Cancelled,
+}
+
+/// Number of valid `(outcome, reason)` pairs (`DistributedDecision` values).
+const DISTRIBUTED_DECISIONS: usize = 2 + 2 * DistributedFailure::ALL.len() + 2;
+
+impl DistributedDecision {
+    /// Every value, in exposition order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        [Self::Allowed, Self::Denied]
+            .into_iter()
+            .chain(DistributedFailure::ALL.map(Self::FailedOpen))
+            .chain(DistributedFailure::ALL.map(Self::FailedClosed))
+            .chain([Self::Deadline, Self::Cancelled])
+    }
+
+    pub fn outcome(self) -> DistributedOutcome {
+        match self {
+            Self::Allowed => DistributedOutcome::Allowed,
+            Self::Denied => DistributedOutcome::Denied,
+            Self::FailedOpen(_) => DistributedOutcome::FailedOpen,
+            Self::FailedClosed(_) => DistributedOutcome::FailedClosed,
+            Self::Deadline => DistributedOutcome::Deadline,
+            Self::Cancelled => DistributedOutcome::Cancelled,
+        }
+    }
+
+    pub fn reason(self) -> DistributedReason {
+        match self {
+            Self::Allowed | Self::Denied | Self::Cancelled => DistributedReason::None,
+            Self::FailedOpen(failure) | Self::FailedClosed(failure) => failure.reason(),
+            Self::Deadline => DistributedReason::Deadline,
+        }
+    }
+
+    /// Position in [`all`](Self::all).
+    fn index(self) -> usize {
+        let failures = DistributedFailure::ALL.len();
+        match self {
+            Self::Allowed => 0,
+            Self::Denied => 1,
+            Self::FailedOpen(failure) => 2 + failure as usize,
+            Self::FailedClosed(failure) => 2 + failures + failure as usize,
+            Self::Deadline => 2 + 2 * failures,
+            Self::Cancelled => 3 + 2 * failures,
+        }
+    }
+}
+
+impl From<DistributedCheckResult> for DistributedDecision {
+    fn from(result: DistributedCheckResult) -> Self {
+        match result {
+            DistributedCheckResult::Allowed { .. } => Self::Allowed,
+            DistributedCheckResult::Denied { .. } => Self::Denied,
+            DistributedCheckResult::FailedOpen(failure) => Self::FailedOpen(failure),
+            DistributedCheckResult::FailedClosed(failure) => Self::FailedClosed(failure),
+            DistributedCheckResult::Deadline => Self::Deadline,
+        }
+    }
+}
+
+/// Label `result` of `distributed_rate_limit_connects_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedConnectResult {
+    Ok = 0,
+    Connect,
+    Tls,
+    Auth,
+}
+
+impl DistributedConnectResult {
+    pub const ALL: [Self; 4] = [Self::Ok, Self::Connect, Self::Tls, Self::Auth];
+
+    pub fn as_str(self) -> &'static str {
+        ["ok", "connect", "tls", "auth"][self as usize]
+    }
+}
+
+/// Value of `distributed_rate_limit_breaker_state` (design section 6: 0 closed, 1 open,
+/// 2 half-open). Note the order differs from the upstream [`BreakerState`] gauge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistributedBreakerState {
+    Closed = 0,
+    Open = 1,
+    HalfOpen = 2,
+}
+
+/// Process-wide distributed rate-limit series without a tenant label (lock-free).
+#[derive(Default)]
+struct DistributedState {
+    checks: [[AtomicU64; DISTRIBUTED_DECISIONS]; DistributedCheckKind::ALL.len()],
+    stale: AtomicU64,
+    in_flight: AtomicU64,
+    connections: [AtomicU64; 2],
+    connects: [AtomicU64; DistributedConnectResult::ALL.len()],
+    breaker: AtomicU64,
+    policies: AtomicU64,
+}
+
+impl DistributedState {
+    /// Whether the FR-19 families are rendered: once a binding is active or anything was
+    /// observed. A gateway that never configured FR-19 keeps its exposition unchanged; once
+    /// shown, every series of the families is always present (fixed series count).
+    fn active(&self) -> bool {
+        let any = |values: &[AtomicU64]| values.iter().any(|value| value.load(Relaxed) != 0);
+        self.policies.load(Relaxed) != 0
+            || self.in_flight.load(Relaxed) != 0
+            || self.checks.iter().any(|kind| any(kind))
+            || any(&self.connects)
+    }
+}
+
 /// New upstream or route IDs beyond this lifetime limit use the overflow series.
 pub const MAX_UPSTREAM_LABELS: usize = 128;
 
@@ -341,6 +623,7 @@ struct Observations {
     overflow: RequestCounts,
     request_duration: Histogram,
     upstream_connect_duration: Histogram,
+    distributed_duration: Histogram,
     tenants: BTreeMap<String, TenantObs>,
     tenant_overflow: TenantObs,
     tenant_label_cap: Option<usize>,
@@ -397,6 +680,7 @@ struct State {
     mirror: [AtomicU64; MIRROR_OUTCOMES.len()],
     retry_budget: [AtomicU64; RETRY_RESULTS.len()],
     connect_failures: [AtomicU64; CONNECT_FAILURE_KINDS.len()],
+    distributed: DistributedState,
     observations: Mutex<Observations>,
 }
 
@@ -411,6 +695,88 @@ pub struct ActiveRequest(Arc<State>);
 impl Drop for ActiveRequest {
     fn drop(&mut self) {
         self.0.active.fetch_sub(1, Relaxed);
+    }
+}
+
+/// One distributed rate-limit check in progress (`distributed_rate_limit_in_flight`).
+///
+/// Create it right before the check (also when the route deadline already elapsed, which is
+/// finished as [`DistributedCheckResult::Deadline`]) and keep it across the await. It records
+/// exactly one terminal `distributed_rate_limit_checks_total` observation and one duration
+/// sample: [`finish`](Self::finish) consumes it, and dropping it unfinished (the request future
+/// was dropped by a client cancellation) records `outcome="cancelled"`. Either way `in_flight`
+/// is decremented, so it returns to 0 after cancellation.
+///
+/// The recording API accepts closed enums only; there is no way to pass a key, credential or
+/// error text:
+///
+/// ```
+/// use ferrum_telemetry::{DistributedCheckKind, DistributedCheckResult, DistributedFailure, Metrics};
+/// let metrics = Metrics::new(1);
+/// let check = metrics.begin_distributed_check(DistributedCheckKind::Route, None);
+/// check.finish(DistributedCheckResult::FailedOpen(DistributedFailure::Auth));
+/// ```
+///
+/// ```compile_fail,E0308
+/// use ferrum_telemetry::{DistributedCheckKind, Metrics};
+/// let metrics = Metrics::new(1);
+/// let check = metrics.begin_distributed_check(DistributedCheckKind::Route, None);
+/// check.finish("NOAUTH invalid password for ferrum:rl:v1:abc");
+/// ```
+///
+/// ```compile_fail,E0382
+/// use ferrum_telemetry::{DistributedCheckKind, DistributedCheckResult, Metrics};
+/// let metrics = Metrics::new(1);
+/// let check = metrics.begin_distributed_check(DistributedCheckKind::Route, None);
+/// check.finish(DistributedCheckResult::Allowed { stale: false });
+/// // a second terminal observation of the same check does not compile
+/// check.finish(DistributedCheckResult::Allowed { stale: false });
+/// ```
+#[must_use = "dropping the check immediately records it as cancelled"]
+pub struct DistributedCheck {
+    state: Arc<State>,
+    kind: DistributedCheckKind,
+    tenant: Option<Arc<str>>,
+    started: Instant,
+    finished: bool,
+}
+
+impl DistributedCheck {
+    /// Record the terminal observation and return the decision for the access log and span.
+    pub fn finish(mut self, result: DistributedCheckResult) -> DistributedDecision {
+        self.finished = true;
+        if let DistributedCheckResult::Allowed { stale: true }
+        | DistributedCheckResult::Denied { stale: true } = result
+        {
+            self.state.distributed.stale.fetch_add(1, Relaxed);
+        }
+        let decision = DistributedDecision::from(result);
+        self.record(decision);
+        decision
+    }
+
+    fn record(&self, decision: DistributedDecision) {
+        let distributed = &self.state.distributed;
+        distributed.checks[self.kind as usize][decision.index()].fetch_add(1, Relaxed);
+        let elapsed = self.started.elapsed();
+        let mut observations = self
+            .state
+            .observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        observations.distributed_duration.observe(elapsed);
+        if let Some(tenant) = &self.tenant {
+            observations.tenant_obs(tenant).0.distributed[decision.outcome() as usize] += 1;
+        }
+    }
+}
+
+impl Drop for DistributedCheck {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.record(DistributedDecision::Cancelled);
+        }
+        self.state.distributed.in_flight.fetch_sub(1, Relaxed);
     }
 }
 
@@ -592,6 +958,46 @@ impl Metrics {
         self.0.connect_failures[kind as usize].fetch_add(1, Relaxed);
     }
 
+    /// Start one distributed rate-limit check (design section 6). `tenant` is the owning tenant
+    /// of the binding (`OwnerClass::Tenant`); it also counts
+    /// `tenant_distributed_rate_limit_checks_total` under the tenant label cap. `None` for a
+    /// platform-owned binding. See [`DistributedCheck`].
+    pub fn begin_distributed_check(
+        &self,
+        kind: DistributedCheckKind,
+        tenant: Option<Arc<str>>,
+    ) -> DistributedCheck {
+        self.0.distributed.in_flight.fetch_add(1, Relaxed);
+        DistributedCheck {
+            state: Arc::clone(&self.0),
+            kind,
+            tenant,
+            started: Instant::now(),
+            finished: false,
+        }
+    }
+
+    /// Count one finished connection attempt to the rate-limit store.
+    pub fn record_distributed_connect(&self, result: DistributedConnectResult) {
+        self.0.distributed.connects[result as usize].fetch_add(1, Relaxed);
+    }
+
+    /// Current store connections: `idle` in the pool and `busy` with a command.
+    pub fn set_distributed_connections(&self, idle: u64, busy: u64) {
+        let connections = &self.0.distributed.connections;
+        connections[0].store(idle, Relaxed);
+        connections[1].store(busy, Relaxed);
+    }
+
+    pub fn set_distributed_breaker_state(&self, state: DistributedBreakerState) {
+        self.0.distributed.breaker.store(state as u64, Relaxed);
+    }
+
+    /// Distributed bindings in the active snapshot (0 when no backend is configured).
+    pub fn set_distributed_policies(&self, count: u64) {
+        self.0.distributed.policies.store(count, Relaxed);
+    }
+
     pub fn record_tenant_rejected(&self, tenant: &str, reason: TenantRejectReason) {
         self.observations().tenant_obs(tenant).0.rejected[reason as usize] += 1;
     }
@@ -655,7 +1061,8 @@ impl Metrics {
             return String::new();
         };
         let mut output = String::new();
-        write_tenant_series(&mut output, tenant, obs, true);
+        let distributed = self.0.distributed.active();
+        write_tenant_series(&mut output, tenant, obs, true, distributed);
         output
     }
 
@@ -675,6 +1082,7 @@ impl Metrics {
     pub fn render_prometheus(&self) -> String {
         // Copy the fixed-size observations and bounded routes before formatting.
         let observations = self.observations().clone();
+        let distributed = self.0.distributed.active();
         let mut output = String::new();
         metadata(
             &mut output,
@@ -826,7 +1234,7 @@ impl Metrics {
             .unwrap();
         }
         for (tenant, obs) in &tenants {
-            write_tenant_series(&mut output, tenant, obs, false);
+            write_tenant_series(&mut output, tenant, obs, false, distributed);
         }
         let mirror: [u64; 13] = std::array::from_fn(|i| self.0.mirror[i].load(Relaxed));
         write_mirror_series(&mut output, "mirror", "", &mirror);
@@ -857,6 +1265,13 @@ impl Metrics {
                 count.load(Relaxed)
             )
             .unwrap();
+        }
+        if distributed {
+            write_distributed_series(
+                &mut output,
+                &self.0.distributed,
+                &observations.distributed_duration,
+            );
         }
         scalar(
             &mut output,
@@ -896,13 +1311,21 @@ impl TenantObs {
             .iter()
             .chain(&self.rejected)
             .chain(&self.mirror)
+            .chain(&self.distributed)
             .any(|v| *v != 0)
             || self.counts.0.iter().flatten().any(|v| *v != 0)
     }
 }
 
-/// Tenant-labelled series. `detail` adds per-route sub-labels (tenant's own view only).
-fn write_tenant_series(output: &mut String, tenant: &str, obs: &TenantObs, detail: bool) {
+/// Tenant-labelled series. `detail` adds per-route sub-labels (tenant's own view only);
+/// `distributed` adds `tenant_distributed_rate_limit_checks_total` (FR-19 in use).
+fn write_tenant_series(
+    output: &mut String,
+    tenant: &str,
+    obs: &TenantObs,
+    detail: bool,
+    distributed: bool,
+) {
     metadata(
         output,
         "tenant_requests_total",
@@ -994,6 +1417,22 @@ fn write_tenant_series(output: &mut String, tenant: &str, obs: &TenantObs, detai
             .unwrap();
         }
     }
+    if distributed {
+        metadata(
+            output,
+            "tenant_distributed_rate_limit_checks_total",
+            "counter",
+            "Distributed rate-limit checks of a tenant-owned budget, by outcome.",
+        );
+        for (outcome, count) in DistributedOutcome::ALL.iter().zip(obs.distributed) {
+            writeln!(
+                output,
+                "tenant_distributed_rate_limit_checks_total{{tenant=\"{tenant}\",outcome=\"{}\"}} {count}",
+                outcome.as_str()
+            )
+            .unwrap();
+        }
+    }
     if detail {
         metadata(
             output,
@@ -1022,6 +1461,92 @@ fn write_tenant_series(output: &mut String, tenant: &str, obs: &TenantObs, detai
             }
         }
     }
+}
+
+/// The process-wide distributed rate-limit families. Every series is always present, so the
+/// series count is fixed whatever the traffic or configuration.
+fn write_distributed_series(output: &mut String, state: &DistributedState, duration: &Histogram) {
+    metadata(
+        output,
+        "distributed_rate_limit_checks_total",
+        "counter",
+        "Distributed rate-limit checks by budget kind, outcome and failure reason.",
+    );
+    for (kind, counts) in DistributedCheckKind::ALL.iter().zip(&state.checks) {
+        for (decision, count) in DistributedDecision::all().zip(counts) {
+            writeln!(
+                output,
+                "distributed_rate_limit_checks_total{{kind=\"{}\",outcome=\"{}\",reason=\"{}\"}} {}",
+                kind.as_str(),
+                decision.outcome().as_str(),
+                decision.reason().as_str(),
+                count.load(Relaxed)
+            )
+            .unwrap();
+        }
+    }
+    scalar(
+        output,
+        "distributed_rate_limit_stale_generation_total",
+        "counter",
+        "Distributed rate-limit decisions made under newer stored parameters.",
+        &state.stale,
+    );
+    duration.write(
+        output,
+        "distributed_rate_limit_check_duration_seconds",
+        "Distributed rate-limit check duration (queue wait and round trip) in seconds.",
+    );
+    scalar(
+        output,
+        "distributed_rate_limit_in_flight",
+        "gauge",
+        "Distributed rate-limit checks waiting or running.",
+        &state.in_flight,
+    );
+    metadata(
+        output,
+        "distributed_rate_limit_connections",
+        "gauge",
+        "Connections to the rate-limit store by state.",
+    );
+    for (label, count) in ["idle", "busy"].iter().zip(&state.connections) {
+        writeln!(
+            output,
+            "distributed_rate_limit_connections{{state=\"{label}\"}} {}",
+            count.load(Relaxed)
+        )
+        .unwrap();
+    }
+    metadata(
+        output,
+        "distributed_rate_limit_connects_total",
+        "counter",
+        "Connection attempts to the rate-limit store by result.",
+    );
+    for (result, count) in DistributedConnectResult::ALL.iter().zip(&state.connects) {
+        writeln!(
+            output,
+            "distributed_rate_limit_connects_total{{result=\"{}\"}} {}",
+            result.as_str(),
+            count.load(Relaxed)
+        )
+        .unwrap();
+    }
+    scalar(
+        output,
+        "distributed_rate_limit_breaker_state",
+        "gauge",
+        "Rate-limit store breaker: 0 closed, 1 open, 2 half-open.",
+        &state.breaker,
+    );
+    scalar(
+        output,
+        "distributed_rate_limit_policies",
+        "gauge",
+        "Distributed rate-limit bindings in the active configuration.",
+        &state.policies,
+    );
 }
 
 fn metadata(output: &mut String, name: &str, kind: &str, help: &str) {
@@ -1330,5 +1855,581 @@ mod tests {
                 .lines()
                 .any(|l| !l.starts_with('#') && l.contains("tenant"))
         );
+    }
+
+    // --- FR-19 distributed rate limiting (RL-04) ---
+
+    /// Every way a check can end through the API, and the matching decision.
+    fn fr19_results() -> Vec<DistributedCheckResult> {
+        let mut results = vec![
+            DistributedCheckResult::Allowed { stale: false },
+            DistributedCheckResult::Allowed { stale: true },
+            DistributedCheckResult::Denied { stale: false },
+            DistributedCheckResult::Denied { stale: true },
+            DistributedCheckResult::Deadline,
+        ];
+        for failure in DistributedFailure::ALL {
+            results.push(DistributedCheckResult::FailedOpen(failure));
+            results.push(DistributedCheckResult::FailedClosed(failure));
+        }
+        results
+    }
+
+    /// Samples (not comments) of the families named `prefix...`.
+    fn fr19_samples<'a>(output: &'a str, prefix: &str) -> Vec<&'a str> {
+        output
+            .lines()
+            .filter(|line| !line.starts_with('#') && line.starts_with(prefix))
+            .collect()
+    }
+
+    /// `(name, value)` of every label of a sample line.
+    fn fr19_labels(line: &str) -> Vec<(&str, &str)> {
+        let Some((_, rest)) = line.split_once('{') else {
+            return Vec::new();
+        };
+        let (labels, _) = rest.split_once('}').unwrap();
+        labels
+            .split(',')
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap();
+                (name, value.trim_matches('"'))
+            })
+            .collect()
+    }
+
+    fn fr19_value(output: &str, series: &str) -> u64 {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+            .unwrap_or_else(|| panic!("missing {series}"))
+            .parse()
+            .unwrap()
+    }
+
+    fn fr19_checks(output: &str) -> u64 {
+        fr19_samples(output, "distributed_rate_limit_checks_total{")
+            .iter()
+            .map(|line| line.rsplit_once(' ').unwrap().1.parse::<u64>().unwrap())
+            .sum()
+    }
+
+    // The closed label sets are exactly those of design section 6, and every failure maps onto
+    // the reason of the same name (the `CheckError::reason()` strings of RL-01).
+    #[test]
+    fn fr19_label_sets_match_the_design() {
+        let names = |iter: &mut dyn Iterator<Item = &'static str>| iter.collect::<Vec<_>>();
+        assert_eq!(
+            names(&mut DistributedCheckKind::ALL.iter().map(|k| k.as_str())),
+            ["route", "tenant"]
+        );
+        assert_eq!(
+            names(&mut DistributedOutcome::ALL.iter().map(|o| o.as_str())),
+            [
+                "allowed",
+                "denied",
+                "failed_open",
+                "failed_closed",
+                "deadline",
+                "cancelled"
+            ]
+        );
+        assert_eq!(
+            names(&mut DistributedReason::ALL.iter().map(|r| r.as_str())),
+            [
+                "none",
+                "timeout",
+                "busy",
+                "connect",
+                "tls",
+                "auth",
+                "reply",
+                "io",
+                "breaker_open",
+                "conflict",
+                "malformed",
+                "deadline"
+            ]
+        );
+        assert_eq!(
+            names(&mut DistributedConnectResult::ALL.iter().map(|r| r.as_str())),
+            ["ok", "connect", "tls", "auth"]
+        );
+        // `CheckError::reason()` values (ferrum-policy, RL-01), in declaration order.
+        let check_error_reasons = [
+            "timeout",
+            "busy",
+            "connect",
+            "tls",
+            "auth",
+            "reply",
+            "io",
+            "breaker_open",
+            "conflict",
+            "malformed",
+        ];
+        for (failure, reason) in DistributedFailure::ALL.iter().zip(check_error_reasons) {
+            assert_eq!(failure.reason().as_str(), reason);
+            assert_eq!(
+                DistributedDecision::FailedOpen(*failure).reason(),
+                failure.reason()
+            );
+        }
+        // Each decision is one distinct (outcome, reason) pair; indices are dense and ordered.
+        let decisions: Vec<_> = DistributedDecision::all().collect();
+        assert_eq!(decisions.len(), DISTRIBUTED_DECISIONS);
+        for (index, decision) in decisions.iter().enumerate() {
+            assert_eq!(decision.index(), index);
+        }
+        let pairs: std::collections::BTreeSet<_> = decisions
+            .iter()
+            .map(|d| (d.outcome().as_str(), d.reason().as_str()))
+            .collect();
+        assert_eq!(pairs.len(), DISTRIBUTED_DECISIONS);
+        assert_eq!(
+            DistributedDecision::Deadline.reason(),
+            DistributedReason::Deadline
+        );
+        assert_eq!(
+            DistributedDecision::Cancelled.reason(),
+            DistributedReason::None
+        );
+        assert_eq!(
+            DistributedDecision::Denied.reason(),
+            DistributedReason::None
+        );
+    }
+
+    // A gateway without FR-19 keeps its exposition: no family appears before a binding is
+    // active or anything is observed.
+    #[test]
+    fn fr19_families_are_absent_until_distributed_rate_limiting_is_used() {
+        let metrics = Metrics::new(1);
+        metrics.record_tenant_request("acme", 2);
+        let output = metrics.render_prometheus();
+        assert!(!output.contains("distributed_rate_limit"));
+        assert!(
+            !metrics
+                .render_prometheus_for_tenant("acme")
+                .contains("distributed")
+        );
+        metrics.set_distributed_policies(0);
+        metrics.set_distributed_connections(0, 0);
+        metrics.set_distributed_breaker_state(DistributedBreakerState::Closed);
+        assert!(
+            !metrics
+                .render_prometheus()
+                .contains("distributed_rate_limit")
+        );
+        metrics.set_distributed_policies(2);
+        let output = metrics.render_prometheus();
+        assert!(output.contains("\ndistributed_rate_limit_policies 2\n"));
+        assert!(output.contains(
+            "tenant_distributed_rate_limit_checks_total{tenant=\"acme\",outcome=\"allowed\"} 0"
+        ));
+    }
+
+    // Exit: fixed series counts under changing user inputs. Neither traffic, tenant names
+    // (including unsafe ones and raw keys), nor results change the number of global series;
+    // the tenant family stays within the tenant label cap plus `_overflow`.
+    #[test]
+    fn fr19_series_counts_are_fixed_under_changing_inputs() {
+        let metrics = Metrics::new(1);
+        metrics.set_tenant_label_cap(3);
+        metrics.set_distributed_policies(1);
+        let before = metrics.render_prometheus();
+        let global = fr19_samples(&before, "distributed_rate_limit_");
+        // 2 kinds x 24 (outcome, reason) pairs + stale + 15 histogram lines + in_flight
+        // + 2 connection states + 4 connect results + breaker + policies.
+        assert_eq!(global.len(), 2 * 24 + 1 + 15 + 1 + 2 + 4 + 1 + 1);
+
+        let hostile = [
+            "ferrum:rl:v1:prod:standalone:acme:route:orders",
+            "NOAUTH Authentication required.",
+            "a\"b",
+            "x\ny",
+            "",
+        ];
+        for round in 0..200 {
+            let tenant: Arc<str> = match round % 3 {
+                0 => Arc::from(format!("tenant-{round}")),
+                1 => Arc::from(hostile[round % hostile.len()]),
+                _ => Arc::from("acme"),
+            };
+            for kind in DistributedCheckKind::ALL {
+                for result in fr19_results() {
+                    metrics
+                        .begin_distributed_check(kind, Some(Arc::clone(&tenant)))
+                        .finish(result);
+                }
+                drop(metrics.begin_distributed_check(kind, None));
+            }
+            for result in DistributedConnectResult::ALL {
+                metrics.record_distributed_connect(result);
+            }
+            metrics.set_distributed_connections(round as u64, 2 * round as u64);
+            metrics.set_distributed_policies(round as u64 + 1);
+            metrics.set_distributed_breaker_state(DistributedBreakerState::HalfOpen);
+        }
+        let after = metrics.render_prometheus();
+        let global_after = fr19_samples(&after, "distributed_rate_limit_");
+        assert_eq!(global_after.len(), global.len());
+        // Same series (label sets) before and after; only values changed.
+        let series = |lines: &[&str]| {
+            lines
+                .iter()
+                .map(|line| line.rsplit_once(' ').unwrap().0.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(series(&global), series(&global_after));
+        // Every label value is from a closed set.
+        let closed: Vec<&str> = DistributedCheckKind::ALL
+            .iter()
+            .map(|k| k.as_str())
+            .chain(DistributedOutcome::ALL.iter().map(|o| o.as_str()))
+            .chain(DistributedReason::ALL.iter().map(|r| r.as_str()))
+            .chain(DistributedConnectResult::ALL.iter().map(|r| r.as_str()))
+            .chain(["idle", "busy"])
+            .chain(BOUNDS.iter().map(|(_, le)| *le))
+            .chain(["+Inf"])
+            .collect();
+        for line in &global_after {
+            for (name, value) in fr19_labels(line) {
+                assert!(
+                    closed.contains(&value),
+                    "open label {name}={value} in {line}"
+                );
+            }
+        }
+        // Tenant family: cap (3) tenants plus `_overflow`, six outcomes each.
+        let tenant_lines = fr19_samples(&after, "tenant_distributed_rate_limit_checks_total{");
+        assert_eq!(tenant_lines.len(), (3 + 1) * DistributedOutcome::ALL.len());
+        for line in &tenant_lines {
+            let labels = fr19_labels(line);
+            assert_eq!(labels.len(), 2, "{line}");
+            assert!(
+                DistributedOutcome::ALL
+                    .iter()
+                    .any(|o| o.as_str() == labels[1].1)
+            );
+        }
+        for forbidden in ["ferrum:rl", "NOAUTH", "a\"b", "x\ny", "tenant=\"\""] {
+            assert!(!after.contains(forbidden), "leaked {forbidden:?}");
+        }
+        // Raising the cap does not exceed the hard maximum of tenant labels.
+        metrics.set_tenant_label_cap(usize::MAX);
+        for index in 0..400 {
+            metrics
+                .begin_distributed_check(
+                    DistributedCheckKind::Tenant,
+                    Some(Arc::from(format!("t{index}"))),
+                )
+                .finish(DistributedCheckResult::Allowed { stale: false });
+        }
+        let many = metrics.render_prometheus();
+        assert_eq!(
+            fr19_samples(&many, "tenant_distributed_rate_limit_checks_total{").len(),
+            (MAX_TENANT_LABELS + 1) * DistributedOutcome::ALL.len()
+        );
+        assert_eq!(
+            fr19_samples(&many, "distributed_rate_limit_").len(),
+            global.len()
+        );
+    }
+
+    // Exit: exactly one terminal observation per check, the duration sample and the stale
+    // counter go with it, and `in_flight` is back to zero after every check.
+    #[test]
+    fn fr19_exactly_one_terminal_observation_per_check() {
+        let metrics = Metrics::new(1);
+        metrics.set_distributed_policies(1);
+        metrics.record_tenant_request("acme", 2);
+        let mut expected_stale = 0;
+        for (round, result) in fr19_results().into_iter().enumerate() {
+            let kind = DistributedCheckKind::ALL[round % 2];
+            let before = metrics.render_prometheus();
+            let check = metrics.begin_distributed_check(kind, Some(Arc::from("acme")));
+            assert_eq!(
+                fr19_value(
+                    &metrics.render_prometheus(),
+                    "distributed_rate_limit_in_flight"
+                ),
+                1
+            );
+            let decision = check.finish(result);
+            assert_eq!(decision, DistributedDecision::from(result));
+            let after = metrics.render_prometheus();
+            assert_eq!(fr19_checks(&after), fr19_checks(&before) + 1);
+            let series = format!(
+                "distributed_rate_limit_checks_total{{kind=\"{}\",outcome=\"{}\",reason=\"{}\"}}",
+                kind.as_str(),
+                decision.outcome().as_str(),
+                decision.reason().as_str()
+            );
+            assert_eq!(
+                fr19_value(&after, &series),
+                fr19_value(&before, &series) + 1
+            );
+            let tenant = format!(
+                "tenant_distributed_rate_limit_checks_total{{tenant=\"acme\",outcome=\"{}\"}}",
+                decision.outcome().as_str()
+            );
+            assert_eq!(
+                fr19_value(&after, &tenant),
+                fr19_value(&before, &tenant) + 1
+            );
+            assert_eq!(
+                fr19_value(
+                    &after,
+                    "distributed_rate_limit_check_duration_seconds_count"
+                ),
+                round as u64 + 1
+            );
+            if matches!(
+                result,
+                DistributedCheckResult::Allowed { stale: true }
+                    | DistributedCheckResult::Denied { stale: true }
+            ) {
+                expected_stale += 1;
+            }
+            assert_eq!(
+                fr19_value(&after, "distributed_rate_limit_stale_generation_total"),
+                expected_stale
+            );
+            assert_eq!(fr19_value(&after, "distributed_rate_limit_in_flight"), 0);
+        }
+        // The histogram counts every check once, the same as checks_total.
+        let output = metrics.render_prometheus();
+        assert_eq!(
+            fr19_value(
+                &output,
+                "distributed_rate_limit_check_duration_seconds_count"
+            ),
+            fr19_checks(&output)
+        );
+        assert_eq!(expected_stale, 2);
+    }
+
+    // Exit: zero in-flight after cancellation. A request future dropped while awaiting the
+    // store (client cancellation) records one `cancelled` observation and releases in_flight.
+    #[test]
+    fn fr19_dropped_future_records_cancelled_once_and_zero_in_flight() {
+        use std::{
+            future::{Future, pending},
+            pin::pin,
+            task::{Context, Waker},
+        };
+        let metrics = Metrics::new(1);
+        let request = {
+            let metrics = metrics.clone();
+            async move {
+                let check = metrics
+                    .begin_distributed_check(DistributedCheckKind::Route, Some("acme".into()));
+                pending::<()>().await;
+                check.finish(DistributedCheckResult::Allowed { stale: false })
+            }
+        };
+        {
+            let mut request = pin!(request);
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(request.as_mut().poll(&mut context).is_pending());
+            let waiting = metrics.render_prometheus();
+            assert_eq!(fr19_value(&waiting, "distributed_rate_limit_in_flight"), 1);
+            assert_eq!(
+                fr19_checks(&waiting),
+                0,
+                "no terminal observation while waiting"
+            );
+        } // the pinned future is dropped here
+        let output = metrics.render_prometheus();
+        assert_eq!(fr19_value(&output, "distributed_rate_limit_in_flight"), 0);
+        assert_eq!(fr19_checks(&output), 1);
+        assert_eq!(
+            fr19_value(
+                &output,
+                "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"cancelled\",reason=\"none\"}"
+            ),
+            1
+        );
+        assert_eq!(
+            fr19_value(
+                &output,
+                "tenant_distributed_rate_limit_checks_total{tenant=\"acme\",outcome=\"cancelled\"}"
+            ),
+            1
+        );
+        assert_eq!(
+            fr19_value(
+                &output,
+                "distributed_rate_limit_check_duration_seconds_count"
+            ),
+            1
+        );
+
+        // Many concurrent checks, half of them dropped: in_flight returns to zero and every
+        // check is counted exactly once.
+        let threads: Vec<_> = (0..8)
+            .map(|thread| {
+                let metrics = metrics.clone();
+                std::thread::spawn(move || {
+                    for index in 0..500 {
+                        let check =
+                            metrics.begin_distributed_check(DistributedCheckKind::Tenant, None);
+                        if (thread + index) % 2 == 0 {
+                            drop(check);
+                        } else {
+                            check.finish(DistributedCheckResult::Denied { stale: false });
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let output = metrics.render_prometheus();
+        assert_eq!(fr19_value(&output, "distributed_rate_limit_in_flight"), 0);
+        assert_eq!(fr19_checks(&output), 1 + 8 * 500);
+        assert_eq!(
+            fr19_value(
+                &output,
+                "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"cancelled\",reason=\"none\"}"
+            ),
+            2000
+        );
+    }
+
+    // Exit: no double counting. Distributed outcomes never touch the FR-13 counters
+    // `rate_limited_total{route}` and `policy_reject_total{reason}`, and those never touch
+    // the distributed families.
+    #[test]
+    fn fr19_distributed_checks_do_not_count_fr13_series() {
+        let metrics = Metrics::new(1);
+        for kind in DistributedCheckKind::ALL {
+            for result in fr19_results() {
+                metrics
+                    .begin_distributed_check(kind, Some("acme".into()))
+                    .finish(result);
+            }
+        }
+        let output = metrics.render_prometheus();
+        assert!(fr19_samples(&output, "rate_limited_total").is_empty());
+        assert!(fr19_samples(&output, "policy_reject_total").is_empty());
+        assert!(output.contains("tenant_rejected_total{tenant=\"acme\",reason=\"rate\"} 0"));
+        let checks = fr19_checks(&output);
+        metrics.record_rate_limited(Some("orders"));
+        metrics.record_policy_reject(PolicyRejectReason::Expired);
+        metrics.record_tenant_rejected("acme", TenantRejectReason::Rate);
+        let output = metrics.render_prometheus();
+        assert_eq!(fr19_checks(&output), checks);
+        assert!(output.contains("rate_limited_total{route=\"orders\"} 1\n"));
+        assert!(output.contains("policy_reject_total{reason=\"expired\"} 1\n"));
+    }
+
+    // The check histogram has the same buckets as `request_duration_seconds`.
+    #[test]
+    fn fr19_duration_histogram_uses_request_duration_buckets() {
+        let metrics = Metrics::new(1);
+        metrics.record_request(None, "GET", Some(200), Duration::ZERO);
+        metrics
+            .begin_distributed_check(DistributedCheckKind::Route, None)
+            .finish(DistributedCheckResult::Allowed { stale: false });
+        let output = metrics.render_prometheus();
+        let buckets = |name: &str| {
+            fr19_samples(&output, &format!("{name}_bucket{{"))
+                .iter()
+                .map(|line| fr19_labels(line))
+                .collect::<Vec<_>>()
+        };
+        let request = buckets("request_duration_seconds");
+        assert_eq!(request.len(), BOUNDS.len() + 1);
+        assert_eq!(
+            buckets("distributed_rate_limit_check_duration_seconds"),
+            request
+        );
+        assert!(
+            output.contains("# TYPE distributed_rate_limit_check_duration_seconds histogram\n")
+        );
+        assert!(
+            output
+                .contains("distributed_rate_limit_check_duration_seconds_bucket{le=\"+Inf\"} 1\n")
+        );
+    }
+
+    // Gauges and the connect counter render the design's values.
+    #[test]
+    fn fr19_connection_breaker_and_policy_gauges() {
+        let metrics = Metrics::new(1);
+        metrics.set_distributed_policies(3);
+        metrics.set_distributed_connections(5, 2);
+        metrics.record_distributed_connect(DistributedConnectResult::Ok);
+        metrics.record_distributed_connect(DistributedConnectResult::Tls);
+        metrics.record_distributed_connect(DistributedConnectResult::Tls);
+        for (state, value) in [
+            (DistributedBreakerState::Closed, 0),
+            (DistributedBreakerState::Open, 1),
+            (DistributedBreakerState::HalfOpen, 2),
+        ] {
+            metrics.set_distributed_breaker_state(state);
+            assert_eq!(
+                fr19_value(
+                    &metrics.render_prometheus(),
+                    "distributed_rate_limit_breaker_state"
+                ),
+                value
+            );
+        }
+        let output = metrics.render_prometheus();
+        for line in [
+            "distributed_rate_limit_policies 3",
+            "distributed_rate_limit_connections{state=\"idle\"} 5",
+            "distributed_rate_limit_connections{state=\"busy\"} 2",
+            "distributed_rate_limit_connects_total{result=\"ok\"} 1",
+            "distributed_rate_limit_connects_total{result=\"connect\"} 0",
+            "distributed_rate_limit_connects_total{result=\"tls\"} 2",
+            "distributed_rate_limit_connects_total{result=\"auth\"} 0",
+            "# TYPE distributed_rate_limit_checks_total counter",
+            "# TYPE distributed_rate_limit_in_flight gauge",
+            "# TYPE distributed_rate_limit_connects_total counter",
+            "# TYPE distributed_rate_limit_breaker_state gauge",
+        ] {
+            assert!(output.lines().any(|l| l == line), "missing {line}");
+        }
+    }
+
+    // A tenant's view holds only its own distributed series; platform-owned checks and other
+    // tenants' checks are invisible to it.
+    #[test]
+    fn fr19_tenant_view_holds_only_the_tenants_own_checks() {
+        let metrics = Metrics::new(1);
+        metrics
+            .begin_distributed_check(DistributedCheckKind::Tenant, Some("acme".into()))
+            .finish(DistributedCheckResult::Denied { stale: false });
+        metrics
+            .begin_distributed_check(DistributedCheckKind::Route, Some("globex".into()))
+            .finish(DistributedCheckResult::FailedClosed(
+                DistributedFailure::Busy,
+            ));
+        metrics
+            .begin_distributed_check(DistributedCheckKind::Route, None)
+            .finish(DistributedCheckResult::Allowed { stale: false });
+        let acme = metrics.render_prometheus_for_tenant("acme");
+        assert!(acme.contains(
+            "tenant_distributed_rate_limit_checks_total{tenant=\"acme\",outcome=\"denied\"} 1\n"
+        ));
+        assert!(acme.contains(
+            "tenant_distributed_rate_limit_checks_total{tenant=\"acme\",outcome=\"failed_closed\"} 0\n"
+        ));
+        assert!(!acme.contains("globex"));
+        // No global family (and so no reason, kind or backend state) in the tenant view.
+        assert!(fr19_samples(&acme, "distributed_rate_limit_").is_empty());
+        for line in acme.lines().filter(|l| !l.starts_with('#')) {
+            assert!(line.contains("tenant=\"acme\""), "foreign series {line}");
+        }
+        let global = metrics.render_prometheus();
+        assert!(global.contains(
+            "tenant_distributed_rate_limit_checks_total{tenant=\"globex\",outcome=\"failed_closed\"} 1\n"
+        ));
+        assert_eq!(fr19_checks(&global), 3);
     }
 }

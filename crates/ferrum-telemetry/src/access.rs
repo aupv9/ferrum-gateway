@@ -7,7 +7,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{Metrics, safe_id};
+use crate::{DistributedDecision, Metrics, safe_id};
 
 const LOG_QUEUE_CAPACITY: usize = 1024;
 /// How long the writer lets lines pile up behind the first one before it writes them together.
@@ -30,6 +30,9 @@ pub enum ErrorClass {
 }
 
 /// One gateway access event. Route and upstream refer to configured IDs.
+///
+/// The FR-19 distributed rate-limit decision is not a field of this struct (adding one would
+/// break the struct literals of its callers); pass it to [`AccessLogger::log_with_rate_limit`].
 pub struct AccessLog<'a> {
     pub request_id: u64,
     pub route: Option<&'a str>,
@@ -59,15 +62,24 @@ struct JsonLine<'a> {
     error_class: Option<ErrorClass>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tenant: Option<&'a str>,
+    /// Outcome label of the distributed rate-limit check; absent for unbound routes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_limit_distributed: Option<&'static str>,
+    /// Reason label of the distributed rate-limit check; absent for unbound routes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_limit_distributed_reason: Option<&'static str>,
 }
 
 impl AccessLog<'_> {
     /// Write one JSON line. The timestamp is Unix milliseconds.
     pub fn write_json_line(&self, mut writer: impl Write) -> io::Result<()> {
-        writer.write_all(&self.encode()?)
+        writer.write_all(&self.encode(None)?)
     }
 
-    fn encode(&self) -> io::Result<Vec<u8>> {
+    /// Encode one line. `distributed` is the decision of the route's distributed rate-limit
+    /// check; `None` (an unbound route) leaves the line exactly as before FR-19. Both fields
+    /// hold closed label values only (design section 6).
+    fn encode(&self, distributed: Option<DistributedDecision>) -> io::Result<Vec<u8>> {
         let record = JsonLine {
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -83,6 +95,8 @@ impl AccessLog<'_> {
             bytes: self.bytes,
             error_class: self.error_class,
             tenant: safe_id(self.tenant),
+            rate_limit_distributed: distributed.map(|d| d.outcome().as_str()),
+            rate_limit_distributed_reason: distributed.map(|d| d.reason().as_str()),
         };
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
@@ -161,8 +175,19 @@ impl AccessLogger {
 
     /// Enqueue an event, dropping and counting it when the queue is full or closed.
     pub fn log(&self, record: &AccessLog<'_>) {
+        self.log_with_rate_limit(record, None);
+    }
+
+    /// [`log`](Self::log) with the FR-19 fields `rate_limit_distributed` (the check's outcome)
+    /// and `rate_limit_distributed_reason`. Pass `None` for a route without a distributed
+    /// binding; both fields are then absent.
+    pub fn log_with_rate_limit(
+        &self,
+        record: &AccessLog<'_>,
+        distributed: Option<DistributedDecision>,
+    ) {
         if record
-            .encode()
+            .encode(distributed)
             .is_ok_and(|line| self.sender.try_send(line).is_ok())
         {
             return;
@@ -401,5 +426,153 @@ mod tests {
         let mut unsafe_line = Vec::new();
         tenant_event.write_json_line(&mut unsafe_line).unwrap();
         assert!(!String::from_utf8(unsafe_line).unwrap().contains("a\\nb"));
+    }
+
+    fn json(record: &AccessLog<'_>, distributed: Option<DistributedDecision>) -> serde_json::Value {
+        serde_json::from_slice(&record.encode(distributed).unwrap()).unwrap()
+    }
+
+    // FR-19: both fields are absent for an unbound route, so its line keeps the pre-FR-19
+    // key set; a bound route carries the closed outcome and reason labels.
+    #[test]
+    fn fr19_log_fields_absent_for_unbound_routes_and_closed_otherwise() {
+        let mut plain = Vec::new();
+        event().write_json_line(&mut plain).unwrap();
+        let plain: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        let unbound = json(&event(), None);
+        let keys = |value: &serde_json::Value| {
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&unbound), keys(&plain));
+        assert_eq!(
+            keys(&unbound),
+            [
+                "bytes",
+                "error_class",
+                "request_id",
+                "revision",
+                "route",
+                "status",
+                "timestamp",
+                "total_ms",
+                "upstream",
+                "upstream_ms"
+            ]
+        );
+        for decision in DistributedDecision::all().chain([DistributedDecision::Cancelled]) {
+            let line = json(&event(), Some(decision));
+            assert_eq!(line["rate_limit_distributed"], decision.outcome().as_str());
+            assert_eq!(
+                line["rate_limit_distributed_reason"],
+                decision.reason().as_str()
+            );
+            assert_eq!(keys(&line).len(), keys(&plain).len() + 2);
+        }
+        let failed = json(
+            &event(),
+            Some(DistributedDecision::FailedClosed(
+                crate::DistributedFailure::BreakerOpen,
+            )),
+        );
+        assert_eq!(failed["rate_limit_distributed"], "failed_closed");
+        assert_eq!(failed["rate_limit_distributed_reason"], "breaker_open");
+    }
+
+    // FR-19 exit: a synthetic canary credential, a raw bucket key and an arbitrary driver
+    // error string reach no metric, access-log line or span. The distributed API has no
+    // parameter that could carry them (enums only; see the `compile_fail` examples on
+    // `DistributedCheck`); here they are pushed through every string input that exists
+    // (tenant label, route, upstream, error class), every decision is recorded, and the
+    // rendered outputs are scanned.
+    #[test]
+    fn fr19_canary_credential_raw_key_and_driver_error_never_leak() {
+        use crate::{
+            DistributedBreakerState, DistributedCheckKind, DistributedCheckResult,
+            DistributedConnectResult, DistributedFailure, RequestSpanInfo, RequestTrace,
+        };
+        use std::{sync::Arc, time::SystemTime};
+
+        const CANARY: &str = "canary-credential-6b1f0c9e";
+        const RAW_KEY: &str = "ferrum:rl:v1:prod:standalone:platform:route:orders";
+        const DRIVER_ERROR: &str =
+            "WRONGPASS invalid username-password pair or user is disabled (canary-driver-err)";
+        let forbidden = [
+            CANARY,
+            "canary",
+            RAW_KEY,
+            "ferrum:rl",
+            "WRONGPASS",
+            "disabled",
+        ];
+        let assert_clean = |what: &str, text: &str| {
+            for needle in forbidden {
+                assert!(!text.contains(needle), "{what} leaked {needle:?}: {text}");
+            }
+        };
+
+        let metrics = Metrics::new(1);
+        metrics.set_distributed_policies(1);
+        for tenant in [RAW_KEY, DRIVER_ERROR, "acme"] {
+            for kind in DistributedCheckKind::ALL {
+                let tenant: Option<Arc<str>> = Some(Arc::from(tenant));
+                for failure in DistributedFailure::ALL {
+                    metrics
+                        .begin_distributed_check(kind, tenant.clone())
+                        .finish(DistributedCheckResult::FailedOpen(failure));
+                    metrics
+                        .begin_distributed_check(kind, tenant.clone())
+                        .finish(DistributedCheckResult::FailedClosed(failure));
+                }
+                for result in [
+                    DistributedCheckResult::Allowed { stale: true },
+                    DistributedCheckResult::Denied { stale: false },
+                    DistributedCheckResult::Deadline,
+                ] {
+                    metrics
+                        .begin_distributed_check(kind, tenant.clone())
+                        .finish(result);
+                }
+                drop(metrics.begin_distributed_check(kind, tenant));
+            }
+        }
+        for result in DistributedConnectResult::ALL {
+            metrics.record_distributed_connect(result);
+        }
+        metrics.set_distributed_connections(1, 1);
+        metrics.set_distributed_breaker_state(DistributedBreakerState::Open);
+        assert_clean("metrics", &metrics.render_prometheus());
+        for tenant in [RAW_KEY, DRIVER_ERROR, "acme", "_overflow"] {
+            assert_clean("tenant view", &metrics.render_prometheus_for_tenant(tenant));
+        }
+
+        for decision in DistributedDecision::all() {
+            let record = AccessLog {
+                route: Some(RAW_KEY),
+                upstream: Some(DRIVER_ERROR),
+                tenant: Some(RAW_KEY),
+                ..event()
+            };
+            let line = String::from_utf8(record.encode(Some(decision)).unwrap()).unwrap();
+            assert_clean("access log", &line);
+
+            let mut trace = RequestTrace::new(&[1; 32], None, true, SystemTime::now());
+            trace.set_distributed(decision);
+            let spans = trace.into_spans(&RequestSpanInfo {
+                route: Some(RAW_KEY),
+                upstream: Some(DRIVER_ERROR),
+                error_class: Some(DRIVER_ERROR),
+                method: "GET",
+                upstream_started_after: Some(Duration::ZERO),
+                upstream_duration: Some(Duration::ZERO),
+                ..RequestSpanInfo::default()
+            });
+            assert_eq!(spans.len(), 2);
+            assert_clean("spans", &format!("{spans:?}"));
+        }
     }
 }
