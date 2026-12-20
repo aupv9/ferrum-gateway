@@ -1,13 +1,14 @@
 //! FR-19 RL-01: distributed rate-limit fields, the one validator for both kinds (design section
-//! 2.2), backend file checks, the generation guard (section 8), tenant-slice rejection (section
-//! 2.3) and the activation guard that refuses every active limit until RL-05 (section 9).
+//! 2.2), backend file checks, the generation guard (section 8) and tenant-slice rejection (section
+//! 2.3). RL-05 replaced the RL-01 activation guard with the enforcement path: a valid entry is now
+//! accepted by every validation entry point and an invalid one refused by all of them (section 9).
 
 use std::{fs, path::Path};
 
 use ferrum_config::{
-    ConfigError, ConfigErrorKind, DISTRIBUTED_UNSUPPORTED, TlsAssets, check_generations,
-    collect_assets, load, load_with_assets, load_with_assets_limited, parse, read_backend_files,
-    revalidate_retained, tenancy::parse_slice, validate, validate_assets, validate_distributed,
+    ConfigError, ConfigErrorKind, TlsAssets, check_generations, collect_assets, load,
+    load_with_assets, load_with_assets_limited, parse, read_backend_files, revalidate_retained,
+    tenancy::parse_slice, validate, validate_assets, validate_distributed,
 };
 use ferrum_model::{
     Config, DistributedKind, DistributedRateLimit, FailureMode, MAX_DISTRIBUTED_RATE_LIMITS,
@@ -154,14 +155,6 @@ fn assert_rejected(config: &Config, field: &str, message: &str) {
     );
 }
 
-fn assert_guarded(result: Result<impl std::fmt::Debug, ConfigError>) {
-    let error = result.expect_err("the activation guard must refuse the config");
-    assert_eq!(error.kind(), ConfigErrorKind::Unsupported, "{error}");
-    assert_eq!(error.field(), "distributedRateLimits");
-    assert_eq!(error.message(), DISTRIBUTED_UNSUPPORTED);
-    assert!(error.to_string().contains("not supported by this build"));
-}
-
 // ---------------------------------------------------------------------------------------------
 // Backward compatibility
 // ---------------------------------------------------------------------------------------------
@@ -197,45 +190,93 @@ fn fr19_backend_without_entries_is_valid_and_activates_nothing() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Activation guard (design section 2.2 rule 6 and section 9)
+// Capability (design section 2.2 rule 6 and section 9): RL-05 enforces what validation accepts
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn fr19_activation_guard_refuses_valid_limits_on_every_validation_entry_point() {
-    // Route and tenant kinds both pass the validator ...
-    let route = with(base(), vec![limit("orders", &["orders", "orders-v2"])]);
-    validate_distributed(&route).unwrap();
-    let tenant = with(tenancy(), vec![tenant_limit("acme-total", "acme")]);
-    validate_distributed(&tenant).unwrap();
-    // ... and are refused, typed, by everything that accepts a config today.
-    for config in [&route, &tenant] {
-        assert_guarded(validate(config));
-        assert_guarded(collect_assets(config));
-        assert_guarded(revalidate_retained(config, &TlsAssets::default()));
-    }
-    let yaml = format!("{BASE}{BACKEND_YAML}{LIMITS_YAML}");
-    assert_guarded(parse(yaml.as_bytes()));
+/// Every entry point that accepts a configuration, in the order the binary, the admin API, the
+/// persisted state and the Kubernetes provider use them.
+fn entry_points(config: &Config, yaml: &str) -> Vec<(&'static str, Result<(), ConfigError>)> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ferrum.yaml");
-    fs::write(&path, &yaml).unwrap();
-    assert_guarded(load(&path));
-    assert_guarded(load_with_assets(&path));
-    // The Kubernetes provider's loader.
-    assert_guarded(load_with_assets_limited(&path, 8 * 1024 * 1024));
-    // Serialized (admin API, persisted state) JSON goes through the same validator.
-    let json = serde_json::to_vec(&route).unwrap();
-    assert_guarded(parse(&json));
+    fs::write(&path, yaml).unwrap();
+    let json = serde_json::to_vec(config).unwrap();
+    vec![
+        ("validate", validate(config)),
+        ("collect_assets", collect_assets(config).map(drop)),
+        (
+            "revalidate_retained",
+            revalidate_retained(config, &TlsAssets::default()).map(drop),
+        ),
+        ("parse", parse(yaml.as_bytes()).map(drop)),
+        ("load", load(&path).map(drop)),
+        ("load_with_assets", load_with_assets(&path).map(drop)),
+        // The Kubernetes provider's loader.
+        (
+            "load_with_assets_limited",
+            load_with_assets_limited(&path, 8 * 1024 * 1024).map(drop),
+        ),
+        // Serialized (admin API, persisted state) JSON goes through the same validator.
+        ("json", parse(&json).map(drop)),
+    ]
 }
 
 #[test]
-fn fr19_invalid_limits_report_their_field_before_the_guard() {
-    let yaml = format!(
-        "{BASE}{BACKEND_YAML}{}",
-        LIMITS_YAML.replace("burst: 200", "burst: 0")
+fn fr19_valid_limits_are_accepted_on_every_validation_entry_point() {
+    let route = with(base(), vec![limit("orders", &["orders", "orders-v2"])]);
+    let yaml = format!("{BASE}{BACKEND_YAML}{LIMITS_YAML}");
+    assert_eq!(
+        parse(yaml.as_bytes()).unwrap().distributed_rate_limits,
+        route.distributed_rate_limits
     );
-    let error = parse(yaml.as_bytes()).unwrap_err();
-    assert_eq!(error.kind(), ConfigErrorKind::Invalid);
-    assert_eq!(error.field(), "distributedRateLimits[0].burst");
+    for (name, result) in entry_points(&route, &yaml) {
+        result.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let tenant = with(tenancy(), vec![tenant_limit("acme-total", "acme")]);
+    validate(&tenant).unwrap();
+    collect_assets(&tenant).unwrap();
+    parse(&serde_json::to_vec(&tenant).unwrap()).unwrap();
+}
+
+#[test]
+fn fr19_invalid_limits_are_refused_on_every_validation_entry_point() {
+    let cases: [(&str, &str, &str, Edit<DistributedRateLimit>); 3] = [
+        (
+            "burst: 200",
+            "burst: 0",
+            "distributedRateLimits[0].burst",
+            Box::new(|l| l.burst = 0),
+        ),
+        (
+            "routes: [orders, orders-v2]",
+            "routes: [orders, legacy]",
+            "distributedRateLimits[0].routes[1]",
+            Box::new(|l| l.routes[1] = "legacy".into()),
+        ),
+        (
+            "routes: [orders, orders-v2]",
+            "routes: [orders, ghost]",
+            "distributedRateLimits[0].routes[1]",
+            Box::new(|l| l.routes[1] = "ghost".into()),
+        ),
+    ];
+    for (old, new, field, edit) in cases {
+        let yaml = format!("{BASE}{BACKEND_YAML}{}", LIMITS_YAML.replace(old, new));
+        let mut entry = limit("orders", &["orders", "orders-v2"]);
+        edit(&mut entry);
+        let config = with(base(), vec![entry]);
+        for (name, result) in entry_points(&config, &yaml) {
+            let error = result.expect_err(name);
+            assert_eq!(error.kind(), ConfigErrorKind::Invalid, "{name}: {error}");
+            assert_eq!(error.field(), field, "{name}: {error}");
+        }
+    }
+    // Limits without a backend are refused the same way.
+    let mut config = with(base(), vec![limit("orders", &["orders"])]);
+    config.rate_limit_backend = None;
+    assert_eq!(
+        validate(&config).unwrap_err().field(),
+        "distributedRateLimits"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -653,8 +694,8 @@ fn fr19_translator_fan_out_is_valid() {
         tenant_limit("budget/tenant", "globex"),
     ]);
     validate_distributed(&config).unwrap();
-    // It passes the full validator up to the activation guard.
-    assert_guarded(validate(&config));
+    // It passes the full validator (RL-05 enforces it).
+    validate(&config).unwrap();
 }
 
 #[test]

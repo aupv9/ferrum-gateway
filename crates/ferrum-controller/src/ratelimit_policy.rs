@@ -451,8 +451,20 @@ policies:
                 None => local,
             },
             listener: "p80".into(),
-            host: "a.example.com".into(),
-            upstream: if redirect { String::new() } else { "u".into() },
+            // Tenant `acme` claims `a.example.com` (`acme_tenancy`); platform routes stay
+            // outside the claim so the config is valid in delegated mode.
+            host: if tenant.is_some() {
+                "a.example.com"
+            } else {
+                "www.example.com"
+            }
+            .into(),
+            path_prefix: Some(format!("/{object}/r{rule}")),
+            upstream: match (redirect, tenant) {
+                (true, _) => String::new(),
+                (false, Some(t)) => format!("{t}/u"),
+                (false, None) => "u".into(),
+            },
             tenant: tenant.map(str::to_owned),
             redirect: redirect.then(|| RouteRedirect {
                 scheme: None,
@@ -465,12 +477,33 @@ policies:
         }
     }
 
+    /// A valid compiled config (listener `p80`, a dynamic upstream `u` or `<tenant>/u` per
+    /// owner), so the applied candidate passes the full validation the pods run (RL-05).
     pub(crate) fn config(routes: Vec<Route>, tenancy: Option<TenancyConfig>) -> Config {
+        let mut owners: Vec<Option<String>> = routes.iter().map(|r| r.tenant.clone()).collect();
+        owners.sort();
+        owners.dedup();
+        let upstreams = owners
+            .into_iter()
+            .map(|tenant| {
+                let id = tenant.as_ref().map_or("u".to_owned(), |t| format!("{t}/u"));
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "tenant": tenant,
+                    "dynamic": true, "endpoints": [],
+                }))
+                .expect("upstream")
+            })
+            .collect();
         Config {
             api_version: ferrum_model::API_VERSION.to_owned(),
-            listeners: Vec::new(),
+            listeners: vec![
+                serde_json::from_value(serde_json::json!(
+                    {"name": "p80", "bind": "0.0.0.0:80", "protocol": "http"}
+                ))
+                .expect("listener"),
+            ],
             routes,
-            upstreams: Vec::new(),
+            upstreams,
             limits: Limits::default(),
             admin: None,
             telemetry: None,

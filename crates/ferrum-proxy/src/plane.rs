@@ -16,6 +16,7 @@ use tokio::sync::{Semaphore, watch};
 use crate::{
     SetupError, Snapshot,
     budget::{Counters, Readiness},
+    distributed::{self, StoreFactory, Stores},
     health::ProbeTarget,
     operations::render_metrics,
     tenant::TenantSet,
@@ -70,6 +71,8 @@ pub(crate) struct PlaneInner {
     pub counters: Arc<Counters>,
     pub tls: TlsState,
     pub dedicated: Arc<crate::tenant_listener::TenantListeners>,
+    /// Starts the FR-19 client when a candidate's backend block changed.
+    pub stores: Arc<dyn StoreFactory>,
 }
 
 /// Cloneable handle that `ferrum_proxy::run` fills in once the data plane exists.
@@ -108,7 +111,9 @@ impl ProxyPlane {
     }
 
     /// Compile `config` without publishing it: catches changed listeners/limits and any
-    /// policy, JWKS or TLS asset problem before the admin API commits anything.
+    /// policy, JWKS or TLS asset problem before the admin API commits anything. For FR-19 it runs
+    /// the generation guard against the active snapshot, the capability check and the backend
+    /// file checks, and starts nothing.
     pub fn preflight(&self, config: &Config) -> Result<(), String> {
         self.preflight_with_assets(config, None)
     }
@@ -128,7 +133,8 @@ impl ProxyPlane {
             None => ferrum_config::collect_assets(config).map_err(|e| e.to_string())?,
         };
         let current = inner.revisions.current();
-        Snapshot::compile(config, &assets, Some(&current.value)).map_err(|e| e.to_string())?;
+        Snapshot::compile(config, &assets, Some(&current.value), Stores::Check)
+            .map_err(|e| e.to_string())?;
         TlsCandidate::compile(config, &assets)
             .map(drop)
             .map_err(|e| e.to_string())
@@ -181,11 +187,17 @@ impl ProxyPlane {
             None => ferrum_config::collect_assets(config).map_err(|e| e.to_string())?,
         };
         let current = inner.revisions.current();
-        // Everything fallible (routing snapshot and TLS contexts) is compiled before anything
-        // is published, so a failure leaves the old snapshot and old certificates active.
-        let candidate =
-            Snapshot::compile(config, &assets, Some(&current.value)).map_err(|e| e.to_string())?;
+        // Everything fallible (TLS contexts and routing snapshot) is compiled before anything
+        // is published, so a failure leaves the old snapshot and old certificates active. The
+        // snapshot is last: it may start a new FR-19 client, which a failure would just drop.
         let tls = TlsCandidate::compile(config, &assets).map_err(|e| e.to_string())?;
+        let candidate = Snapshot::compile(
+            config,
+            &assets,
+            Some(&current.value),
+            Stores::Start(inner.stores.as_ref()),
+        )
+        .map_err(|e| e.to_string())?;
         let targets = candidate.probe_targets();
         let stores = candidate.policies.stores.clone();
         let tenant_metrics = candidate.tenants.is_some();
@@ -193,11 +205,10 @@ impl ProxyPlane {
             .revisions
             .publish_at(revision, candidate)
             .map_err(|e| e.to_string())?;
-        inner
-            .revisions
-            .current()
-            .value
-            .publish_tenant_metrics(&inner.metrics);
+        let published = inner.revisions.current();
+        published.value.publish_tenant_metrics(&inner.metrics);
+        published.value.publish_distributed_metrics(&inner.metrics);
+        distributed::retire(&current.value.distributed, &published.value.distributed);
         let _ = tenant_metrics;
         // Infallible swap right after the routing snapshot is published.
         inner.tls.swap(tls, &inner.metrics);

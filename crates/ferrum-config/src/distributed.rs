@@ -6,10 +6,7 @@
 //! * [`read_backend_files`]: the file checks of `rateLimitBackend` (CA bundle, credentials), run
 //!   by [`crate::validate_assets`].
 //! * [`check_generations`]: the local generation fence between the active and a candidate
-//!   configuration, for the data plane's preflight (wired by RL-05).
-//! * [`reject_unsupported_distributed`]: the RL-01 activation guard. This build has no
-//!   enforcement path, so a configuration with an active distributed limit is refused on every
-//!   entry point instead of being accepted and skipped. RL-05 removes it.
+//!   configuration, run by the data plane's preflight (`ferrum_proxy`, RL-05) on every apply path.
 //! * [`TranslatedId`]: the frozen Kubernetes translator ID format (section 7.3).
 //!
 //! Errors name the field path only, never file contents.
@@ -668,23 +665,6 @@ pub fn check_generations(active: &Config, candidate: &Config) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Message of the RL-01 activation guard.
-pub const DISTRIBUTED_UNSUPPORTED: &str = "distributed rate limits are not supported by this build \
-     (FR-19 enforcement is not available yet); remove distributedRateLimits";
-
-/// RL-01 temporary activation guard (design section 2.2 rule 6 and section 9): this build has no
-/// enforcement path, so any configuration with a distributed limit is refused with a
-/// [`ConfigErrorKind::Unsupported`](crate::ConfigErrorKind::Unsupported) error, never accepted and
-/// skipped. A backend without entries activates nothing and is accepted (and validated).
-/// Run last by every validation entry point; RL-05 removes it with the enforcement path.
-pub fn reject_unsupported_distributed(config: &Config) -> Result<()> {
-    if config.distributed_rate_limits.is_empty() {
-        Ok(())
-    } else {
-        Err(ConfigError::unsupported(LIMITS, DISTRIBUTED_UNSUPPORTED))
-    }
 }
 
 #[cfg(test)]

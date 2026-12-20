@@ -2096,3 +2096,85 @@ fn fr17_tenant_cors_wildcard_origin_with_credentials_is_refused() {
         ["platform-health", "acme/anon", "acme/named"]
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// FR-19 (RL-05): platform distributed limits that name tenant routes (design section 8)
+// ---------------------------------------------------------------------------------------------
+
+fn with_distributed(fx: &mut Fx, routes: &[&str]) {
+    fx.base.rate_limit_backend = Some(
+        serde_json::from_value(serde_json::json!({
+            "realm": "prod-eu1",
+            "endpoint": "redis.internal.example:6380",
+            "caFile": "/etc/ferrum/redis/ca.crt",
+            "usernameFile": "/etc/ferrum/redis/username",
+            "passwordFile": "/etc/ferrum/redis/password",
+        }))
+        .unwrap(),
+    );
+    fx.base.distributed_rate_limits = serde_json::from_value(serde_json::json!([
+        {"id": "acme-orders", "owner": "acme", "routes": routes,
+         "requestsPerSecond": 1, "burst": 8, "generation": 1, "failureMode": "closed"},
+        {"id": "acme-total", "kind": "tenant", "owner": "globex",
+         "requestsPerSecond": 10, "burst": 20, "generation": 1, "failureMode": "open"},
+    ]))
+    .unwrap();
+}
+
+#[test]
+fn fr19_compose_drops_references_to_routes_the_tenant_no_longer_serves() {
+    let mut fx = Fx::new();
+    with_distributed(&mut fx, &["acme/orders", "acme/carts"]);
+    let both = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n  - {id: carts, listener: web, host: acme.example.com, pathPrefix: /carts, upstream: api}\n";
+    let composed = fx.compose(&acme_basic(both));
+    validate(&composed.config).unwrap();
+    assert_eq!(
+        composed.config.distributed_rate_limits[0].routes,
+        ["acme/orders", "acme/carts"]
+    );
+    // The tenant deletes one route: its reference goes, the other route stays bound. Strict
+    // (the tenant's own PUT) and lenient composition both succeed.
+    let one_route = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n";
+    for strict in [None, Some("acme")] {
+        let composed = fx.try_compose(&acme_basic(one_route), strict).unwrap();
+        validate(&composed.config).unwrap();
+        assert_eq!(
+            composed.config.distributed_rate_limits[0].routes,
+            ["acme/orders"]
+        );
+        assert_eq!(composed.config.distributed_rate_limits.len(), 2);
+    }
+    // An excluded route (here: a host the tenant does not own) is not served either.
+    let excluded_route = "  - {id: orders, listener: web, host: globex.example.com, pathPrefix: /orders, upstream: api}\n";
+    let composed = fx.compose(&acme_basic(excluded_route));
+    validate(&composed.config).unwrap();
+    assert_eq!(composed.config.distributed_rate_limits.len(), 1);
+    // No route left: the route entry is dropped; the tenant-kind entry is untouched.
+    let composed = fx.compose(&acme_basic(""));
+    validate(&composed.config).unwrap();
+    assert_eq!(composed.config.distributed_rate_limits.len(), 1);
+    assert_eq!(composed.config.distributed_rate_limits[0].id, "acme-total");
+}
+
+#[test]
+fn fr19_compose_keeps_platform_mistakes_and_forged_owners_invalid() {
+    let mut fx = Fx::new();
+    let orders = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n";
+    // A reference outside the owner's namespace is never pruned: owner mismatch or a missing
+    // route stays a platform error.
+    for routes in [
+        &["acme/orders", "platform-health"][..],
+        &["acme/orders", "globex/ghost"],
+    ] {
+        with_distributed(&mut fx, routes);
+        let error = match fx.try_compose(&acme_basic(orders), None) {
+            Err(ComposeError::Platform(error)) => error,
+            other => panic!("expected a platform error, got {other:?}"),
+        };
+        assert_eq!(
+            error.field(),
+            "distributedRateLimits[0].routes[1]",
+            "{error}"
+        );
+    }
+}

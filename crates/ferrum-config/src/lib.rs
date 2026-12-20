@@ -7,10 +7,10 @@ mod v02;
 mod v03;
 
 pub use distributed::{
-    BACKEND_PASSWORD_FORBIDDEN_MODE, BackendFiles, DISTRIBUTED_UNSUPPORTED, MAX_BACKEND_CA_BYTES,
+    BACKEND_PASSWORD_FORBIDDEN_MODE, BackendFiles, MAX_BACKEND_CA_BYTES,
     MAX_BACKEND_CA_CERTIFICATES, MAX_BACKEND_PASSWORD_BYTES, MAX_BACKEND_USERNAME_BYTES,
     MIN_BACKEND_PASSWORD_BYTES, TargetKind, TranslatedId, check_generations, read_backend_files,
-    reject_unsupported_distributed, validate_distributed,
+    validate_distributed,
 };
 pub use revision::{
     RecoveredState, Revision, RevisionError, RevisionManager, StateStore, StoreError,
@@ -61,9 +61,10 @@ pub struct ConfigError {
 pub enum ConfigErrorKind {
     /// The configuration is malformed or violates a rule.
     Invalid,
-    /// The configuration is valid but asks for a capability this build cannot enforce (for
-    /// example an FR-19 distributed rate limit before the enforcement path exists). It must be
-    /// refused like an invalid one, never accepted and skipped.
+    /// The configuration is valid but asks for a capability this build cannot enforce. It must be
+    /// refused like an invalid one, never accepted and skipped. No current rule produces it: the
+    /// RL-01 activation guard for FR-19 distributed rate limits was replaced by the enforcement
+    /// path (RL-05).
     Unsupported,
 }
 
@@ -73,13 +74,6 @@ impl ConfigError {
             field: field.into(),
             message: message.into(),
             kind: ConfigErrorKind::Invalid,
-        }
-    }
-
-    fn unsupported(field: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            kind: ConfigErrorKind::Unsupported,
-            ..Self::new(field, message)
         }
     }
 
@@ -451,9 +445,7 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
     if config.tenancy.is_some() {
         tenancy::verify_composed(config, &[])?;
     }
-    distributed::validate_distributed(config)?;
-    // Last, so an invalid entry reports its own field first. RL-05 removes the guard.
-    distributed::reject_unsupported_distributed(config)
+    distributed::validate_distributed(config)
 }
 
 fn validate_limits(config: &Config) -> Result<(), ConfigError> {

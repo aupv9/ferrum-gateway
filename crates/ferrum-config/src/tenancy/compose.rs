@@ -424,6 +424,7 @@ fn build(
         }
     }
 
+    prune_distributed(&mut config);
     let statuses = states.into_iter().map(|(k, s)| (k, s.comp)).collect();
     Ok(Built {
         config,
@@ -432,6 +433,35 @@ fn build(
         upstreams: upstreams_owner,
         certs: certs_owner,
     })
+}
+
+/// FR-19 (RL-05, design section 8): a platform `distributedRateLimits` entry owned by a tenant
+/// names that tenant's routes by their composed IDs (`<tenant>/<route>`). A route of the owner that
+/// the composition does not contain (removed from the slice, or excluded) is not served, so it
+/// needs no check: its reference is dropped, and an entry left without routes is dropped. A tenant
+/// therefore can neither be blocked from deleting its own route nor make the platform composition
+/// fail. Platform-owned entries, tenant-kind entries and references outside the owner's namespace
+/// are left alone, so a platform typo or a forged owner still fails validation.
+fn prune_distributed(config: &mut Config) {
+    if config.distributed_rate_limits.is_empty() {
+        return;
+    }
+    let composed: BTreeSet<String> = config.routes.iter().map(|r| r.id.clone()).collect();
+    config.distributed_rate_limits.retain_mut(|limit| {
+        let Some(owner) = limit.owner.as_deref() else {
+            return true;
+        };
+        if limit.kind != ferrum_model::DistributedKind::Route || limit.routes.is_empty() {
+            return true;
+        }
+        limit.routes.retain(|id| {
+            let own = id
+                .strip_prefix(owner)
+                .is_some_and(|rest| rest.starts_with('/'));
+            !own || composed.contains(id)
+        });
+        !limit.routes.is_empty()
+    });
 }
 
 fn check_id(id: &str, seen: &mut BTreeSet<String>, field: &str) -> Result<(), Violation> {

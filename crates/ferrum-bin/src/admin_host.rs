@@ -193,6 +193,10 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         let recovered = (*view.config).clone();
         let assets = collect_assets(&recovered)
             .map_err(|e| format!("recovered configuration is not servable: {e}"))?;
+        // FR-19: the same capability check as `ferrum check` and every apply path; the data plane
+        // then reads the backend files and starts the client when it compiles this revision.
+        ferrum_proxy::check_distributed(&recovered)
+            .map_err(|e| format!("recovered configuration is not servable: {e}"))?;
         service.remember_assets(view.revision, assets.clone());
         (recovered, assets)
     };

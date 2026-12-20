@@ -13,7 +13,7 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::{env, path::Path, process::ExitCode};
 
-const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum version\n  ferrum [--help | --version]\n\n`run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and\nreports ACK/NACK into the status ConfigMap; it excludes a config path.\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material) exactly as `run` does before serving.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error.";
+const HELP: &str = "Ferrum Gateway\n\nUsage:\n  ferrum check [--deep] <config.yaml>\n  ferrum run <config.yaml>\n  ferrum version\n  ferrum [--help | --version]\n\n`run --kubernetes-secret` (build feature `kubernetes`) boots from a Kubernetes config Secret, watches it, and\nreports ACK/NACK into the status ConfigMap; it excludes a config path.\n\n`check` validates the schema and cross-references without reading secrets;\n`check --deep` also validates referenced files (JWKS, HMAC and admin token files,\nadmin mTLS material, rate-limit backend CA and credentials) exactly as `run` does before\nserving. Neither connects to the rate-limit backend.\n\nExit codes: 0 success, 1 invalid config or startup failure, 2 usage error.";
 
 /// Soft fd limit this process aims for; the hard limit caps it.
 const NOFILE_TARGET: u64 = 1_048_576;
@@ -113,6 +113,12 @@ fn check(path: &Path, deep: bool) -> ExitCode {
             "{}: admin.persistenceDir: required when a tenancy section is configured",
             path.display()
         );
+        return ExitCode::FAILURE;
+    }
+    // FR-19: the same capability check boot, reload, the admin API and the Kubernetes provider
+    // run (client settings, bucket identities, route bindings). Never connects to Redis.
+    if let Err(error) = ferrum_proxy::check_distributed(&config) {
+        eprintln!("{}: {error}", path.display());
         return ExitCode::FAILURE;
     }
     if deep && let Err(error) = ferrum_config::validate_assets(&config) {

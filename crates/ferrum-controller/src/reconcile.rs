@@ -1619,9 +1619,9 @@ fn secret_fits(
 ///
 /// `readiness` is asked only when something would be emitted (it may read the pods); `Pending`
 /// publishes the config without the entries. Inner `Err`: the candidate is invalid
-/// (`validate_distributed`) or no longer fits the Secret once the entries are added; every target
-/// present on the Gateway is then `invalid` and the caller keeps the last good revision. The
-/// second value is true when targets are `pending`.
+/// (`validate::validate_config`) or no longer fits the Secret once the entries are added; every
+/// target present on the Gateway is then `invalid` and the caller keeps the last good revision.
+/// The second value is true when targets are `pending`.
 fn rate_limited_config(
     metrics: &Metrics,
     gw: &ObjectKey,
@@ -1656,12 +1656,10 @@ fn rate_limited_config(
         return Ok(Err(format!("distributed rate limits: {e}")));
     }
     if !config.distributed_rate_limits.is_empty() {
-        // RL-05: `validate::validate_config` (the pods' `ferrum_config::validate`) still ends with
-        // the RL-01 activation guard, which refuses every config with entries. Route selection
-        // above was validated without the entries; here only the entries are checked, on the
-        // whole applied candidate. When RL-05 removes the guard, replace this call with
-        // `validate::validate_config(&config)` so the published candidate gets the full check.
-        if let Err(inv) = validate::validate_distributed(&config) {
+        // Route selection above was validated without the entries; the applied candidate gets
+        // the full check the pods run (`ferrum_config::validate`, which includes
+        // `validate_distributed`; RL-05 removed the RL-01 activation guard).
+        if let Err(inv) = validate::validate_config(&config) {
             return refuse(
                 &mut limits,
                 format!("distributed rate limits: {}", inv.message),
@@ -1873,7 +1871,7 @@ mod tests {
         /// FR-19: an extra asset (size-cap tests).
         asset: Option<Vec<u8>>,
         /// FR-19: the fake rate-limit translator binds every compiled route to target 0 (a
-        /// translator bug that `validate_distributed` must catch).
+        /// translator bug that the full validation of the candidate must catch).
         rl_misbind: bool,
     }
 
@@ -4602,8 +4600,8 @@ policies: []
         echo(&mut h);
         assert_eq!(secret_rev(&h), Some(1));
         let good = published_rl(&h);
-        // a translator bug binds a route of another object to the target: validate_distributed
-        // refuses the candidate, nothing is written
+        // a translator bug binds a route of another object to the target: the full validation
+        // of the candidate refuses it, nothing is written
         set_plan(&h, |p| {
             p.rl_misbind = true;
             p.ep = 9;

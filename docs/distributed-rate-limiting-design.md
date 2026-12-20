@@ -196,7 +196,7 @@ The order below is the order of `Gateway::request_filter` in `crates/ferrum-prox
 | 7 | `RoutePolicy::enforce`: pre-auth limiter, JWT, FR-13 route `rateLimit` | 429 / 401 / 403 | 0 |
 | 8 | Redirect answered locally (redirect routes cannot be bound, rule 2.2-3) | 3xx | 0 |
 | 9 | Backend pick, empty dynamic upstream | 500 / 503 | 0 |
-| **10** | **Distributed check *(proposed)*** | 429 / 503 / 504 | **1** |
+| **10** | **Distributed check** *(RL-05)* | 429 / 503 / 504 | **1** |
 | 11 | Mirror sampling (copies are never debited) | — | 0 |
 | 12 | `upstream_peer`, retries, streaming, `logging` | — | 0 |
 
@@ -225,6 +225,21 @@ Rules:
 - **Client cancellation** while waiting (Pingora drops the request future): the request has no
   status (F-035 `cancelled`), the check is observed once as `cancelled`, and whether the debit
   happened depends on whether the command already reached Redis. It is never retried.
+- **Implemented details (RL-05)** (`crates/ferrum-proxy/src/distributed.rs`, step 10 of
+  `request_filter`):
+  - The check runs after the empty-dynamic-upstream 503 and before mirror sampling; every early
+    exit above it, including a CORS preflight and a tenant route answered by a redirect (a
+    `kind: tenant` entry covers all of the tenant's routes), makes no call.
+  - An `allowed` reply that arrives after the route deadline ended answers 504 and is observed as
+    `deadline` (the token stays spent); a `timeout` of a budget the route deadline clipped is
+    `deadline` too. Deadline already elapsed before the call: 504, `deadline`, no call.
+  - Pingora does not drop an HTTP/1 request future while `request_filter` awaits, so a client that
+    disconnects during the check normally sees the check finish (one call, observed with the store's
+    answer; the request then logs `cancelled`). `cancelled` is observed when the future itself is
+    dropped.
+  - The 429 is the FR-13 policy response (`Retry-After` from the reply); the fail-closed 503 is the
+    standard error response plus `Retry-After`. The access log carries `rate_limit_distributed` and
+    `rate_limit_distributed_reason`; the server span carries the same decision.
 
 ## 4. Redis transaction
 
@@ -419,6 +434,10 @@ Precedence of the response: **429** (a definitive denial) > **504** (route deadl
   exponential backoff 100 ms → 5 s after failures, `connectTimeoutMs` each. A connect started by a
   check that times out finishes in the background and warms the pool.
 - Readiness and liveness never depend on Redis.
+- **Implemented details (RL-05)**: `resolve` in `crates/ferrum-proxy/src/distributed.rs` maps a
+  store answer to the response. The 429, 504 and 503 of step 10 are answered before any upstream
+  attempt, so they are neutral for the upstream breaker, endpoint health and the retry budget
+  (tested: repeated fail-closed 503s leave a breaker with threshold 2 closed).
 
 ## 6. Metrics, access log and traces
 
@@ -649,6 +668,31 @@ Implemented in `crates/ferrum-controller/src/{config,main,reconcile,provision,va
   `burst / rate + 1` s). Re-adding within the TTL continues from the stored state (generation rules apply).
 - Shutdown: the client stops taking checks once admission closes, in-flight checks finish within
   their budget, then connections close (bounded, inside `FERRUM_SHUTDOWN_GRACE_MS`).
+- **Implemented details (RL-05)**:
+  - Capability check `ferrum_proxy::check_distributed` (pure): the client settings RL-03 accepts,
+    one bucket identity per entry, the routes each entry binds, every route at most once. `ferrum
+    check` runs it; `check --deep` also reads the backend files. Every snapshot compile runs it
+    plus the backend file checks: boot, recovered admin state (also checked explicitly in
+    `admin_host`), SIGHUP, admin validate/apply/rollback and tenant publishes (all through
+    `ProxyPlane::preflight` and `install`), and the Kubernetes provider (which also runs it in
+    `load_dir`, NACK `invalid-config`). The generation guard runs in every compile that has an
+    active snapshot (preflight, install, SIGHUP, rollback); boot and recovered state have none, so
+    the script's `stale` rule is the fence there.
+  - A preflight never starts a client. Install and SIGHUP start one only when the backend has at
+    least one entry and its fingerprint changed (every field of the block plus a SHA-256 over the
+    CA certificates and the credential bytes, kept in memory only); otherwise the running client
+    is reused, so an unrelated reload resets nothing. After the new snapshot is published the old
+    client stops feeding the connection and breaker gauges at once and is closed after
+    `timeoutMs + 5 ms + 1 s` (no request pinned to the old snapshot can still be checking), its
+    close bounded by the client's 1 s drain. A candidate that fails after starting a client drops
+    it. A backend without entries starts nothing.
+  - Shutdown closes the active client after Pingora's server loop returns (requests drained).
+  - `distributed_rate_limit_policies` is the number of entries in the active snapshot.
+  - Tenant composition (decision of RL-05 on the RL-01 note): composing drops a tenant-owned
+    entry's references to that tenant's routes the composition left out (for example a slice
+    that removed a route), and drops the entry when none remain, so a tenant publish cannot make
+    the platform's configuration invalid. Platform-owned entries and references outside the
+    owner's namespace are not pruned and still fail validation.
 
 ## 9. Mixed generations and upgrade
 
@@ -738,7 +782,8 @@ this document stays pending until its owner lands it.
   `DistributedKind::as_str()`: the single source of the identity defaults. Rust types follow
   section 2.2 (`u8` percentages, `usize` `maxConnections`, `u32` generation with `0` rejected by
   validation). `kind: route` is not serialized (default).
-- `ferrum-config`: validation rules 2.2 (one function for both kinds), the activation guard,
+- `ferrum-config`: validation rules 2.2 (one function for both kinds), the activation guard
+  (removed by RL-05, see below),
   `passwordFile` mode rule, generation guard helper used by preflight (RL-05 wires it).
   **(RL-01)** Names: `validate_distributed(&Config)` (pure, run by `validate`);
   `read_backend_files(&RateLimitBackend) -> BackendFiles` (CA, username, password; run by
@@ -747,6 +792,10 @@ this document stays pending until its owner lands it.
   `reject_unsupported_distributed(&Config)`, run last by every validation entry point, returns a
   `ConfigError` whose new `kind()` is `ConfigErrorKind::Unsupported` (message
   `DISTRIBUTED_UNSUPPORTED`); `TranslatedId` / `TargetKind` parse and print the section 7.3 IDs.
+  **(RL-05)** `reject_unsupported_distributed` and `DISTRIBUTED_UNSUPPORTED` are removed; every
+  validation entry point now ends with `validate_distributed`. `ConfigErrorKind::Unsupported`
+  stays (no rule produces it). The controller's `RL-05:` call sites run the full
+  `validate::validate_config` on the applied candidate.
   Rule refinements: a backend whose `gateway` is `<namespace>/<name>` (the translator's form; the
   name part may be a DNS subdomain) requires every `id` to be a `TranslatedId` whose shape matches
   `kind`, the same translated `id` under two owners is `conflicting id`, and every route of a

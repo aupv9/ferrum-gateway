@@ -392,7 +392,7 @@ impl pingora::services::background::BackgroundService for JwksService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ferrum_model::{JwtAuth, RateLimit, RateLimitKey};
 
@@ -460,7 +460,7 @@ mod tests {
         out
     }
 
-    fn hs256(secret: &[u8], sub: &str) -> String {
+    pub(crate) fn hs256(secret: &[u8], sub: &str) -> String {
         use pingora::tls::hash::{MessageDigest, hash};
         let header = b64url(br#"{"alg":"HS256","typ":"JWT"}"#);
         let claims = format!(

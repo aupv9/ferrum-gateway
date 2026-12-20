@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::*;
-use ferrum_config::{ConfigErrorKind, TargetKind};
+use ferrum_config::TargetKind;
 use ferrum_gwapi::grpc::{self, GRPCRoute};
 use ferrum_gwapi::{
     ClusterView, GatewayLimits, GatewayOutcome, ObjectKey, Options, PolicyBackend, PolicyBinding,
@@ -355,11 +355,10 @@ fn fr19_one_identity_per_target_across_rules_methods_hosts_and_listeners() {
         backend.password_file,
         Path::new("/etc/ferrum/ratelimit-backend/password")
     );
-    // The candidate is what the data plane validates; the full validator refuses it in this
-    // build (RL-01 activation guard) as unsupported, never as accepted-and-skipped.
+    // The candidate is what the data plane validates: the full validator accepts it (RL-05
+    // enforces what validation accepts; the RL-01 activation guard is gone).
     ferrum_config::validate_distributed(&config).expect("valid distributed fields");
-    let err = ferrum_config::validate(&config).expect_err("activation guard");
-    assert_eq!(err.kind(), ConfigErrorKind::Unsupported, "{err}");
+    ferrum_config::validate(&config).expect("the full validator accepts the candidate");
     // The unmatched target produces nothing on any Gateway.
     assert_eq!(r.state("ghost/httproute/shop/ghost"), None);
     assert_eq!(r.limits.count(TargetState::Active), 2);

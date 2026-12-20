@@ -3,6 +3,7 @@
 mod balance;
 mod budget;
 mod cors;
+mod distributed;
 mod health;
 mod killable;
 mod mirror;
@@ -37,8 +38,9 @@ use ferrum_model::{Config, Limits, ListenerProtocol, Upstream, UpstreamProtocol}
 use ferrum_policy::PolicyOutcome;
 use ferrum_router::{RequestView, RouteIndex, normalize_authority, normalize_path};
 use ferrum_telemetry::{
-    AccessLog, AccessLogger, ActiveRequest, ErrorClass, Metrics, PolicyRejectReason,
-    RequestSpanInfo, RequestTrace, RetryBudgetResult, TenantRejectReason, Tracer, TracingConfig,
+    AccessLog, AccessLogger, ActiveRequest, DistributedCheckResult, DistributedDecision,
+    ErrorClass, Metrics, PolicyRejectReason, RequestSpanInfo, RequestTrace, RetryBudgetResult,
+    TenantRejectReason, Tracer, TracingConfig,
 };
 use ferrum_upstream::WeightedPool;
 use pingora::{
@@ -59,6 +61,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use balance::{Pick, PickError, Selector};
 use budget::{AbortOnDrop, ConnRequest, Counters, Options, Readiness, Registry, watchdog};
 use cors::Cors;
+use distributed::{Distributed, DistributedBinding, Gate, RouteTime, Stores};
 use health::{HealthService, ProbeTarget};
 use mirror::{MirrorHub, MirrorTarget, Pending};
 use operations::{DrainSignal, Operations, metrics_address};
@@ -90,6 +93,8 @@ struct Snapshot {
     policies: Policies,
     /// Present only in delegated mode (`config.tenancy`).
     tenants: Option<TenantSet>,
+    /// FR-19 bindings and the shared client (empty without `rateLimitBackend`).
+    distributed: Distributed,
 }
 
 impl Snapshot {
@@ -97,8 +102,13 @@ impl Snapshot {
         config: &Config,
         assets: &TlsAssets,
         previous: Option<&Self>,
+        stores: Stores<'_>,
     ) -> std::result::Result<Self, SetupError> {
         let routes = RouteIndex::compile(&config.routes)?;
+        // First: the generation guard and the capability check refuse a candidate before any
+        // other state is compiled.
+        let distributed =
+            Distributed::compile(config, previous.map(|state| &state.distributed), stores)?;
         let tenants = config
             .tenancy
             .as_ref()
@@ -141,9 +151,10 @@ impl Snapshot {
                         .ok_or_else(|| format!("route {} names an unknown tenant", route.id))?,
                 ),
             };
+            let binding = distributed.routes.get(&route.id).cloned();
             runtimes.insert(
                 route.id.clone(),
-                Arc::new(RouteRuntime::compile_for(route, tenant)?),
+                Arc::new(RouteRuntime::compile_for(route, tenant, binding)?),
             );
         }
         Ok(Self {
@@ -153,7 +164,13 @@ impl Snapshot {
             limits: config.limits.clone(),
             policies,
             tenants,
+            distributed,
         })
+    }
+
+    /// Publish the FR-19 bindings gauge for this snapshot.
+    fn publish_distributed_metrics(&self, metrics: &Metrics) {
+        metrics.set_distributed_policies(self.distributed.policies as u64);
     }
 
     /// Tenant that owns `pool` (by its compiled tag), when delegated mode is on. Platform-owned
@@ -507,6 +524,9 @@ struct RequestContext {
     _tenant_pool_permit: Option<OwnedSemaphorePermit>,
     _tenant_permit: Option<OwnedSemaphorePermit>,
     _tenant_ws_permit: Option<OwnedSemaphorePermit>,
+    /// FR-19: the decision of the route's distributed check (`Cancelled` while it is awaited);
+    /// `None` for an unbound route or a request that ended before the check.
+    distributed: Option<DistributedDecision>,
     _active: ActiveRequest,
 }
 
@@ -545,6 +565,7 @@ impl RequestContext {
             _tenant_pool_permit: None,
             _tenant_permit: None,
             _tenant_ws_permit: None,
+            distributed: None,
             _active: metrics.begin_request(),
         }
     }
@@ -564,6 +585,28 @@ impl RequestContext {
             .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| Error::explain(HTTPStatus(504), "route deadline elapsed"))
+    }
+
+    /// What is left of the end-to-end deadline (none on an idle-bounded request).
+    fn route_time(&self) -> RouteTime {
+        if self.idle.is_some() {
+            return RouteTime::Unbounded;
+        }
+        match self.deadline {
+            None => RouteTime::Unbounded,
+            Some(deadline) => deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .map_or(RouteTime::Elapsed, RouteTime::Left),
+        }
+    }
+
+    /// Record the distributed decision for the access log and the server span.
+    fn set_distributed(&mut self, decision: DistributedDecision) {
+        self.distributed = Some(decision);
+        if let Some(trace) = self.trace.as_mut() {
+            trace.set_distributed(decision);
+        }
     }
 
     /// Extra attempts the route allows after the first (default one, `route.retry` raises it).
@@ -669,6 +712,33 @@ impl Gateway {
         if let Some(upstream) = ctx.upstream() {
             self.publish_breaker(&upstream.settings.id, &upstream.selector);
         }
+    }
+
+    /// FR-19 step 10 (design sections 3 and 5): exactly one check for an eligible primary
+    /// request. The route deadline is checked before the await (elapsed: 504, no check) and
+    /// after it. The metrics guard lives across the await, so a dropped request future (client
+    /// cancellation) is observed once as `cancelled`. Never touches endpoint health, upstream
+    /// breakers or the retry budget.
+    async fn check_distributed(
+        &self,
+        binding: &DistributedBinding,
+        ctx: &mut RequestContext,
+    ) -> Gate {
+        let check = self
+            .metrics
+            .begin_distributed_check(binding.kind(), binding.tenant());
+        let Some((budget, clipped)) = binding.budget(ctx.route_time()) else {
+            let decision = check.finish(DistributedCheckResult::Deadline);
+            ctx.set_distributed(decision);
+            return Gate::Deadline;
+        };
+        ctx.set_distributed(DistributedDecision::Cancelled);
+        let result = binding.check(budget).await;
+        let elapsed = ctx.route_time() == RouteTime::Elapsed;
+        let (gate, result) = distributed::resolve(result, binding.failure_mode(), clipped, elapsed);
+        let decision = check.finish(result);
+        ctx.set_distributed(decision);
+        gate
     }
 
     /// Replace the request's watchdog with one for `deadline`.
@@ -969,6 +1039,17 @@ impl ProxyHttp for Gateway {
         {
             // Dynamic upstream without ready endpoints.
             return reject(session, 503).await;
+        }
+        // FR-19 distributed check: after every local phase, before mirrors and the upstream.
+        if let Some(binding) = runtime.distributed.clone() {
+            match self.check_distributed(&binding, ctx).await {
+                Gate::Continue => {}
+                Gate::Deny(outcome) => return reject_policy(session, &outcome).await,
+                Gate::Deadline => return reject(session, 504).await,
+                Gate::Unavailable { retry_after_secs } => {
+                    return reject_unavailable(session, retry_after_secs).await;
+                }
+            }
         }
         // RequestMirror: sample once per request and mirror. Upgrades are never mirrored.
         if !runtime.mirrors.is_empty() && !ctx.websocket {
@@ -1398,18 +1479,21 @@ impl ProxyHttp for Gateway {
                 },
             );
         }
-        self.access_logger.log(&AccessLog {
-            request_id: ctx.id,
-            route: ctx.route.as_deref(),
-            revision: ctx.snapshot.revision,
-            upstream: ctx.upstream.as_deref(),
-            status,
-            total: elapsed,
-            upstream_time: ctx.upstream_started.map(|started| started.elapsed()),
-            bytes: session.body_bytes_sent() as u64,
-            error_class,
-            tenant,
-        });
+        self.access_logger.log_with_rate_limit(
+            &AccessLog {
+                request_id: ctx.id,
+                route: ctx.route.as_deref(),
+                revision: ctx.snapshot.revision,
+                upstream: ctx.upstream.as_deref(),
+                status,
+                total: elapsed,
+                upstream_time: ctx.upstream_started.map(|started| started.elapsed()),
+                bytes: session.body_bytes_sent() as u64,
+                error_class,
+                tenant,
+            },
+            ctx.distributed,
+        );
     }
 }
 
@@ -1615,6 +1699,18 @@ fn rewrite_request(
     Ok(())
 }
 
+/// FR-19 fail-closed answer: the standard 503 with `Retry-After`.
+async fn reject_unavailable(session: &mut Session, retry_after_secs: u64) -> Result<bool> {
+    let mut response = pingora::protocols::http::ServerSession::generate_error(503);
+    response.insert_header("retry-after", retry_after_secs.to_string())?;
+    session.set_keepalive(None);
+    session
+        .as_downstream_mut()
+        .write_error_response(response, Bytes::new())
+        .await?;
+    Ok(true)
+}
+
 async fn reject(session: &mut Session, status: u16) -> Result<bool> {
     session.set_keepalive(None);
     session.respond_error(status).await?;
@@ -1673,12 +1769,30 @@ pub fn run(
     path: &Path,
     extras: Extras,
 ) -> std::result::Result<(), SetupError> {
+    // One client per process and backend, shared by every listener (design section 11).
+    run_with(config, assets, path, extras, |metrics| {
+        Arc::new(distributed::RedisFactory {
+            metrics: metrics.clone(),
+        })
+    })
+}
+
+/// [`run`] with the FR-19 client factory injected (tests count checks with a fake store).
+pub(crate) fn run_with(
+    config: Config,
+    assets: TlsAssets,
+    path: &Path,
+    extras: Extras,
+    factory: impl FnOnce(&Metrics) -> Arc<dyn distributed::StoreFactory>,
+) -> std::result::Result<(), SetupError> {
     let operations_address = metrics_address()?;
     let options = Options::from_env()?;
     let counters = Arc::new(Counters::default());
     let readiness = Arc::new(Readiness::new(config.listeners.len()));
     let handshakes = Arc::new(Semaphore::new(config.limits.max_connections.clamp(1, 256)));
-    let snapshot = Snapshot::compile(&config, &assets, None)?;
+    let metrics = Metrics::new(extras.plane.start_revision());
+    let stores = factory(&metrics);
+    let snapshot = Snapshot::compile(&config, &assets, None, Stores::Start(stores.as_ref()))?;
     let tls_state = TlsCandidate::compile(&config, &assets)?.into_state();
     let (probe_tx, probe_rx) = watch::channel(snapshot.probe_targets());
     let (stores_tx, stores_rx) = watch::channel(snapshot.policies.stores.clone());
@@ -1686,8 +1800,8 @@ pub fn run(
     let permits = Arc::new(Semaphore::new(config.limits.max_in_flight));
     let connections = Arc::new(Semaphore::new(config.limits.max_connections));
     let dedicated = Arc::new(tenant_listener::TenantListeners::from_config(&config));
-    let metrics = Metrics::new(extras.plane.start_revision());
     snapshot.publish_tenant_metrics(&metrics);
+    snapshot.publish_distributed_metrics(&metrics);
     let tracer = match config.telemetry.as_ref().and_then(|t| t.otel.as_ref()) {
         Some(otel) if otel.enabled => Tracer::new(
             &TracingConfig::new(
@@ -1752,6 +1866,7 @@ pub fn run(
         counters: counters.clone(),
         tls: tls_state.clone(),
         dedicated: dedicated.clone(),
+        stores: stores.clone(),
     });
     for (name, extension) in extensions {
         server.add_service(background_service(
@@ -1771,6 +1886,7 @@ pub fn run(
         stores_tx: stores_tx.clone(),
         metrics: metrics.clone(),
         tls: tls_state.clone(),
+        stores,
     };
     server.add_service(background_service("ferrum-reload", reload));
 
@@ -1838,7 +1954,7 @@ pub fn run(
             address,
             Operations {
                 metrics,
-                revisions,
+                revisions: revisions.clone(),
                 permits: permits.clone(),
                 readiness: readiness.clone(),
                 counters: counters.clone(),
@@ -1863,7 +1979,17 @@ pub fn run(
             tracer,
         }),
     });
+    // Requests have drained: close the shared rate-limit client (bounded, design section 8).
+    revisions.current().value.distributed.close();
     Ok(())
+}
+
+/// FR-19 capability check of a validated configuration, as `ferrum check` runs it: the backend
+/// settings the client accepts, one bucket identity per `distributedRateLimits` entry and the
+/// routes each one binds. Reads no file and opens no connection (boot, reload, the admin API and
+/// the Kubernetes provider run the same check, plus the backend files, in every compile).
+pub fn check_distributed(config: &Config) -> std::result::Result<(), String> {
+    distributed::plan(config).map(drop)
 }
 
 #[cfg(test)]

@@ -187,6 +187,9 @@ pub(crate) fn load_dir(dir: &Path) -> Result<(Config, TlsAssets, PathBuf), Failu
         )?;
     ferrum_config::validate_assets(&config)
         .map_err(|e| Failure::new(REASON_ASSET, e.to_string()))?;
+    // FR-19: the data plane's capability check (client settings, bucket identities, bindings),
+    // so a boot revision the proxy could not enforce is NACKed instead of crash-looping silently.
+    ferrum_proxy::check_distributed(&config).map_err(|e| Failure::new(REASON_INVALID, e))?;
     if config.admin.is_some() {
         return Err(Failure::new(
             REASON_INVALID,
@@ -448,6 +451,86 @@ pub(crate) fn rfc3339(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A throwaway self-signed CA certificate (public; no key exists anywhere). Never connected to.
+    const TEST_CA: &str = "-----BEGIN CERTIFICATE-----
+MIIBmjCCAT+gAwIBAgIUW0WzqROyAgv7AywNw0pzJkof4aAwCgYIKoZIzj0EAwIw
+ITEfMB0GA1UEAwwWZmVycnVtLXRlc3QtY2EuaW52YWxpZDAgFw0yNjEyMjAxNTUy
+MjlaGA8yMTI2MTEyNjE1NTIyOVowITEfMB0GA1UEAwwWZmVycnVtLXRlc3QtY2Eu
+aW52YWxpZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABD7jfyEx26/eLZ8VuQir
+OoU/ZN5pFk+/25ZFT/ZOft6WCRssgMjZ1D6NFyCU5ahQTxYCJqKfmceyHBJCacEn
+eSCjUzBRMB0GA1UdDgQWBBTyCgWdsj3pp+z0poy8RFsC1XcIHTAfBgNVHSMEGDAW
+gBTyCgWdsj3pp+z0poy8RFsC1XcIHTAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49
+BAMCA0kAMEYCIQDpDlaKaxkHDMWqB057irOcgjXjOAIxSKdfooZgiwvHBgIhAPEK
+Gm7t3wLL5X745xa78N019E4bE13QjZQtrTR142dG
+-----END CERTIFICATE-----
+";
+
+    /// A translator-shaped revision with one route bound to a distributed limit; the backend
+    /// files live where the per-Gateway Secret volume would be mounted (here a temp dir).
+    fn distributed_revision(dir: &Path, mount: &Path) -> serde_json::Value {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(mount).expect("mount dir");
+        fs::write(mount.join("ca.crt"), TEST_CA).expect("ca");
+        fs::write(mount.join("username"), "ferrum-gw\n").expect("username");
+        let password = mount.join("password");
+        fs::write(&password, "test-password-0123456789-abcdefghij\n").expect("password");
+        fs::set_permissions(&password, fs::Permissions::from_mode(0o440)).expect("mode");
+        let route = "shop/orders/r0m0/p80/api.example.com";
+        let config = serde_json::json!({
+            "apiVersion": "ferrum.io/v1alpha1",
+            "listeners": [{"name": "p80", "bind": "0.0.0.0:80", "protocol": "http"}],
+            "routes": [{"id": route, "listener": "p80", "host": "api.example.com",
+                        "pathPrefix": "/", "upstream": "u"}],
+            "upstreams": [{"id": "u", "endpoints": [{"address": "127.0.0.1:9", "weight": 1}]}],
+            "rateLimitBackend": {
+                "realm": "prod-eu1", "gateway": "infra/public",
+                "endpoint": "redis.cache.svc.cluster.local:6380",
+                "caFile": mount.join("ca.crt"), "usernameFile": mount.join("username"),
+                "passwordFile": password,
+            },
+            "distributedRateLimits": [{
+                "id": "orders/httproute/shop/orders", "routes": [route],
+                "requestsPerSecond": 1, "burst": 8, "generation": 1, "failureMode": "closed",
+            }],
+        });
+        fs::write(
+            dir.join("ferrum.json"),
+            serde_json::to_vec(&config).expect("json"),
+        )
+        .expect("write");
+        config
+    }
+
+    /// FR-19 (RL-05): the provider accepts a revision with distributed limits (the RL-01
+    /// activation guard used to NACK it) and NACKs one whose backend files it cannot use.
+    #[test]
+    fn fr19_revisions_with_distributed_limits_pass_the_real_capability_checks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mount = dir.path().join("ratelimit-backend");
+        distributed_revision(dir.path(), &mount);
+        let (config, _, _) = load_dir(dir.path()).unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(config.distributed_rate_limits.len(), 1);
+        ferrum_proxy::check_distributed(&config).expect("capability");
+
+        // A password readable by others, or a missing CA: an asset NACK naming the field only.
+        use std::os::unix::fs::PermissionsExt;
+        let password = mount.join("password");
+        fs::set_permissions(&password, fs::Permissions::from_mode(0o444)).expect("mode");
+        let failure = load_dir(dir.path()).expect_err("refused");
+        assert_eq!(failure.reason, REASON_ASSET);
+        assert!(failure.message.contains("rateLimitBackend.passwordFile"));
+        assert!(
+            !failure.message.contains("test-password"),
+            "{}",
+            failure.message
+        );
+        fs::set_permissions(&password, fs::Permissions::from_mode(0o440)).expect("mode");
+        fs::remove_file(mount.join("ca.crt")).expect("rm");
+        let failure = load_dir(dir.path()).expect_err("refused");
+        assert_eq!(failure.reason, REASON_ASSET);
+        assert!(failure.message.contains("rateLimitBackend.caFile"));
+    }
 
     #[test]
     fn fr16_rfc3339_known_instants() {
