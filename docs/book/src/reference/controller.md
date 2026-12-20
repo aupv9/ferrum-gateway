@@ -22,6 +22,7 @@ Usage: `ferrum-controller [flags]`. A flag wins over its environment variable. A
 | `--debounce-ms <ms>` | `FERRUM_DEBOUNCE_MS` | `100` | Quiet period of the work queue before a Gateway is reconciled, 0 to 10000. |
 | `--log-format <text\|json>` | `FERRUM_LOG_FORMAT` | `text` | Log format. |
 | `--tenancy-configmap <ns/name>` | `FERRUM_TENANCY_CONFIGMAP` | off | ConfigMap holding the multi-tenancy policy (key `tenancy.yaml`). Off means single-tenant behavior. See [Multi-tenancy on Kubernetes](../kubernetes/multi-tenancy.md). |
+| `--rate-limit-policy <path>` | `FERRUM_RATE_LIMIT_POLICY` | off | Path of the distributed rate limit policy file (`ratelimit.yaml`), read **once at start**. A missing, unreadable, empty or invalid file, or a `tenant:` policy without `--tenancy-configmap`, exits 1. An empty policy (`backends: []`, `policies: []`) is valid and loaded. Off means no FR-19 fields are ever published. The chart sets it to `/etc/ferrum/ratelimit/ratelimit.yaml` when `distributedRateLimit.enabled` is true. See [Distributed rate limiting on Kubernetes](../kubernetes/distributed-rate-limiting.md). |
 | `-h`, `--help` | | | Print usage and exit. |
 
 Other environment variables the controller reads:
@@ -32,7 +33,7 @@ Other environment variables the controller reads:
 | `POD_NAME`, `HOSTNAME` | Leader election identity (`POD_NAME` first). The chart sets `POD_NAME` from the downward API. |
 | `POD_NAMESPACE` | Fallback for `--namespace`. The chart sets it from the downward API. |
 
-Exit codes: `0` on a clean shutdown, `2` for a usage error, `1` for a startup failure, an invalid tenancy policy at boot, or loss of the leader Lease.
+Exit codes: `0` on a clean shutdown, `2` for a usage error, `1` for a startup failure, an invalid tenancy policy or distributed rate limit policy at boot, or loss of the leader Lease.
 
 ### Endpoints
 
@@ -54,11 +55,12 @@ These are not configurable:
 | Compiled routes per Gateway | 10,000. |
 | Config Secret size | 1,000,000 bytes. |
 | Tenancy policy document size | 256 KiB. |
+| Distributed rate limit policy document size | 256 KiB. At most 1024 targets. |
 | Data-plane ACK heartbeat | 30 s. |
 
 ## Helm values
 
-Defaults come from `deploy/helm/ferrum-gateway/values.yaml`. Set values with `--set key=value` or `-f values.yaml`. The chart is version 0.3.0 with appVersion 0.3.0 and requires Kubernetes 1.30 or newer.
+Defaults come from `deploy/helm/ferrum-gateway/values.yaml`. Set values with `--set key=value` or `-f values.yaml`. The chart is version 0.1.0 with appVersion 0.1.0 and requires Kubernetes 1.30 or newer.
 
 ### Image
 
@@ -84,7 +86,7 @@ Defaults come from `deploy/helm/ferrum-gateway/values.yaml`. Set values with `--
 | `controller.resources` | requests `50m` CPU, `256Mi` memory; limit `512Mi` memory | Controller container resources. Sized from measurements at the 10,000-route cap with the jemalloc build (see the comment in `values.yaml`). Raise the limit to `1Gi` if you use a glibc-allocator build. |
 | `controller.extraArgs` | `[]` | Extra controller arguments, for example `--service-type=LoadBalancer`, `--log-format=json`. |
 
-The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--leader-election`, `--lease-name`, `--data-plane-image`, `--default-replicas`, `--metrics-addr=0.0.0.0:8081`, `--debounce-ms` and `--supported-features`. It adds `--data-plane-resources` when `dataPlane.resources` is set, and `--tenancy-configmap` when `tenancy.enabled` is true.
+The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--leader-election`, `--lease-name`, `--data-plane-image`, `--default-replicas`, `--metrics-addr=0.0.0.0:8081`, `--debounce-ms` and `--supported-features`. It adds `--data-plane-resources` when `dataPlane.resources` is set, `--tenancy-configmap` when `tenancy.enabled` is true, and `--rate-limit-policy` when `distributedRateLimit.enabled` is true.
 
 ### Data plane
 
@@ -102,6 +104,16 @@ The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--l
 | `tenancy.enabled` | `false` | Write the policy ConfigMap and start the controller with `--tenancy-configmap`. Disabled, the rendered chart does not contain tenancy objects. |
 | `tenancy.configMapName` | `ferrum-tenancy` | Name of the policy ConfigMap in the release namespace. Key `tenancy.yaml`. |
 | `tenancy.policy` | `""` | The policy document, a YAML string. Required when `tenancy.enabled` is true. |
+
+### Distributed rate limits
+
+| Value | Default | Description |
+|---|---|---|
+| `distributedRateLimit.enabled` | `false` | Render the policy ConfigMap, mount it read-only into the controller at `/etc/ferrum/ratelimit/`, pass `--rate-limit-policy` and annotate the controller pod template with `checksum/ratelimit-policy` (a policy change rolls the controller). Disabled, the rendered chart contains none of this. |
+| `distributedRateLimit.configMapName` | `ferrum-ratelimit` | Name of the policy ConfigMap in the release namespace. Key `ratelimit.yaml`. |
+| `distributedRateLimit.policy` | `{backends: [], policies: []}` | The policy document as a map; `apiVersion` and `kind` are added. Rendering fails for a non-map value and for `tenant:` policies without `tenancy.enabled`. Fields: [The policy document](../kubernetes/distributed-rate-limiting.md#the-policy-document). |
+
+The per-Gateway backend Secrets (`backends[].secretName`, keys `ca.crt`, `username`, `password`) are created by the operator in each Gateway's namespace, never by the chart. The controller mounts them into that Gateway's data-plane pods at `/etc/ferrum/ratelimit-backend/` with `defaultMode: 0440` and `fsGroup: 65532`.
 
 ### GatewayClass
 

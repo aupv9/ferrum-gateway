@@ -1,0 +1,110 @@
+{
+  "results": {
+    "a": {
+      "entryBefore": [
+        {
+          "burst": 3,
+          "failureMode": "closed",
+          "generation": 1,
+          "id": "acme-ab",
+          "owner": "acme",
+          "requestsPerSecond": 1,
+          "routes": [
+            "acme/a",
+            "acme/b"
+          ]
+        }
+      ],
+      "bBefore": [
+        200,
+        200,
+        200,
+        429,
+        429
+      ],
+      "rollbackStatus": 200,
+      "entryAfterRollback": [
+        {
+          "burst": 3,
+          "failureMode": "closed",
+          "generation": 1,
+          "id": "acme-ab",
+          "owner": "acme",
+          "requestsPerSecond": 1,
+          "routes": [
+            "acme/a"
+          ]
+        }
+      ],
+      "bAfterRollback": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "bStoreCallsAfterRollback": 0,
+      "entryAfterReapply": [
+        {
+          "burst": 3,
+          "failureMode": "closed",
+          "generation": 1,
+          "id": "acme-ab",
+          "owner": "acme",
+          "requestsPerSecond": 1,
+          "routes": [
+            "acme/a",
+            "acme/b"
+          ]
+        }
+      ],
+      "bAfterReapply": [
+        200,
+        200,
+        200,
+        429,
+        429
+      ],
+      "reproduced": true,
+      "procedureWorks": true
+    },
+    "b": {
+      "persistedFiles": [
+        "audit.jsonl",
+        "state.json",
+        "state.prev.json"
+      ],
+      "baseExitCode": 1,
+      "baseMessage": [
+        "<scratch>/RL-12/lim/b/b-gw/ferrum.json: admin state: persisted configuration is corrupt: <scratch>/RL-12/lim/b/b-gw/state/state.json: unknown field `rateLimitBackend`, expected one of `apiVersion`, `listeners`, `routes`, `upstreams`, `limits`, `admin`, `telemetry`, `tenancy` at line 1 column 1425"
+      ],
+      "afterMoveAside": {
+        "exit": null,
+        "status": 200
+      },
+      "candidateAgain": {
+        "exit": null,
+        "status": 200
+      },
+      "reproduced": true,
+      "procedureWorks": true
+    }
+  },
+  "log": [
+    "(a) composed revision with only acme/a served: 2",
+    "(a) composed revision with acme/a and acme/b: 3",
+    "(a) platform base entry before rollback: [{\"burst\": 3, \"failureMode\": \"closed\", \"generation\": 1, \"id\": \"acme-ab\", \"owner\": \"acme\", \"requestsPerSecond\": 1, \"routes\": [\"acme/a\", \"acme/b\"]}]",
+    "(a) /b before rollback (burst 3 shared with /a): [200, 200, 200, 429, 429]",
+    "(a) platform rollback to the composed revision with only acme/a: 200",
+    "(a) platform base entry after rollback: [{\"burst\": 3, \"failureMode\": \"closed\", \"generation\": 1, \"id\": \"acme-ab\", \"owner\": \"acme\", \"requestsPerSecond\": 1, \"routes\": [\"acme/a\"]}]",
+    "(a) /b after rollback: statuses, store calls: [[200, 200, 200, 200, 200, 200], 0]",
+    "(a) after PUT of the intended platform document: status, entry, /b: [200, [{\"burst\": 3, \"failureMode\": \"closed\", \"generation\": 1, \"id\": \"acme-ab\", \"owner\": \"acme\", \"requestsPerSecond\": 1, \"routes\": [\"acme/a\", \"acme/b\"]}], [200, 200, 200, 429, 429]]",
+    "(b) candidate: PUT without FR-19 fields: 200",
+    "(b) persistence directory: [\"audit.jsonl\", \"state.json\", \"state.prev.json\"]",
+    "(b) base binary on the persisted state: exit code: 1",
+    "(b) base binary output: [\"<scratch>/RL-12/lim/b/b-gw/ferrum.json: admin state: persisted configuration is corrupt: <scratch>/RL-12/lim/b/b-gw/state/state.json: unknown field `rateLimitBackend`, expected one of `apiVersion`, `listeners`, `routes`, `upstreams`, `limits`, `admin`, `telemetry`, `tenancy` at line 1 column 1425\"]",
+    "(b) base binary after moving state aside: running, GET /, status: [200, {\"appliedRevision\": 1, \"committedRevision\": 1, \"persistence\": true, \"ready\": true, \"recoveredFromBackup\": false, \"retainedRevisions\": []}]",
+    "(b) candidate again on the base binary's state: running, GET /: [null, 200]"
+  ]
+}

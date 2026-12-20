@@ -87,6 +87,24 @@ These counters have no labels.
 | `otel_spans_exported_total` | counter | none | Spans accepted by the OTLP collector. |
 | `otel_spans_dropped_total` | counter | `reason` = `queue_full`, `export_failed`, `shutdown` | Spans dropped before export. |
 
+## Distributed rate limits (FR-19)
+
+Present once the process has a [distributed rate limit](../guide/distributed-rate-limiting.md) binding or has made a check; from then on every series below is always printed, so the series count is fixed. Labels come from closed sets: there is no route, policy, key, endpoint or tenant label (except the tenant family).
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `distributed_rate_limit_checks_total` | counter | `kind` = `route`, `tenant`; `outcome` = `allowed`, `denied`, `failed_open`, `failed_closed`, `deadline`, `cancelled`; `reason` = `none`, `timeout`, `busy`, `connect`, `tls`, `auth`, `reply`, `io`, `breaker_open`, `conflict`, `malformed`, `deadline` | One observation per check. `allowed` and `denied` have `reason="none"`; `failed_open` (the request continued without the shared limit) and `failed_closed` (503) carry the failure reason; `deadline` (504) has `reason="deadline"`; `cancelled` (the client went away while the check was pending) has `reason="none"`. |
+| `distributed_rate_limit_stale_generation_total` | counter | none | Decisions made under newer parameters stored in Redis by a process with a higher `generation`. |
+| `distributed_rate_limit_check_duration_seconds` | histogram | `le` | Queue wait plus round trip of a check. Same buckets as `request_duration_seconds`. |
+| `distributed_rate_limit_in_flight` | gauge | none | Checks waiting or running. |
+| `distributed_rate_limit_connections` | gauge | `state` = `idle`, `busy` | Connections to Redis held by the process. |
+| `distributed_rate_limit_connects_total` | counter | `result` = `ok`, `connect`, `tls`, `auth` | Connection attempts (TCP, TLS, `AUTH`) by result. |
+| `distributed_rate_limit_breaker_state` | gauge | none | The store breaker: **0 closed, 1 half-open, 2 open** (the same order as `circuit_breaker_state`). Reset to 0 when the last entry or the backend is removed. |
+| `distributed_rate_limit_policies` | gauge | none | Entries (`distributedRateLimits`) in the active configuration. Equal on every process of a fleet or Gateway once a change has converged. |
+| `tenant_distributed_rate_limit_checks_total` | counter | `tenant`, `outcome` | The checks of tenant-owned buckets, per tenant (tenant label cap applies). Also in the tenant's own metrics view. |
+
+The access log adds `rate_limit_distributed` (the outcome) and `rate_limit_distributed_reason` on bound routes; traces carry `ferrum.rate_limit.distributed.outcome` and `.reason`. `rate_limited_total` and `policy_reject_total` count local limits and JWT only, never distributed decisions. Alert examples: [runbook](../operations/distributed-rate-limiting.md#alerts).
+
 ## Multi-tenancy metrics
 
 Present only when the config has a `tenancy` section. A tenant's own `GET /v1/tenants/{t}/metrics` view contains only series labelled with its tenant id.
@@ -125,3 +143,5 @@ Present only when the config has a `tenancy` section. A tenant's own `GET /v1/te
 | `ferrum_controller_tenancy_policy_loaded` | gauge | none | 1 when a multi-tenancy policy is active. Only present then. |
 | `ferrum_controller_tenancy_policy_invalid_total` | counter | none | Policy ConfigMap updates rejected (the last good policy stays). Only with a policy. |
 | `ferrum_controller_tenant_excluded` | gauge | `tenant` | HTTPRoutes refused by tenancy. Only with a policy. Bounded; unattributable routes use `tenant="_unassigned"`. |
+| `ferrum_controller_ratelimit_policy_loaded` | gauge | none | 1 when a distributed rate limit policy was loaded at start (`--rate-limit-policy`), 0 otherwise. Always present. |
+| `ferrum_controller_ratelimit_targets` | gauge | `state` = `active`, `pending`, `unmatched`, `no_backend`, `invalid` | Distributed rate limit targets by state, summed over Gateways. Only with a policy. See [target states](../kubernetes/distributed-rate-limiting.md#target-states). |

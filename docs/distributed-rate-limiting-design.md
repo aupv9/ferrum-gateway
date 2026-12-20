@@ -1,9 +1,12 @@
 # FR-19 distributed rate limiting: design
 
-**Status** — proposed (RL-00). Nothing in this document is implemented. Every field, type, metric,
-flag and command below is **pending** until the owning work package lands it with tests. Names that
-already exist in the code are written as they are at baseline commit `0c4b4b8`; names introduced
-here are marked *(proposed)* on first use.
+**Status** — implemented by RL-01 to RL-11 (last code commit `1f610c7`) and in pilot: see the
+[pilot verdict](distributed-rate-limiting-pilot.md) and the operator documentation
+([configuration](configuration.md#distributed-rate-limits-fr-19),
+[runbook](book/src/operations/distributed-rate-limiting.md)). The text below is the design as
+frozen at RL-00 with the decisions recorded during implementation; the *(proposed)* markers and
+the baseline commit `0c4b4b8` are kept as written then. Where this document and the code or the
+operator documentation differ, the code and the operator documentation are authoritative.
 
 Requirement [FR-19](PRD.md) ("explicit fail-open/closed policy, timeout and tenant namespace"),
 roadmap option "distributed quota" ([ROADMAP](ROADMAP.md), 3–5 weeks), [TDD](TDD.md) section 10

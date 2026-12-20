@@ -1,6 +1,8 @@
 # FR-19 implementation and bot handoff
 
-**Planning status** — proposed. All packages below are pending. Start with RL-00.
+**Planning status** — RL-00 to RL-12 delivered (last code commit `1f610c7`). Pilot verdict:
+**GO WITH CONDITIONS** for an isolated canary; see the [pilot verdict](distributed-rate-limiting-pilot.md)
+and the evidence table in [ACCEPTANCE section 17](ACCEPTANCE.md#17-fr-19-distributed-rate-limiting-pilot-evidence-rl-12).
 Read the [design](distributed-rate-limiting-design.md) for the YAML, enforcement order, Redis
 transaction, failure matrix and upgrade sequence. Baseline commit `0c4b4b8` identifies the code
 reviewed. Base each change on the latest integrated prerequisites.
@@ -311,3 +313,7 @@ tests/conformance/run.sh
 The final evidence table should include case ID, commit, environment, command, pass/fail/skip
 counts, raw artifact location, owner and unresolved limitations. Keep per-identity distributed
 keys, shared cross-Gateway budgets and alternative stores in a follow-up backlog.
+
+Result (RL-12): [pilot verdict](distributed-rate-limiting-pilot.md); the final evidence table is
+[ACCEPTANCE section 17](ACCEPTANCE.md#17-fr-19-distributed-rate-limiting-pilot-evidence-rl-12); the follow-up backlog is in the
+[ROADMAP](ROADMAP.md) (F-048 and the FR-19 follow-up rows).
