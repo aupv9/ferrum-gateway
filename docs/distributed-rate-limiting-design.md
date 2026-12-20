@@ -326,6 +326,11 @@ Arithmetic (Lua 5.1 doubles, all integers below 2^53, verified in the spike):
 Because the only write is last, an error earlier in the script (for example an ACL change between
 `GET` and `SET`) leaves no partial state; Redis does not roll back earlier writes of a failed script.
 
+Backwards server clock (RL-02): if the Redis clock steps back by more than the TTL slack, stored
+`updated_us` can be ahead of `TIME` and the key may expire before the frozen state would have
+refilled. Measured in real time it still never admits early; the TTL deliberately does not include
+`updated_us - now_us`, which would let a far-future timestamp freeze a bucket.
+
 ### 4.4 Generation fencing
 
 | Stored vs request | Behavior | Reply code |
@@ -379,7 +384,7 @@ Precedence of the response: **429** (a definitive denial) > **504** (route deadl
 | No connection or queue slot (pool, waiter cap or owner share exhausted) | no | — | `busy` | 503 | continue | not counted |
 | TCP connect / DNS failure | no | — | `connect` | 503 | continue | failure |
 | TLS handshake or verification failure | no | — | `tls` | 503 | continue | failure |
-| `AUTH` refused, `NOPERM` | no / yes | destroyed | `auth` | 503 | continue | failure |
+| `AUTH` refused, `NOPERM`, or the script's `ERR The user executing the script can't run this command or subcommand` | no / yes | destroyed | `auth` | 503 | continue | failure |
 | Bad reply (shape, size > 1 KiB, error reply, `bad_args`) | yes | destroyed | `reply` | 503 | continue | failure |
 | Reply lost after commit (EOF, reset after send) | yes | destroyed | `io` | 503 | continue | failure |
 | Redis down / restarting | no | — | `connect` | 503 | continue | failure |
@@ -415,7 +420,7 @@ there is no route, policy, key, endpoint or user-derived label.
 | `distributed_rate_limit_in_flight` | gauge | — (checks waiting or running; 0 after cancellation) |
 | `distributed_rate_limit_connections` | gauge | `state` = idle \| busy |
 | `distributed_rate_limit_connects_total` | counter | `result` = ok \| connect \| tls \| auth |
-| `distributed_rate_limit_breaker_state` | gauge | — (0 closed, 1 open, 2 half-open) |
+| `distributed_rate_limit_breaker_state` | gauge | — (0 closed, 1 half-open, 2 open; same order as `circuit_breaker_state`) |
 | `distributed_rate_limit_policies` | gauge | — (bindings in the active snapshot; used to verify every pod converged) |
 | `tenant_distributed_rate_limit_checks_total` | counter | `tenant` (existing tenant cap and `_overflow`), `outcome` |
 
@@ -537,6 +542,25 @@ Kubelet-owned files are `root:65532 0440`; that is why `passwordFile` allows gro
 not widened (kubelet mounts the volume). Rotation uses a new versioned Secret name, which changes
 the pod template and rolls the pods; contents never appear in controller arguments, annotations,
 the config Secret or logs.
+
+### 7.6 Translator and controller interface (RL-06)
+
+Implemented in `ferrum-gwapi::ratelimit` and `ferrum-controller::ratelimit_policy`:
+
+- `translate_gateway_with_rate_limits(view, gw, opts, &RateLimitInput { policy, backend_secret_present })`
+  returns `(GatewayOutcome, RateLimitBindings)`. Output for a Gateway without bound targets is
+  byte-identical to `translate_gateway`.
+- `gateway_limits(policy, gw, &bindings, &selected_config, Readiness::{Ready, Pending})` runs after
+  route selection and overflow and returns `GatewayLimits { backend, limits, targets, error }`;
+  `limits.apply(&mut config)` sets both fields and fails when the candidate fails
+  `validate_distributed` (rejection path, last good revision kept).
+- `TargetState` = `active | pending | unmatched | no_backend | invalid`. `invalid` marks a route
+  covered by both a route policy and its tenant's budget (refused with `Accepted=False`).
+- Mount constants `ratelimit::BACKEND_VOLUME` (`ratelimit-backend`) and `BACKEND_MOUNT_DIR`
+  (`/etc/ferrum/ratelimit-backend`), keys `ca.crt`, `username`, `password`.
+- `Readiness::Ready` only once the Deployment has rolled out to the current template, or when the
+  published config already carries distributed entries (so a Secret rotation never drops
+  enforcement mid-rollout).
 
 ## 8. Reload, apply and rollback
 

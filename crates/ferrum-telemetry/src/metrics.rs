@@ -574,13 +574,13 @@ impl DistributedConnectResult {
     }
 }
 
-/// Value of `distributed_rate_limit_breaker_state` (design section 6: 0 closed, 1 open,
-/// 2 half-open). Note the order differs from the upstream [`BreakerState`] gauge.
+/// Value of `distributed_rate_limit_breaker_state` (design section 6: 0 closed, 1 half-open,
+/// 2 open), the same order as the upstream [`BreakerState`] gauge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DistributedBreakerState {
     Closed = 0,
-    Open = 1,
-    HalfOpen = 2,
+    HalfOpen = 1,
+    Open = 2,
 }
 
 /// Process-wide distributed rate-limit series without a tenant label (lock-free).
@@ -1537,7 +1537,7 @@ fn write_distributed_series(output: &mut String, state: &DistributedState, durat
         output,
         "distributed_rate_limit_breaker_state",
         "gauge",
-        "Rate-limit store breaker: 0 closed, 1 open, 2 half-open.",
+        "Rate-limit store breaker: 0 closed, 1 half-open, 2 open.",
         &state.breaker,
     );
     scalar(
@@ -2367,8 +2367,8 @@ mod tests {
         metrics.record_distributed_connect(DistributedConnectResult::Tls);
         for (state, value) in [
             (DistributedBreakerState::Closed, 0),
-            (DistributedBreakerState::Open, 1),
-            (DistributedBreakerState::HalfOpen, 2),
+            (DistributedBreakerState::HalfOpen, 1),
+            (DistributedBreakerState::Open, 2),
         ] {
             metrics.set_distributed_breaker_state(state);
             assert_eq!(
