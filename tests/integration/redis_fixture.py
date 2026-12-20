@@ -20,7 +20,7 @@ Command line (stdlib only, Python 3.10+; `redis-server` from $FERRUM_REDIS_SERVE
 
   python3 -B tests/integration/redis_fixture.py --self-test [--expect-version 7.0.15]
   python3 -B tests/integration/redis_fixture.py run [--shims N] [--descriptor FILE]
-      [--stdin-lifetime] [--realm R] [--server-name NAME] [--keep]
+      [--stdin-lifetime] [--realm R] [--server-name NAME] [--keep] [--admin-credentials]
   python3 -B tests/integration/redis_fixture.py ctl --control SOCK '{"op": "executions"}'
 
 Common options for all three: --redis-server PATH, --expect-version V ($FERRUM_REDIS_VERSION),
@@ -36,6 +36,13 @@ requests are JSON lines on the Unix socket named in the descriptor (`control`):
   {"op": "outage", "shim": 0, "on": true}
   {"op": "admin", "argv": ["GET", "<key>"]}   (allow-listed admin commands only)
 Each reply is one JSON line: {"ok": true, ...} or {"error": "..."}.
+
+TEST ONLY: `--admin-credentials` (Python: `RedisFixture(admin_files=True)`) also writes the admin
+user's name and password to `admin/username` and `admin/password` (0600, in the 0700 run
+directory, removed at teardown) and names them in the descriptor (`adminUsernameFile`,
+`adminPasswordFile`), for lanes that need an admin connection of their own (RL-02's real-store
+lane: DEL/HSET/PTTL/TYPE, throwaway ACL users). Without the flag the admin password stays in this
+process's memory only. Never use it outside a throwaway test run.
 
 Python API (RL-09 adds `tests/integration` to `sys.path`):
 
@@ -755,7 +762,8 @@ class RedisFixture:
     """One isolated TLS Redis primary for one run. Use as a context manager."""
 
     def __init__(self, *, base_dir=None, realm=None, server_name=DEFAULT_SERVER_NAME,
-                 redis_server=None, expect_version=None, keep=False, startup_timeout=15.0):
+                 redis_server=None, expect_version=None, keep=False, startup_timeout=15.0,
+                 admin_files=False):
         if realm is not None and not REALM_RE.match(realm):
             raise ValueError("realm must match ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")
         if not DNS_RE.match(server_name):
@@ -766,6 +774,7 @@ class RedisFixture:
         self.expect_version = expect_version or os.environ.get(ENV_VERSION) or None
         self.base_dir = base_dir or os.environ.get(ENV_DIR) or None
         self.keep = keep
+        self.admin_files = admin_files
         self.startup_timeout = startup_timeout
         self.version = None
         self.workdir = None
@@ -828,6 +837,16 @@ class RedisFixture:
             "passwordFile": password_file, "wrongCaFile": negative / "other-ca.crt",
             "serverCert": material["cert"], "log": self.workdir / "redis.log",
         }
+        if self.admin_files:
+            # Test only (see the module docstring): admin credentials for an external lane.
+            admin = self.workdir / "admin"
+            admin.mkdir(mode=0o700)
+            (admin / "username").write_text(ADMIN_USER)
+            handle = os.open(admin / "password", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(handle, "w") as stream:
+                stream.write(self._admin_password)
+            self.files["adminUsernameFile"] = admin / "username"
+            self.files["adminPasswordFile"] = admin / "password"
         acl = self.workdir / "users.acl"
         digest = lambda secret: hashlib.sha256(secret.encode()).hexdigest()  # noqa: E731
         acl.write_text(
@@ -965,6 +984,8 @@ class RedisFixture:
                       for s in self._shims],
             "control": str(self._control.path) if self._control else None,
             "workdir": str(self.workdir), "redisPid": self.pid, "fixturePid": os.getpid(),
+            **{name: str(self.files[name]) for name in ("adminUsernameFile", "adminPasswordFile")
+               if name in self.files},
         }
 
     # -- clients
@@ -1161,7 +1182,7 @@ def _run(args):
         signal.signal(signum, lambda *_: stop.set())
     fixture = RedisFixture(base_dir=args.base_dir, realm=args.realm, server_name=args.server_name,
                            redis_server=args.redis_server, expect_version=args.expect_version,
-                           keep=args.keep)
+                           keep=args.keep, admin_files=args.admin_credentials)
     written = None
     with fixture:
         for _ in range(args.shims):
@@ -1225,6 +1246,8 @@ def main(argv=None):
     run.add_argument("--server-name", default=DEFAULT_SERVER_NAME)
     run.add_argument("--keep", action="store_true", help="keep the run directory")
     run.add_argument("--stdin-lifetime", action="store_true", help="stop at EOF on stdin")
+    run.add_argument("--admin-credentials", action="store_true",
+                     help="TEST ONLY: also write the admin username/password files (0600)")
     ctl = commands.add_parser("ctl", help="send one JSON control request")
     ctl.add_argument("--control", default=None, help="control socket path")
     ctl.add_argument("--descriptor", default=None, help="descriptor file naming the socket")
@@ -1752,8 +1775,33 @@ def _self_test_cli(report, base, expect_version, redis_server):
         finally:
             _stop_cli(process)
 
+    process, descriptor = _start_cli(base, expect_version, redis_server, "--stdin-lifetime",
+                                     "--admin-credentials")
+    try:
+        admin_file = Path(descriptor["adminPasswordFile"])
+        admin_password = admin_file.read_text()
+        client = RespClient.connect(descriptor["port"], ca_file=descriptor["caFile"],
+                                    server_name=descriptor["serverName"])
+        with client:
+            client.call("AUTH", Path(descriptor["adminUsernameFile"]).read_text(), admin_password)
+            whoami = client.call("ACL", "WHOAMI")
+        mode = admin_file.stat().st_mode & 0o777
+        out, err = process.communicate(timeout=20)
+        outputs.append(out + err)
+        report.check(whoami in (ADMIN_USER, ADMIN_USER.encode()) and mode == 0o600
+                     and admin_password.encode() not in out + err
+                     and admin_password not in json.dumps(descriptor)
+                     and not Path(descriptor["workdir"]).exists(),
+                     "CLI --admin-credentials writes a 0600 admin password file (test only)",
+                     "admin AUTH works, password absent from output, removed at teardown")
+    finally:
+        _stop_cli(process)
+
     process, descriptor = _start_cli(base, expect_version, redis_server)
     try:
+        report.check("adminPasswordFile" not in descriptor
+                     and not (Path(descriptor["workdir"]) / "admin").exists(),
+                     "admin credentials stay in memory by default", "no admin files")
         process.kill()
         out, err = process.communicate(timeout=20)
         outputs.append(out + err)
