@@ -200,13 +200,18 @@ impl Drop for Process {
 
 /// One `Connection: close` GET; returns the status and the head plus body.
 fn http_get(port: u16, path: &str) -> (u16, String) {
+    http_get_host(port, "localhost", path)
+}
+
+/// [`http_get`] with a `Host` header.
+fn http_get_host(port: u16, host: &str, path: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut text = String::new();
@@ -437,6 +442,360 @@ fn fr19_recovered_state_with_a_distributed_limit_is_checked_like_any_revision() 
         metrics.contains("\ndistributed_rate_limit_policies 3\n"),
         "{metrics}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Delegated (tenancy) mode: platform entries on tenant routes (design sections 2.2 and 2.3)
+// ---------------------------------------------------------------------------------------------
+
+const PLATFORM_TOKEN: &str = "platform-token-0123456789abcdef0123456789abcdef";
+const INITECH_TOKEN: &str = "initech-token-0123456789abcdef0123456789abcdef";
+const ACME_TOKEN: &str = "acme-token-0123456789abcdef0123456789abcdef0123";
+
+fn secret(dir: &Path, name: &str, content: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, content).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+/// A platform base (no tenant objects) with tenants `initech` and `acme`, one platform route
+/// `plat` (host `platform.test`), the admin API with persistence and a backend whose Redis is
+/// absent: a bound route answers 503 (fail closed), so enforcement is visible without Redis.
+fn delegated_config(
+    dir: &Path,
+    port: u16,
+    admin: u16,
+    app: SocketAddr,
+    limits: serde_json::Value,
+) -> serde_json::Value {
+    let files = dir.join("backend");
+    fs::create_dir_all(&files).unwrap();
+    let mut backend = backend_files(&files);
+    backend["realm"] = "test".into();
+    backend["endpoint"] = format!("127.0.0.1:{}", free_port()).into();
+    backend["serverName"] = "redis.test".into();
+    let state = dir.join("state");
+    fs::create_dir_all(&state).unwrap();
+    let tenant = |id: &str, token: &str| {
+        serde_json::json!({
+            "id": id, "hosts": [format!("{id}.test")], "listeners": ["web"],
+            "tokenFile": secret(dir, &format!("{id}.token"), token),
+            "destinations": {"allowNetworks": ["127.0.0.1/32"],
+                             "allowDeniedNetworks": ["127.0.0.1/32"]},
+        })
+    };
+    serde_json::json!({
+        "apiVersion": "ferrum.io/v1alpha1",
+        "listeners": [{"name": "web", "bind": format!("127.0.0.1:{port}"), "protocol": "http"}],
+        "routes": [{"id": "plat", "listener": "web", "host": "platform.test", "path": "/plat",
+                    "upstream": "app"}],
+        "upstreams": [{"id": "app", "endpoints": [{"address": app.to_string(), "weight": 1}]}],
+        "admin": {"bind": format!("127.0.0.1:{admin}"),
+                  "authTokenFile": secret(dir, "admin.token", PLATFORM_TOKEN),
+                  "persistenceDir": state},
+        "tenancy": {"tenants": [tenant("initech", INITECH_TOKEN), tenant("acme", ACME_TOKEN)]},
+        "rateLimitBackend": backend,
+        "distributedRateLimits": limits,
+    })
+}
+
+/// A route entry of `owner` (absent: platform) on `routes`, rate 1/s, burst 2, fail closed.
+fn route_entry(id: &str, owner: Option<&str>, routes: &[&str]) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "id": id, "routes": routes, "requestsPerSecond": 1, "burst": 2, "generation": 1,
+        "failureMode": "closed",
+    });
+    if let Some(owner) = owner {
+        entry["owner"] = owner.into();
+    }
+    entry
+}
+
+/// One admin request (`Connection: close`): status, `ETag` and the JSON body (or `Null`).
+fn admin_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: &str,
+    if_match: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> (u16, Option<String>, serde_json::Value) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(stream) => break stream,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "admin API: {error}");
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\
+         Connection: close\r\nContent-Length: {}\r\n",
+        payload.len()
+    );
+    if body.is_some() {
+        head.push_str("Content-Type: application/json\r\n");
+    }
+    if let Some(etag) = if_match {
+        head.push_str(&format!("If-Match: {etag}\r\n"));
+    }
+    write!(stream, "{head}\r\n{payload}").unwrap();
+    let mut text = String::new();
+    let _ = stream.read_to_string(&mut text);
+    let (head, mut rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let chunked = header(&text, "transfer-encoding").is_some_and(|v| v.contains("chunked"));
+    let mut body = String::new();
+    if chunked {
+        while let Some((size, tail)) = rest.split_once("\r\n") {
+            let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+            if size == 0 || tail.len() < size {
+                break;
+            }
+            body.push_str(&tail[..size]);
+            rest = tail[size..].trim_start_matches("\r\n");
+        }
+    } else {
+        body.push_str(rest);
+    }
+    let etag = header(&text, "etag").map(str::to_owned);
+    (
+        status,
+        etag,
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// `PUT` with the current `ETag` of `path` as `If-Match`.
+fn admin_put(
+    port: u16,
+    path: &str,
+    token: &str,
+    body: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let (status, etag, _) = admin_request(port, "GET", path, token, None, None);
+    assert_eq!(status, 200, "GET {path}");
+    let (status, _, reply) = admin_request(port, "PUT", path, token, etag.as_deref(), Some(body));
+    (status, reply)
+}
+
+/// initech's slice: upstream `ui` on `app`, one route per name (`/<name>` on `initech.test`).
+fn initech_slice(app: SocketAddr, routes: &[&str]) -> serde_json::Value {
+    let routes: Vec<_> = routes
+        .iter()
+        .map(|id| {
+            serde_json::json!({"id": id, "listener": "web", "host": "initech.test",
+                               "pathPrefix": format!("/{id}"), "upstream": "ui"})
+        })
+        .collect();
+    serde_json::json!({
+        "apiVersion": "ferrum.io/v1alpha1",
+        "upstreams": [{"id": "ui", "endpoints": [{"address": app.to_string(), "weight": 1}]}],
+        "routes": routes,
+    })
+}
+
+/// `distributed_rate_limit_policies` (the FR-19 family is rendered once a binding was active;
+/// absent reads 0).
+fn policies(metrics: &str) -> u64 {
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix("distributed_rate_limit_policies "))
+        .map_or(0, |value| value.trim().parse().unwrap())
+}
+
+/// RL-09 case C regression: a platform file whose entry names a tenant route by its composed ID
+/// (`initech/app`) is checked, boots, binds the route once the tenant publishes it, and boots
+/// again from the persisted slice. The forged forms are still refused by `check` and boot.
+#[test]
+fn fr19_delegated_file_boot_with_a_tenant_route_entry_and_a_persisted_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, hits) = upstream();
+    let (port, admin) = (free_port(), free_port());
+    let entry = route_entry("app", Some("initech"), &["initech/app"]);
+    let config = delegated_config(dir.path(), port, admin, app, serde_json::json!([entry]));
+
+    // Forged ownership and a platform typo are refused by `check` and by boot (exit 1).
+    for (limits, message) in [
+        (
+            route_entry("app", Some("acme"), &["initech/app"]),
+            "distributedRateLimits[0].routes[0]: owner mismatch",
+        ),
+        (
+            route_entry("app", None, &["initech/app"]),
+            "distributedRateLimits[0].routes[0]: owner mismatch",
+        ),
+        (
+            route_entry("app", None, &["missing"]),
+            "distributedRateLimits[0].routes[0]: route does not exist",
+        ),
+    ] {
+        let bad_dir = tempfile::tempdir().unwrap();
+        let mut bad = config.clone();
+        bad["distributedRateLimits"] = serde_json::json!([limits]);
+        bad["admin"]["persistenceDir"] = bad_dir.path().join("state").display().to_string().into();
+        let path = write_config(bad_dir.path(), &bad);
+        for args in [["check"], ["run"]] {
+            let output = ferrum(&[args[0].as_ref(), path.as_os_str()]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{}: {stderr}", args[0]);
+            assert!(stderr.contains(message), "{}: {stderr}", args[0]);
+        }
+    }
+
+    let path = write_config(dir.path(), &config);
+    let output = ferrum(&["check".as_ref(), path.as_os_str()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let gateway = Process::start(&path, port);
+    // No slice yet: the composition prunes the entry, nothing is bound.
+    assert_eq!(policies(&gateway.metrics()), 0);
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 404);
+    let (status, reply) = admin_put(
+        admin,
+        "/v1/tenants/initech/config",
+        INITECH_TOKEN,
+        &initech_slice(app, &["app"]),
+    );
+    assert_eq!(status, 200, "{reply}");
+    // The tenant serves the route: the platform entry is enforced (Redis absent, fail closed).
+    assert_eq!(policies(&gateway.metrics()), 1);
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 503);
+    assert_eq!(http_get_host(port, "platform.test", "/plat").0, 200);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "the denied request never left"
+    );
+    gateway.terminate();
+
+    // Restart from the same file: the persisted sidecar (platform base plus slice) is recovered
+    // and the entry is enforced from the first request.
+    let gateway = Process::start(&path, port);
+    assert_eq!(policies(&gateway.metrics()), 1);
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 503);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    gateway.terminate();
+}
+
+/// RL-09 case C regression through the admin API: `PUT /v1/config` (and `:validate`) accept a
+/// tenant-owned entry on a tenant route and the data plane enforces it; forged owners and a
+/// missing platform route are refused with 422 and the field path. An entry naming a route the
+/// tenant does not serve is accepted and pruned (design section 8, RL-05): it binds nothing until
+/// the tenant publishes that route, then it is enforced.
+#[test]
+fn fr19_delegated_admin_put_binds_tenant_route_entries_and_refuses_forgeries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = upstream();
+    let (port, admin) = (free_port(), free_port());
+    let config = delegated_config(dir.path(), port, admin, app, serde_json::json!([]));
+    let path = write_config(dir.path(), &config);
+    let gateway = Process::start(&path, port);
+    let (status, reply) = admin_put(
+        admin,
+        "/v1/tenants/initech/config",
+        INITECH_TOKEN,
+        &initech_slice(app, &["app"]),
+    );
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 200);
+    let with = |limits: serde_json::Value| {
+        let mut candidate = config.clone();
+        candidate["distributedRateLimits"] = limits;
+        candidate
+    };
+
+    for (limits, message) in [
+        (
+            route_entry("app", Some("acme"), &["initech/app"]),
+            "owner mismatch",
+        ),
+        (route_entry("app", None, &["initech/app"]), "owner mismatch"),
+        (
+            route_entry("app", None, &["missing"]),
+            "route does not exist",
+        ),
+    ] {
+        let candidate = with(serde_json::json!([limits]));
+        let (status, _, reply) = admin_request(
+            admin,
+            "POST",
+            "/v1/config:validate",
+            PLATFORM_TOKEN,
+            None,
+            Some(&candidate),
+        );
+        assert_eq!(status, 422, "validate: {reply}");
+        let (status, reply) = admin_put(admin, "/v1/config", PLATFORM_TOKEN, &candidate);
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(
+            reply["field"], "distributedRateLimits[0].routes[0]",
+            "{reply}"
+        );
+        assert!(
+            reply["message"].as_str().unwrap_or("").contains(message),
+            "{reply}"
+        );
+        assert_eq!(http_get_host(port, "initech.test", "/app").0, 200);
+    }
+
+    let candidate = with(serde_json::json!([route_entry(
+        "app",
+        Some("initech"),
+        &["initech/app"]
+    )]));
+    let (status, _, reply) = admin_request(
+        admin,
+        "POST",
+        "/v1/config:validate",
+        PLATFORM_TOKEN,
+        None,
+        Some(&candidate),
+    );
+    assert_eq!(status, 200, "validate: {reply}");
+    let (status, reply) = admin_put(admin, "/v1/config", PLATFORM_TOKEN, &candidate);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(policies(&gateway.metrics()), 1);
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 503);
+    assert_eq!(http_get_host(port, "platform.test", "/plat").0, 200);
+
+    // A route initech does not serve: accepted, pruned by the composition, nothing bound.
+    let candidate = with(serde_json::json!([route_entry(
+        "ghost",
+        Some("initech"),
+        &["initech/ghost"]
+    )]));
+    let (status, reply) = admin_put(admin, "/v1/config", PLATFORM_TOKEN, &candidate);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(policies(&gateway.metrics()), 0);
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 200);
+    // The tenant publishes it: the composition binds it and it is enforced.
+    let (status, reply) = admin_put(
+        admin,
+        "/v1/tenants/initech/config",
+        INITECH_TOKEN,
+        &initech_slice(app, &["app", "ghost"]),
+    );
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(policies(&gateway.metrics()), 1);
+    assert_eq!(http_get_host(port, "initech.test", "/ghost").0, 503);
+    assert_eq!(http_get_host(port, "initech.test", "/app").0, 200);
+    gateway.terminate();
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -145,7 +145,11 @@ Section-level rules (all in `ferrum_config::validate`, one validator for both ki
    and gives two independent buckets (acceptance case C).
 3. Every route listed in `routes` must exist, must not be a redirect route (`Route.redirect`), and
    its compiled owner (`Route.tenant`, absent = platform) must equal the entry's owner. A mismatch
-   is error `owner mismatch` (forged ownership).
+   is error `owner mismatch` (forged ownership). **(RL-09 fix)** These rules apply to the
+   configuration that is served (in delegated mode: the composition, section 2.3). The standalone
+   platform base, validated on its own before composing, defers only a tenant-owned reference
+   `<owner>/<local id>` that it does not contain; a reference naming another tenant's or the
+   platform's namespace is `owner mismatch` there too, and every other rule applies unchanged.
 4. A route may be covered by **at most one** entry: listed twice, or listed by a route entry while
    its owner also has a tenant entry, is error `route covered by more than one distributed limit`.
    This is what keeps "exactly one check per eligible request" literal.
@@ -163,7 +167,13 @@ Error messages follow existing practice: field path plus reason, never file cont
   /v1/tenants/{t}/config`, 422) and when a slice is parsed on its own (RL-01 test).
 - `Route` gains nothing, so a tenant route cannot reference a policy. Platform entries attach
   *to* tenant routes by their composed IDs (`acme/orders`), the same IDs the composer emits
-  ([v0.4 design](v0.4-multitenancy-design.md) section 4.1).
+  ([v0.4 design](v0.4-multitenancy-design.md) section 4.1). **(RL-09 fix)** In standalone
+  delegated mode the platform document (file, SIGHUP, admin `PUT`/`:validate`, sidecar platform
+  base) is validated with `validate_platform`, which defers those references; the composition
+  then prunes the ones the tenant does not serve (section 8) and validates the result with the
+  full rules, so an entry on a route the tenant does not serve yet is accepted and binds nothing
+  until the tenant publishes it. A first start keeps the file as the platform base rather than
+  the base split back out of its (pruned) composition.
 - In Kubernetes the policy file lives in the controller's namespace and is rendered from Helm
   values (section 7). A tenant namespace has no object that can create, change or select a policy.
 - The owner is derived (route `tenant` tag, or the platform-checked `owner` field); a request
@@ -796,6 +806,14 @@ this document stays pending until its owner lands it.
   validation entry point now ends with `validate_distributed`. `ConfigErrorKind::Unsupported`
   stays (no rule produces it). The controller's `RL-05:` call sites run the full
   `validate::validate_config` on the applied candidate.
+  **(RL-09 fix)** `validate_platform(&Config)`: `validate` of a delegated-mode platform base
+  (section 2.2 rule 3). `parse`, `load` and `load_with_assets` (operator documents) use it;
+  `validate`, `validate_distributed`, `collect_assets`, `revalidate_retained` and
+  `load_with_assets_limited` (the Kubernetes loader) keep the full rules, and so do
+  `tenancy::compose` and every revision the admin service applies or recovers. Without `tenancy`
+  both are the same. `tenancy::prune_distributed` is public (`ferrum check` binds what the base
+  itself binds in delegated mode); a process without the admin API composes nothing and runs
+  `validate_distributed` on the file at boot and SIGHUP.
   Rule refinements: a backend whose `gateway` is `<namespace>/<name>` (the translator's form; the
   name part may be a DNS subdomain) requires every `id` to be a `TranslatedId` whose shape matches
   `kind`, the same translated `id` under two owners is `conflicting id`, and every route of a

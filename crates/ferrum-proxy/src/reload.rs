@@ -62,6 +62,9 @@ impl ReloadService {
         let factory = self.stores.clone();
         let candidate = tokio::task::spawn_blocking(move || {
             let (config, assets) = ferrum_config::load_with_assets(path)?;
+            // Without the admin API nothing is composed: the file is served as it is, so no
+            // FR-19 reference is deferred to a composition (design section 2.3).
+            ferrum_config::validate_distributed(&config)?;
             ferrum_config::validate_assets(&config)?;
             immutables.check(&config)?;
             // TLS first: the snapshot may start a new FR-19 client (generation guard and

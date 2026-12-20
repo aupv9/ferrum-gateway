@@ -27,6 +27,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use distributed::Scope;
 use ferrum_model::{
     API_VERSION, Config, Listener, ListenerProtocol, ListenerTls, Upstream, dns_name,
     validate_route_path,
@@ -100,6 +101,10 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// Load one UTF-8 YAML document; relative TLS paths are relative to the config file.
+///
+/// The file is what an operator writes: in delegated (tenancy) mode it is the platform base, so
+/// it is validated like [`validate_platform`]. The configuration that is served is the composed
+/// one, which [`tenancy::compose`] validates with [`validate`].
 pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
     load_with_assets(path).map(|(config, _)| config)
 }
@@ -165,16 +170,25 @@ impl TlsAssets {
 
 /// Like [`load`], but also returns the TLS material that validation read.
 pub fn load_with_assets(path: impl AsRef<Path>) -> Result<(Config, TlsAssets), ConfigError> {
-    load_with_assets_limited(path, MAX_CONFIG_BYTES)
+    load_scoped(path.as_ref(), MAX_CONFIG_BYTES, Scope::PlatformBase)
 }
 
-/// [`load_with_assets`] with a caller-chosen size cap (the Kubernetes source accepts larger
-/// compiled configs than a hand-written standalone file).
+/// [`load_with_assets`] of a compiled configuration that is served as it is (the Kubernetes
+/// source), with a caller-chosen size cap (it accepts larger compiled configs than a
+/// hand-written standalone file). Validated like [`validate`]: nothing is deferred to a
+/// composition.
 pub fn load_with_assets_limited(
     path: impl AsRef<Path>,
     max_bytes: usize,
 ) -> Result<(Config, TlsAssets), ConfigError> {
-    let path = path.as_ref();
+    load_scoped(path.as_ref(), max_bytes, Scope::Final)
+}
+
+fn load_scoped(
+    path: &Path,
+    max_bytes: usize,
+    scope: Scope,
+) -> Result<(Config, TlsAssets), ConfigError> {
     let bytes = read_limited(path, max_bytes, "$")?;
     let mut config = decode_limited(&bytes, max_bytes)?;
     if let Some(base) = path.parent() {
@@ -239,7 +253,7 @@ pub fn load_with_assets_limited(
         }
     }
     let mut assets = TlsAssets::default();
-    validate_with_assets(&config, &mut assets)?;
+    validate_with_assets(&config, &mut assets, scope)?;
     Ok((config, assets))
 }
 
@@ -248,7 +262,7 @@ pub fn load_with_assets_limited(
 /// absolute or relative to the working directory.
 pub fn collect_assets(config: &Config) -> Result<TlsAssets, ConfigError> {
     let mut assets = TlsAssets::default();
-    validate_with_assets(config, &mut assets)?;
+    validate_with_assets(config, &mut assets, Scope::Final)?;
     Ok(assets)
 }
 
@@ -268,7 +282,7 @@ pub fn revalidate_retained(
         })),
         ..TlsAssets::default()
     };
-    validate_with_assets(config, &mut assets)?;
+    validate_with_assets(config, &mut assets, Scope::Final)?;
     assets.reuse = None;
     Ok(assets)
 }
@@ -280,9 +294,13 @@ fn unix_now() -> i64 {
 }
 
 /// Parse and validate an in-memory configuration. Relative file references use the working directory.
+///
+/// Like [`load`], this is a submitted document (the admin API body), so it is validated like
+/// [`validate_platform`]; whatever is served from it is validated again with [`validate`]
+/// (composed in delegated mode, or as it is by the admin service).
 pub fn parse(bytes: &[u8]) -> Result<Config, ConfigError> {
     let config = decode(bytes)?;
-    validate(&config)?;
+    validate_platform(&config)?;
     Ok(config)
 }
 
@@ -371,9 +389,21 @@ fn is_field_name(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-/// Validate references, route precedence, and TLS assets without starting the proxy.
+/// Validate references, route precedence, and TLS assets without starting the proxy. This is the
+/// check of a configuration that is served (in delegated mode: the composed configuration).
 pub fn validate(config: &Config) -> Result<(), ConfigError> {
-    validate_with_assets(config, &mut TlsAssets::default())
+    validate_with_assets(config, &mut TlsAssets::default(), Scope::Final)
+}
+
+/// [`validate`] for the platform base of delegated (tenancy) mode, before tenant slices are
+/// composed in: a `distributedRateLimits` entry owned by a declared tenant may name that
+/// tenant's routes by their composed IDs (`<tenant>/<route>`, design section 2.3) although the
+/// base does not contain them. Shape, owner, forged ownership (the ID's tenant prefix), coverage
+/// and every reference to a route the base does contain are checked as by [`validate`]. The
+/// composition validates the result with [`validate`], after pruning the references to routes
+/// the tenant does not serve ([`tenancy::compose`]). Without `tenancy` this is [`validate`].
+pub fn validate_platform(config: &Config) -> Result<(), ConfigError> {
+    validate_with_assets(config, &mut TlsAssets::default(), Scope::PlatformBase)
 }
 
 /// Validates one route in isolation with exactly the checks `validate` applies to it (match
@@ -400,7 +430,11 @@ fn validate_scope(route: &ferrum_model::Route, base: &str) -> Result<(), ConfigE
     }
 }
 
-fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), ConfigError> {
+fn validate_with_assets(
+    config: &Config,
+    assets: &mut TlsAssets,
+    scope: Scope,
+) -> Result<(), ConfigError> {
     if config.api_version != API_VERSION {
         return Err(ConfigError::new(
             "apiVersion",
@@ -445,7 +479,7 @@ fn validate_with_assets(config: &Config, assets: &mut TlsAssets) -> Result<(), C
     if config.tenancy.is_some() {
         tenancy::verify_composed(config, &[])?;
     }
-    distributed::validate_distributed(config)
+    distributed::validate_scoped(config, scope)
 }
 
 fn validate_limits(config: &Config) -> Result<(), ConfigError> {

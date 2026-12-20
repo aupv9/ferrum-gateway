@@ -4,6 +4,7 @@
 //! * [`verify_composed`]: publish-time ownership re-check of tenant-tagged objects.
 //! * [`compose`]: pure composition of a platform base and tenant slices into one ordinary
 //!   [`Config`], lenient (violations become exclusions) or strict for one tenant.
+//! * [`prune_distributed`]: the FR-19 references to tenant routes a composition left out.
 //! * [`strip_tenant_objects`], [`split_tenant_objects`], [`reject_tenant_objects`],
 //!   [`parse_slice`], [`slice_canonical_bytes`] and [`validate_upstream_fragment`].
 //!
@@ -24,7 +25,7 @@ use ferrum_tenancy::{ExclusionReason, TenantComposition};
 
 use crate::ConfigError;
 
-pub use compose::compose;
+pub use compose::{compose, prune_distributed};
 pub use platform::validate_tenancy;
 pub use slice::{
     parse_slice, reject_tenant_objects, slice_canonical_bytes, split_tenant_objects,

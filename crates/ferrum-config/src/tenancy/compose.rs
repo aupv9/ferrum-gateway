@@ -442,7 +442,11 @@ fn build(
 /// therefore can neither be blocked from deleting its own route nor make the platform composition
 /// fail. Platform-owned entries, tenant-kind entries and references outside the owner's namespace
 /// are left alone, so a platform typo or a forged owner still fails validation.
-fn prune_distributed(config: &mut Config) {
+///
+/// Applied to a platform base alone (`ferrum check`, which does not read the slices), it leaves
+/// what the base itself binds: the references deferred by [`crate::validate_platform`] are the
+/// ones it drops.
+pub fn prune_distributed(config: &mut Config) {
     if config.distributed_rate_limits.is_empty() {
         return;
     }

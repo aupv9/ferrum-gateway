@@ -117,7 +117,17 @@ fn check(path: &Path, deep: bool) -> ExitCode {
     }
     // FR-19: the same capability check boot, reload, the admin API and the Kubernetes provider
     // run (client settings, bucket identities, route bindings). Never connects to Redis.
-    if let Err(error) = ferrum_proxy::check_distributed(&config) {
+    // Delegated mode serves the composition of this base and the tenant slices, which `check`
+    // does not read: references to tenant routes are checked when composing (design section
+    // 2.3), here only what the base itself binds. Otherwise the file is served as it is.
+    let mut served = config.clone();
+    let checked = if config.tenancy.is_some() && config.admin.is_some() {
+        ferrum_config::tenancy::prune_distributed(&mut served);
+        Ok(())
+    } else {
+        ferrum_config::validate_distributed(&config).map_err(|error| error.to_string())
+    };
+    if let Err(error) = checked.and_then(|()| ferrum_proxy::check_distributed(&served)) {
         eprintln!("{}: {error}", path.display());
         return ExitCode::FAILURE;
     }

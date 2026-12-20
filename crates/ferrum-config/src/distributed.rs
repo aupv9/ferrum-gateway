@@ -21,7 +21,7 @@ use ferrum_model::{
     MAX_DISTRIBUTED_BURST, MAX_DISTRIBUTED_RATE, MAX_DISTRIBUTED_RATE_LIMITS,
     MAX_DISTRIBUTED_ROUTES, RateLimitBackend, Route, dns_name,
 };
-use ferrum_tenancy::{IdError, TenantId};
+use ferrum_tenancy::{IdError, TenantId, is_local_id};
 use openssl::x509::X509;
 
 use crate::{ConfigError, read_limited};
@@ -175,9 +175,29 @@ fn is_kubernetes_gateway(backend: &RateLimitBackend) -> bool {
     backend.gateway.as_deref().is_some_and(|g| g.contains('/'))
 }
 
+/// Which configuration a validation pass sees.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Scope {
+    /// The configuration that is served: a standalone file, a composed delegated-mode
+    /// configuration, a recovered or retained revision, a Kubernetes revision. Every rule of
+    /// design section 2.2 applies to every reference.
+    Final,
+    /// The platform base of delegated (tenancy) mode before composition: tenant routes live in
+    /// the slices, so a reference of a tenant-owned entry to `<owner>/<local id>` that the base
+    /// does not contain is deferred to the composed configuration ([`Scope::Final`]), where it
+    /// must exist or is pruned by composition. Every other rule still applies.
+    PlatformBase,
+}
+
 /// Validate `rateLimitBackend` and every `distributedRateLimits` entry against the compiled
-/// routes and the tenancy section (design section 2.2). One function for both kinds; pure.
+/// routes and the tenancy section (design section 2.2). One function for both kinds; pure. This
+/// is the rule set for a configuration that is served (composed, in delegated mode).
 pub fn validate_distributed(config: &Config) -> Result<()> {
+    validate_scoped(config, Scope::Final)
+}
+
+/// [`validate_distributed`] for `scope`.
+pub(crate) fn validate_scoped(config: &Config, scope: Scope) -> Result<()> {
     if let Some(backend) = &config.rate_limit_backend {
         validate_backend(backend)?;
     }
@@ -256,14 +276,24 @@ pub fn validate_distributed(config: &Config) -> Result<()> {
             if !listed.insert(id.as_str()) {
                 return err(field, "duplicate route");
             }
-            let Some(route) = routes.get(id.as_str()) else {
-                return err(field, "route does not exist");
-            };
-            if route.redirect.is_some() {
-                return err(field, "redirect routes cannot carry a distributed limit");
-            }
-            if route.tenant.as_deref() != owner {
-                return err(field, "owner mismatch");
+            match routes.get(id.as_str()) {
+                Some(route) => {
+                    if route.redirect.is_some() {
+                        return err(field, "redirect routes cannot carry a distributed limit");
+                    }
+                    if route.tenant.as_deref() != owner {
+                        return err(field, "owner mismatch");
+                    }
+                }
+                // Design section 2.3: a tenant-owned entry names the owner's routes by their
+                // composed IDs, which the platform base does not contain yet. The owner is
+                // still checked against the ID's tenant prefix (forged ownership).
+                None if scope == Scope::PlatformBase => match composed_owner(config, id) {
+                    Some(tenant) if Some(tenant) == owner => {}
+                    Some(_) => return err(field, "owner mismatch"),
+                    None => return err(field, "route does not exist"),
+                },
+                None => return err(field, "route does not exist"),
             }
             if let Some(prefix) = &prefix {
                 let local = match owner {
@@ -284,6 +314,19 @@ pub fn validate_distributed(config: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The declared tenant whose composed route ID `id` would be (`<tenant>/<local id>`, standalone
+/// delegated mode, docs/v0.4-multitenancy-design.md section 4.1), if any.
+fn composed_owner<'a>(config: &Config, id: &'a str) -> Option<&'a str> {
+    let (tenant, local) = id.split_once('/')?;
+    let declared = config
+        .tenancy
+        .as_ref()?
+        .tenants
+        .iter()
+        .any(|t| t.id == tenant);
+    (declared && is_local_id(local)).then_some(tenant)
 }
 
 fn validate_entry(config: &Config, limit: &DistributedRateLimit, base: &str) -> Result<()> {

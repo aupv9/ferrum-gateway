@@ -107,6 +107,9 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         ..Extras::default()
     };
     let Some(admin) = config.admin.clone() else {
+        // Nothing is composed: the file is the served configuration, so no reference is
+        // deferred to a composition (FR-19, design section 2.3).
+        ferrum_config::validate_distributed(&config).map_err(|e| e.to_string())?;
         return Ok(Prepared {
             config,
             assets,
