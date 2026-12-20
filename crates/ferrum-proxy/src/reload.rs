@@ -86,8 +86,8 @@ impl ReloadService {
         let revision = self.revisions.publish(expected, candidate)?.revision;
         let published = self.revisions.current();
         published.value.publish_tenant_metrics(&self.metrics);
-        published.value.publish_distributed_metrics(&self.metrics);
         distributed::retire(&previous.value.distributed, &published.value.distributed);
+        published.value.publish_distributed_metrics(&self.metrics);
         self.tls.swap(tls, &self.metrics);
         self.probe_tx.send_replace(targets);
         self.stores_tx.send_replace(stores);

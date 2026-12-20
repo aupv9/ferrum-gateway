@@ -207,8 +207,8 @@ impl ProxyPlane {
             .map_err(|e| e.to_string())?;
         let published = inner.revisions.current();
         published.value.publish_tenant_metrics(&inner.metrics);
-        published.value.publish_distributed_metrics(&inner.metrics);
         distributed::retire(&current.value.distributed, &published.value.distributed);
+        published.value.publish_distributed_metrics(&inner.metrics);
         let _ = tenant_metrics;
         // Infallible swap right after the routing snapshot is published.
         inner.tls.swap(tls, &inner.metrics);

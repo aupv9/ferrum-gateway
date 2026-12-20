@@ -38,9 +38,9 @@ use ferrum_model::{Config, Limits, ListenerProtocol, Upstream, UpstreamProtocol}
 use ferrum_policy::PolicyOutcome;
 use ferrum_router::{RequestView, RouteIndex, normalize_authority, normalize_path};
 use ferrum_telemetry::{
-    AccessLog, AccessLogger, ActiveRequest, DistributedCheckResult, DistributedDecision,
-    ErrorClass, Metrics, PolicyRejectReason, RequestSpanInfo, RequestTrace, RetryBudgetResult,
-    TenantRejectReason, Tracer, TracingConfig,
+    AccessLog, AccessLogger, ActiveRequest, DistributedBreakerState, DistributedCheckResult,
+    DistributedDecision, ErrorClass, Metrics, PolicyRejectReason, RequestSpanInfo, RequestTrace,
+    RetryBudgetResult, TenantRejectReason, Tracer, TracingConfig,
 };
 use ferrum_upstream::WeightedPool;
 use pingora::{
@@ -168,9 +168,17 @@ impl Snapshot {
         })
     }
 
-    /// Publish the FR-19 bindings gauge for this snapshot.
+    /// Publish the FR-19 bindings gauge for this snapshot. Without a running client (no backend,
+    /// or a backend without entries) the client gauges are reset as well: the retired client is
+    /// muted and would otherwise leave its last connection count and breaker state behind (an
+    /// open breaker would keep alerting with no backend configured). Call after
+    /// [`distributed::retire`], so the retired client can no longer overwrite them.
     fn publish_distributed_metrics(&self, metrics: &Metrics) {
         metrics.set_distributed_policies(self.distributed.policies as u64);
+        if self.distributed.backend.is_none() {
+            metrics.set_distributed_connections(0, 0);
+            metrics.set_distributed_breaker_state(DistributedBreakerState::Closed);
+        }
     }
 
     /// Tenant that owns `pool` (by its compiled tag), when delegated mode is on. Platform-owned

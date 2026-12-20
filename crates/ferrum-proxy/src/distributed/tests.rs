@@ -101,9 +101,20 @@ impl DistributedStore for Probe {
 struct FakeFactory {
     started: Mutex<Vec<(Arc<Probe>, Duration)>>,
     closed: Arc<AtomicUsize>,
+    /// The process metrics, as `run_with` hands them to the factory (a real client reports
+    /// its pool and breaker there).
+    metrics: Mutex<Option<Metrics>>,
 }
 
 impl FakeFactory {
+    fn metrics(&self) -> Metrics {
+        self.metrics
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("run_with built the factory")
+    }
+
     fn starts(&self) -> usize {
         self.started.lock().unwrap().len()
     }
@@ -507,7 +518,10 @@ impl Gateway {
                 ferrum_config::TlsAssets::default(),
                 Path::new("/nonexistent/ferrum.yaml"),
                 extras,
-                move |_| stores as Arc<dyn StoreFactory>,
+                move |metrics| {
+                    *stores.metrics.lock().unwrap() = Some(metrics.clone());
+                    stores as Arc<dyn StoreFactory>
+                },
             );
         });
         wait_for(
@@ -1308,6 +1322,57 @@ fn fr19_reload_reuses_the_client_keeps_last_good_and_retires_changed_backends() 
     );
     wait_for(|| gw.factory.closed() == 2, "the unused client to close");
     assert_eq!(gw.factory.starts(), 2);
+}
+
+/// RL-11 review fix: a retired client is muted, so when no client replaces it (every policy or
+/// the whole backend removed) its last pool and breaker values used to stay in the gauges for
+/// good, e.g. `distributed_rate_limit_breaker_state 2` alerting with no backend configured.
+#[test]
+fn fr19_removing_every_policy_resets_the_client_gauges() {
+    use ferrum_telemetry::DistributedBreakerState;
+    let gw = Gateway::start();
+    assert_eq!(gw.get("/plain").status, 200);
+    // What the running client last reported: pooled connections and an open breaker.
+    let metrics = gw.factory.metrics();
+    metrics.set_distributed_connections(3, 1);
+    metrics.set_distributed_breaker_state(DistributedBreakerState::Open);
+    let text = gw.metrics();
+    assert_eq!(
+        metric_line(&text, "distributed_rate_limit_breaker_state "),
+        Some(2)
+    );
+    // An unrelated change keeps the client and so its gauges.
+    let unrelated = Knobs {
+        extra_route: true,
+        ..Knobs::default()
+    };
+    gw.plane.install(2, &gw.config(&unrelated)).unwrap();
+    let text = gw.metrics();
+    assert_eq!(
+        metric_line(&text, "distributed_rate_limit_connections{state=\"idle\"} "),
+        Some(3)
+    );
+    assert_eq!(
+        metric_line(&text, "distributed_rate_limit_breaker_state "),
+        Some(2)
+    );
+    // No entry left: no client runs, so nothing is connected and no breaker is open.
+    let removed = Knobs {
+        limits: false,
+        extra_route: true,
+        ..Knobs::default()
+    };
+    gw.plane.install(3, &gw.config(&removed)).unwrap();
+    let text = gw.metrics();
+    for (series, value) in [
+        ("distributed_rate_limit_policies ", 0),
+        ("distributed_rate_limit_connections{state=\"idle\"} ", 0),
+        ("distributed_rate_limit_connections{state=\"busy\"} ", 0),
+        ("distributed_rate_limit_breaker_state ", 0),
+    ] {
+        assert_eq!(metric_line(&text, series), Some(value), "{series}");
+    }
+    wait_for(|| gw.factory.closed() == 1, "the unused client to close");
 }
 
 /// A real `RedisStore` against an endpoint that refuses connections: fail-closed answers come

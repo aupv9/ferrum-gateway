@@ -1,0 +1,114 @@
+{
+ "label": "INDICATIVE, NON-AUTHORITATIVE: one 4-vCPU Linux VM; the generator, the gateways, the upstream and Redis (TLS, loopback) share the host (pinned CPU sets), so Redis is 'in the same zone' only in the sense of the same host. Not a capacity claim for separate hosts.",
+ "utc": "2026-12-20T20:52:36+00:00",
+ "host": {
+  "kernel": "6.18.44-fc-v3140",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cpus": 4,
+  "python": "3.13.18"
+ },
+ "harness_head": "9628a170733f",
+ "harness_dirty": true,
+ "cpusets": {
+  "loadgen": "0",
+  "upstream": "1",
+  "gateways": "2,3",
+  "redis": "2,3"
+ },
+ "binaries": {
+  "base": {
+   "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-base",
+   "sha256": "2df0166c924996b1a7309d298b200f7c6311186d823065f5ef67a000e7e42f0a"
+  },
+  "cand": {
+   "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+   "sha256": "bc838832c1f0a6cff513e6b0e7dce9d05493dc86fa7eb0d2be4196789b6c73c7"
+  }
+ },
+ "redis_server": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d064f9f48c901a92",
+ "scenario": "compare",
+ "argv": [
+  "compare",
+  "--cand",
+  "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+  "--base",
+  "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-base",
+  "--out",
+  "/home/user/ferrum-gateway/docs/benchmarks/results/distributed-rate-limit/compare",
+  "--work",
+  "/tmp/claude-0/s/238244565509/scratchpad/RL-11/work",
+  "--rate",
+  "2000",
+  "--reps",
+  "10",
+  "--warmup",
+  "15",
+  "--duration",
+  "75",
+  "--modes",
+  "base,disabled"
+ ],
+ "rate": 2000,
+ "reps": 10,
+ "warmup_s": 15.0,
+ "duration_s": 75.0,
+ "modes": "base,disabled",
+ "shapes": "balanced,skewed",
+ "earlier_invocations": [
+  {
+   "label": "INDICATIVE, NON-AUTHORITATIVE: one 4-vCPU Linux VM; the generator, the gateways, the upstream and Redis (TLS, loopback) share the host (pinned CPU sets), so Redis is 'in the same zone' only in the sense of the same host. Not a capacity claim for separate hosts.",
+   "utc": "2026-12-20T19:07:49+00:00",
+   "host": {
+    "kernel": "6.18.44-fc-v3140",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cpus": 4,
+    "python": "3.13.18"
+   },
+   "harness_head": "9628a170733f",
+   "harness_dirty": true,
+   "cpusets": {
+    "loadgen": "0",
+    "upstream": "1",
+    "gateways": "2,3",
+    "redis": "2,3"
+   },
+   "binaries": {
+    "base": {
+     "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-base",
+     "sha256": "2df0166c924996b1a7309d298b200f7c6311186d823065f5ef67a000e7e42f0a"
+    },
+    "cand": {
+     "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+     "sha256": "bc838832c1f0a6cff513e6b0e7dce9d05493dc86fa7eb0d2be4196789b6c73c7"
+    }
+   },
+   "redis_server": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d064f9f48c901a92",
+   "scenario": "compare",
+   "argv": [
+    "compare",
+    "--cand",
+    "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+    "--base",
+    "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-base",
+    "--out",
+    "/home/user/ferrum-gateway/docs/benchmarks/results/distributed-rate-limit/compare",
+    "--work",
+    "/tmp/claude-0/s/238244565509/scratchpad/RL-11/work",
+    "--rate",
+    "2000",
+    "--reps",
+    "5",
+    "--warmup",
+    "15",
+    "--duration",
+    "75"
+   ],
+   "rate": 2000,
+   "reps": 5,
+   "warmup_s": 15.0,
+   "duration_s": 75.0,
+   "modes": "base,disabled,local,hot,many",
+   "shapes": "balanced,skewed"
+  }
+ ]
+}

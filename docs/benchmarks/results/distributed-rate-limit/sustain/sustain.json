@@ -1,0 +1,127 @@
+{
+ "scenario": "sustain",
+ "meta": {
+  "label": "INDICATIVE, NON-AUTHORITATIVE: one 4-vCPU Linux VM; the generator, the gateways, the upstream and Redis (TLS, loopback) share the host (pinned CPU sets), so Redis is 'in the same zone' only in the sense of the same host. Not a capacity claim for separate hosts.",
+  "utc": "2026-12-20T20:11:20+00:00",
+  "host": {
+   "kernel": "6.18.44-fc-v3140",
+   "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "cpus": 4,
+   "python": "3.13.18"
+  },
+  "harness_head": "9628a170733f",
+  "harness_dirty": true,
+  "cpusets": {
+   "loadgen": "0",
+   "upstream": "1",
+   "gateways": "2,3",
+   "redis": "2,3"
+  },
+  "binaries": {
+   "cand": {
+    "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+    "sha256": "bc838832c1f0a6cff513e6b0e7dce9d05493dc86fa7eb0d2be4196789b6c73c7"
+   }
+  },
+  "redis_server": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d064f9f48c901a92"
+ },
+ "policy": {
+  "rate": 300,
+  "burst": 50
+ },
+ "offered_rps": 900,
+ "hold_s": 60.0,
+ "gateways": 3,
+ "shape": "skewed",
+ "server_elapsed_us": 60001771,
+ "upstream_hits": 18001,
+ "replenished_tokens": 18000.5,
+ "consumed_ratio": 1.0,
+ "upper_bound": 18050,
+ "evalsha_executions": 54002,
+ "checks": {
+  "allowed/none": 18001,
+  "denied/none": 36004
+ },
+ "per_gateway_checks": [
+  {
+   "allowed/none": 16150,
+   "denied/none": 32455
+  },
+  {
+   "allowed/none": 978,
+   "denied/none": 1722
+  },
+  {
+   "allowed/none": 873,
+   "denied/none": 1827
+  }
+ ],
+ "allowed_by_metrics": 18001,
+ "client_status": {
+  "200": 24048,
+  "429": 47952
+ },
+ "client_per_target": {
+  "48617": {
+   "200": 21585,
+   "429": 43215
+  },
+  "40253": {
+   "200": 1297,
+   "429": 2303
+  },
+  "56395": {
+   "200": 1166,
+   "429": 2434
+  }
+ },
+ "client_weights": {
+  "gw0": 18,
+  "gw1": 1,
+  "gw2": 1
+ },
+ "client_latency_ms": {
+  "n": 72000,
+  "p50": 1.049,
+  "p99": 2.804,
+  "max": 11.399
+ },
+ "pass": {
+  "consumed_ge_95pct": true,
+  "within_bound": true,
+  "no_backend_failures": true,
+  "only_200_429": true
+ },
+ "failures": {},
+ "passed": true,
+ "gateway_stop": [
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797797481010,\"request_id\":2,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":8.539581,\"upstream_ms\":1.218203,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797481010,\"request_id\":5,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":4.902621,\"upstream_ms\":1.187972,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797481010,\"request_id\":1,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":9.863148,\"upstream_ms\":1.269981,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 64800
+  },
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797797481024,\"request_id\":1,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":3.885132,\"upstream_ms\":0.6644599999999999,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797481043,\"request_id\":2,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.421528,\"upstream_ms\":0.183453,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797481065,\"request_id\":3,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.44242800000000004,\"upstream_ms\":0.207635,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 3600
+  },
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797797481024,\"request_id\":1,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":3.377621,\"upstream_ms\":0.961329,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797481044,\"request_id\":2,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.420973,\"upstream_ms\":0.176347,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797481066,\"request_id\":3,\"route\":\"r\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.5591619999999999,\"upstream_ms\":0.288423,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 3600
+  }
+ ]
+}

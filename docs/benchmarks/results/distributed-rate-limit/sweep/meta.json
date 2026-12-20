@@ -1,0 +1,97 @@
+{
+ "label": "INDICATIVE, NON-AUTHORITATIVE: one 4-vCPU Linux VM; the generator, the gateways, the upstream and Redis (TLS, loopback) share the host (pinned CPU sets), so Redis is 'in the same zone' only in the sense of the same host. Not a capacity claim for separate hosts.",
+ "utc": "2026-12-20T20:36:27+00:00",
+ "host": {
+  "kernel": "6.18.44-fc-v3140",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cpus": 4,
+  "python": "3.13.18"
+ },
+ "harness_head": "9628a170733f",
+ "harness_dirty": true,
+ "cpusets": {
+  "loadgen": "0",
+  "upstream": "1",
+  "gateways": "2,3",
+  "redis": "2,3"
+ },
+ "binaries": {
+  "cand": {
+   "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+   "sha256": "bc838832c1f0a6cff513e6b0e7dce9d05493dc86fa7eb0d2be4196789b6c73c7"
+  }
+ },
+ "redis_server": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d064f9f48c901a92",
+ "scenario": "sweep",
+ "argv": [
+  "sweep",
+  "--cand",
+  "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+  "--out",
+  "/home/user/ferrum-gateway/docs/benchmarks/results/distributed-rate-limit/sweep",
+  "--work",
+  "/tmp/claude-0/s/238244565509/scratchpad/RL-11/work",
+  "--rates",
+  "12000,14000,16000,20000",
+  "--reps",
+  "3",
+  "--modes",
+  "disabled,hot,many"
+ ],
+ "rates": "12000,14000,16000,20000",
+ "reps": 3,
+ "warmup_s": 5,
+ "duration_s": 25,
+ "modes": "disabled,hot,many",
+ "shape": "balanced",
+ "earlier_invocations": [
+  {
+   "label": "INDICATIVE, NON-AUTHORITATIVE: one 4-vCPU Linux VM; the generator, the gateways, the upstream and Redis (TLS, loopback) share the host (pinned CPU sets), so Redis is 'in the same zone' only in the sense of the same host. Not a capacity claim for separate hosts.",
+   "utc": "2026-12-20T20:15:42+00:00",
+   "host": {
+    "kernel": "6.18.44-fc-v3140",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cpus": 4,
+    "python": "3.13.18"
+   },
+   "harness_head": "9628a170733f",
+   "harness_dirty": true,
+   "cpusets": {
+    "loadgen": "0",
+    "upstream": "1",
+    "gateways": "2,3",
+    "redis": "2,3"
+   },
+   "binaries": {
+    "cand": {
+     "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+     "sha256": "bc838832c1f0a6cff513e6b0e7dce9d05493dc86fa7eb0d2be4196789b6c73c7"
+    }
+   },
+   "redis_server": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d064f9f48c901a92",
+   "scenario": "sweep",
+   "argv": [
+    "sweep",
+    "--cand",
+    "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+    "--out",
+    "/home/user/ferrum-gateway/docs/benchmarks/results/distributed-rate-limit/sweep",
+    "--work",
+    "/tmp/claude-0/s/238244565509/scratchpad/RL-11/work",
+    "--rates",
+    "2000,4000,6000,8000,10000",
+    "--reps",
+    "3",
+    "--modes",
+    "disabled,hot,many"
+   ],
+   "rates": "2000,4000,6000,8000,10000",
+   "reps": 3,
+   "warmup_s": 5,
+   "duration_s": 25,
+   "modes": "disabled,hot,many",
+   "shape": "balanced",
+   "note": "reconstructed by hand from the chain script and log: the second invocation overwrote meta.json before write_meta kept history"
+  }
+ ]
+}

@@ -1,0 +1,98 @@
+{
+ "wrong serverName": {
+  "statuses": [
+   503,
+   503,
+   503,
+   503,
+   503,
+   503
+  ],
+  "evalsha": 0,
+  "checks": {
+   "failed_closed/breaker_open": 1,
+   "failed_closed/tls": 5
+  },
+  "connects": {
+   "distributed_rate_limit_connects_total{result=\"ok\"}": 0.0,
+   "distributed_rate_limit_connects_total{result=\"connect\"}": 0.0,
+   "distributed_rate_limit_connects_total{result=\"tls\"}": 1.0,
+   "distributed_rate_limit_connects_total{result=\"auth\"}": 0.0
+  }
+ },
+ "unrelated CA": {
+  "statuses": [
+   503,
+   503,
+   503,
+   503,
+   503,
+   503
+  ],
+  "evalsha": 0,
+  "checks": {
+   "failed_closed/breaker_open": 1,
+   "failed_closed/tls": 5
+  },
+  "connects": {
+   "distributed_rate_limit_connects_total{result=\"ok\"}": 0.0,
+   "distributed_rate_limit_connects_total{result=\"connect\"}": 0.0,
+   "distributed_rate_limit_connects_total{result=\"tls\"}": 1.0,
+   "distributed_rate_limit_connects_total{result=\"auth\"}": 0.0
+  }
+ },
+ "correct": {
+  "statuses": [
+   200,
+   200,
+   200,
+   200,
+   200,
+   200
+  ],
+  "evalsha": 7,
+  "checks": {
+   "allowed/none": 6
+  },
+  "connects": {
+   "distributed_rate_limit_connects_total{result=\"ok\"}": 1.0,
+   "distributed_rate_limit_connects_total{result=\"connect\"}": 0.0,
+   "distributed_rate_limit_connects_total{result=\"tls\"}": 0.0,
+   "distributed_rate_limit_connects_total{result=\"auth\"}": 0.0
+  }
+ },
+ "passwordFile modes (check --deep)": {
+  "0o600": {
+   "exit": 0,
+   "message": "Configuration is valid."
+  },
+  "0o640": {
+   "exit": 0,
+   "message": "Configuration is valid."
+  },
+  "0o440": {
+   "exit": 0,
+   "message": "Configuration is valid."
+  },
+  "0o644": {
+   "exit": 1,
+   "message": "09/scratchpad/RL-11/review/work/mode/c.json: rateLimitBackend.passwordFile: secret file must not be writable by group or accessible by others (chmod 600 or 640)"
+  },
+  "0o660": {
+   "exit": 1,
+   "message": "09/scratchpad/RL-11/review/work/mode/c.json: rateLimitBackend.passwordFile: secret file must not be writable by group or accessible by others (chmod 600 or 640)"
+  },
+  "0o604": {
+   "exit": 1,
+   "message": "09/scratchpad/RL-11/review/work/mode/c.json: rateLimitBackend.passwordFile: secret file must not be writable by group or accessible by others (chmod 600 or 640)"
+  }
+ },
+ "base binary check": {
+  "exit": 1,
+  "message": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/review/work/mode/c.json: rateLimitBackend: unknown field at line 1, column 359"
+ },
+ "candidate binary check": {
+  "exit": 0,
+  "message": "Configuration is valid."
+ }
+}
