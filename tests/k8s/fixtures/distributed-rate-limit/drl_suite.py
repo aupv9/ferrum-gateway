@@ -46,8 +46,8 @@ SHARED_KEY = f"{PLATFORM}/{SHARED}"
 ENDPOINT = f"{REDIS}:6380"
 LOAD_RATE, LOAD_BURST, LOAD_RPS = 20, 40, 60
 
-RESULTS = {"passed": 0, "failed": 0, "failures": [], "skipped": []}
-EV = {"schema": "ferrum-rl10-evidence/1", "realm_is_fresh": True, "cases": {}}
+RESULTS = {"passed": 0, "failed": 0, "failures": []}
+EV = {"schema": "ferrum-rl10-evidence/1", "cases": {}}
 
 
 def log(msg):
@@ -65,16 +65,11 @@ def check(cond, name, detail=None):
     return bool(cond)
 
 
-def skip(name, reason):
-    RESULTS["skipped"].append({"name": name, "reason": reason})
-    log(f"SKIP {name}: {reason}")
-
-
 # ------------------------------------------------------------------ kubectl / helm
 
 def k(*args, ns=None, stdin=None, check_rc=True, timeout=120):
     cmd = ["kubectl", "--context", CTX] + (["-n", ns] if ns else []) + list(args)
-    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout, check=False)
     if check_rc and r.returncode:
         raise RuntimeError(f"kubectl {' '.join(args[:3])}: {r.stderr.strip()[-400:]}")
     return r.stdout
@@ -95,7 +90,7 @@ def helm(values, *, replicas, tenancy_file=None, timeout="4m", expect_fail=False
     if tenancy_file:
         args += ["--set", "tenancy.enabled=true", "--set-file", f"tenancy.policy={tenancy_file}"]
     started = time.monotonic()
-    r = subprocess.run(args, capture_output=True, text=True, timeout=900)
+    r = subprocess.run(args, capture_output=True, text=True, timeout=900, check=False)
     seconds = round(time.monotonic() - started, 1)
     if r.returncode and not expect_fail:
         raise RuntimeError(f"helm upgrade failed after {seconds}s: {r.stderr.strip()[-600:]}")
@@ -194,8 +189,7 @@ def controller_targets():
     text = k("get", "--raw", f"/api/v1/namespaces/{SYS}/pods/{pod}:8081/proxy/metrics", check_rc=False)
     out = {}
     for line in text.splitlines():
-        if line.startswith("ferrum_controller_ratelimit_targets{") or line.startswith(
-                "ferrum_controller_ratelimit_policy_loaded "):
+        if line.startswith(("ferrum_controller_ratelimit_targets{", "ferrum_controller_ratelimit_policy_loaded ")):
             series, value = line.rsplit(" ", 1)
             out[series] = float(value)
     return out
@@ -549,12 +543,14 @@ def tenancy_file():
 
 
 def tenant_echo(ns, marker):
+    serve = (f'for d in /www /www/p1 /www/p2 /www/z; do mkdir -p $d && echo "echo-{marker}" > $d/index.html; done'
+             " && exec httpd -f -p 8080 -h /www")
     return [{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "echo", "namespace": ns},
              "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "echo"}},
                       "template": {"metadata": {"labels": {"app": "echo"}}, "spec": {
                           "terminationGracePeriodSeconds": 0,
                           "containers": [{"name": "echo", "image": "busybox:1.37", "imagePullPolicy": "IfNotPresent",
-                                          "command": ["sh", "-c", f'for d in /www /www/p1 /www/p2 /www/z; do mkdir -p $d && echo "echo-{marker}" > $d/index.html; done && exec httpd -f -p 8080 -h /www'],
+                                          "command": ["sh", "-c", serve],
                                           "ports": [{"containerPort": 8080}],
                                           "readinessProbe": {"httpGet": {"path": "/", "port": 8080}, "periodSeconds": 1}}]}}}},
             {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "echo", "namespace": ns},
@@ -732,7 +728,7 @@ def steady(epoch, name, ps, weights=None, window=60, secret=None):
     return row
 
 
-def transition(epoch, name, action, *, via_service=True, ps=None):
+def transition(epoch, name, action):
     ip = svc_ip(NS, GW)
     tg = [{"ip": ip, "host": "load.drl.test", "path": "/", "tag": "service"}]
     before = snapshot(NS, GW)
@@ -942,7 +938,7 @@ def leak_check():
 def main(argv):
     cases = argv or ["F", "G"]
     EV["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    EV["realm"] = "per-run (not recorded)"
+    EV["realm"] = REALM  # fresh per run; not a secret (keys and credentials are never recorded)
     try:
         if "F" in cases:
             log("== F) Kubernetes targets: HTTPRoute expansions, same-name GRPCRoute, delegated tenants")
@@ -970,7 +966,7 @@ def main(argv):
         RESULTS["failures"].append("credential found in evidence")
         text = "{}"
     EVIDENCE.write_text(text)
-    log(f"passed={RESULTS['passed']} failed={RESULTS['failed']} skipped={len(RESULTS['skipped'])}")
+    log(f"passed={RESULTS['passed']} failed={RESULTS['failed']}")
     for f in RESULTS["failures"]:
         log(f"  failed: {f[:300]}")
     log(f"evidence: {EVIDENCE}")

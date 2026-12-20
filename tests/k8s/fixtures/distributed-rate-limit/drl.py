@@ -20,7 +20,6 @@ are named by the caller and reported as presence, parameters and tokens only.
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -244,31 +243,39 @@ def summarise(results):
 
 
 def cmd_burst(spec):
-    """Concurrent requests behind a barrier, bracketed with Redis TIME."""
-    requests = spec["requests"]
-    barrier = threading.Barrier(min(len(requests), spec.get("concurrency", 16)))
-    local = threading.local()
+    """Concurrent requests behind a barrier, bracketed with Redis TIME.
 
-    def one(target):
-        if not hasattr(local, "sender"):
-            local.sender = Sender()
-            try:
-                barrier.wait(timeout=10)
-            except threading.BrokenBarrierError:
-                pass
-        result = local.sender.send(target)
-        result["tag"] = target.get("tag", "")
-        return result
+    `concurrency` threads each take every n-th request, wait at one barrier, then send their
+    share back to back on one keep-alive connection per target.
+    """
+    requests = spec["requests"]
+    n = max(1, min(len(requests), spec.get("concurrency", 16)))
+    barrier = threading.Barrier(n)
+    results = [None] * len(requests)
+
+    def worker(index):
+        sender = Sender()
+        try:
+            barrier.wait(timeout=30)
+        except threading.BrokenBarrierError:
+            pass
+        for i in range(index, len(requests), n):
+            result = sender.send(requests[i])
+            result["tag"] = requests[i].get("tag", "")
+            results[i] = result
 
     with admin_client(spec["redis"], spec["serverName"]) as client:
         t0 = redis_time_us(client)
-        with ThreadPoolExecutor(max_workers=barrier.parties) as pool:
-            results = list(pool.map(one, requests))
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
         t1 = redis_time_us(client)
     by_tag = {}
     for r in results:
         by_tag.setdefault(r["tag"], []).append(r)
-    return {"t0_us": t0, "t1_us": t1, "total": summarise(results),
+    return {"t0_us": t0, "t1_us": t1, "barrier_broken": barrier.broken, "total": summarise(results),
             "by_tag": {tag: summarise(rs) for tag, rs in sorted(by_tag.items())}}
 
 
