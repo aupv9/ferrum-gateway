@@ -405,13 +405,13 @@ Precedence of the response: **429** (a definitive denial) > **504** (route deadl
 | Reply `denied` | yes | reused | — | 429, `Retry-After` from reply | 429 | success |
 | Route deadline already elapsed (before) | no | — | `deadline` | 504 | 504 | not counted |
 | Check budget ends because the route deadline ends | maybe | destroyed | `deadline` | 504 | 504 | not counted |
-| Timeout (`timeoutMs`) waiting for the reply | maybe | **destroyed** (ambiguous) | `timeout` | 503 | continue | failure |
+| Timeout (`timeoutMs`) waiting for the reply | maybe | **destroyed** (ambiguous) | `timeout` | 503 | continue | failure (neutral on a long-idle connection with no reply byte, RL-03 details) |
 | No connection or queue slot (pool, waiter cap or owner share exhausted) | no | — | `busy` | 503 | continue | not counted |
 | TCP connect / DNS failure | no | — | `connect` | 503 | continue | failure |
 | TLS handshake or verification failure | no | — | `tls` | 503 | continue | failure |
 | `AUTH` refused, `NOPERM`, or the script's `ERR The user executing the script can't run this command or subcommand` | no / yes | destroyed | `auth` | 503 | continue | failure |
 | Bad reply (shape, size > 1 KiB, error reply, `bad_args`) | yes | destroyed | `reply` | 503 | continue | failure |
-| Reply lost after commit (EOF, reset after send) | yes | destroyed | `io` | 503 | continue | failure |
+| Reply lost after commit (EOF, reset after send) | yes | destroyed | `io` | 503 | continue | failure (neutral on a long-idle connection with no reply byte, RL-03 details) |
 | Redis down / restarting | no | — | `connect` | 503 | continue | failure |
 | `conflict` / `malformed` reply | yes | reused | `conflict` / `malformed` | 503 | continue | neutral |
 | Breaker open, or half-open with the probe taken | no | — | `breaker_open` | 503, `Retry-After` = rest of open period (≥ 1 s) | continue | — |
@@ -437,6 +437,24 @@ Precedence of the response: **429** (a definitive denial) > **504** (route deadl
     probe bypasses the backoff.
   - `CALLER_GRACE` = 5 ms: the runtime always answers at the budget; the caller stops waiting
     5 ms later only if the runtime thread is stalled.
+  - Idle connections (review finding F-2). Every socket has `TCP_NODELAY` and TCP keepalive
+    (first probe after 15 s idle, then every 5 s, the system's probe count), which keeps
+    middlebox flow state alive and lets the kernel fail a connection whose path is gone; such a
+    connection is then discarded unused by the stale check before reuse. The pool reuses idle
+    connections last-in-first-out; at every checkout it first closes, unused, each idle connection
+    idle for longer than `IDLE_MAX` = 30 s (below common NAT and load-balancer idle timeouts), so
+    the pool shrinks to what the traffic uses and a connection a middlebox may have dropped is
+    never written to. The check then takes a younger idle connection or waits for a fresh connect
+    (TCP, TLS, `AUTH`) inside its own budget; after a quiet period the first checks pay that
+    connect. No `PING` and no new command: nothing is sent on a connection before it is chosen.
+  - Silent loss on a long-idle connection: a `timeout` or `io` on a connection that was idle for
+    at least `IDLE_SUSPECT` = 1 s before the check, with no reply byte received, is answered as
+    usual (`timeout`/`io`, the route's failure mode applies, nothing is resent) but is **neutral**
+    for the breaker: it most likely is a flow dropped by a middlebox while Redis is healthy. The
+    connection is destroyed, so this applies at most once per connection that was idle when the
+    outage began; failures on fresh connections, on connections used within the last second, or
+    after any reply byte (including the `NOSCRIPT` path) count as before. A real outage therefore
+    opens the breaker after at most `maxConnections` additional failures.
 - **Capacity**: `maxConnections` sockets, one command each; at most `32 × maxConnections` waiters
   (each waiter is also bounded by its check budget); beyond that `busy` immediately. A tenant owner
   may hold at most `tenantSharePercent` of (connections + waiters); all tenant owners together at most

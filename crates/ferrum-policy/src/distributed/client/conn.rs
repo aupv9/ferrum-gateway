@@ -6,9 +6,15 @@
 //! After the handshake the connection sends `AUTH <username> <password>` once; no `HELLO`,
 //! `CLIENT`, `PING` or `SELECT`. Afterwards one command at a time: [`Conn::command`] writes one
 //! command and reads exactly one reply of at most [`MAX_REPLY_BYTES`].
+//!
+//! Every socket has `TCP_NODELAY` and TCP keepalive ([`KEEPALIVE_IDLE`], [`KEEPALIVE_INTERVAL`],
+//! the system's probe count): the probes keep middlebox flow state (NAT, load balancer, firewall)
+//! alive while a pooled connection is idle and let the kernel fail a connection whose peer or path
+//! is gone, which [`Conn::is_stale`] then sees before anything is sent. Review finding F-2.
 
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -21,6 +27,13 @@ use tokio_openssl::SslStream;
 
 use super::resp::{self, MAX_REPLY_BYTES, Value};
 use super::{ConnectResult, StartError};
+
+/// Idle time before the first TCP keepalive probe (`TCP_KEEPIDLE`). Below the idle timeouts of
+/// common NAT gateways and load balancers (minutes) and below the pool's idle cap
+/// ([`crate::distributed::pool::IDLE_MAX`]).
+pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
+/// Interval between unanswered keepalive probes (`TCP_KEEPINTVL`).
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Why opening a connection failed (the `result` label of `distributed_rate_limit_connects_total`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,6 +144,12 @@ impl Connector {
         }
         let tcp = tcp.ok_or(ConnectFailure::Connect)?;
         let _ = tcp.set_nodelay(true);
+        // Best effort, like `TCP_NODELAY`: the pool's idle cap does not depend on it.
+        let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(
+            &socket2::TcpKeepalive::new()
+                .with_time(KEEPALIVE_IDLE)
+                .with_interval(KEEPALIVE_INTERVAL),
+        );
         let ssl = self
             .tls
             .configure()
@@ -184,13 +203,32 @@ impl Conn {
     /// Write one command and read exactly one reply. Any error leaves the connection unusable;
     /// the caller destroys it.
     pub(crate) async fn command(&mut self, args: &[&[u8]]) -> Result<Value, Wire> {
+        self.command_noting(args, None).await
+    }
+
+    /// [`Conn::command`] that also sets `replied` as soon as the first reply byte arrives, so a
+    /// caller whose future is dropped (timeout) still knows whether the peer answered at all.
+    pub(crate) async fn command_noting(
+        &mut self,
+        args: &[&[u8]],
+        replied: Option<&AtomicBool>,
+    ) -> Result<Value, Wire> {
         let bytes = resp::encode(args);
         self.io.write_all(&bytes).await.map_err(|_| Wire::Io)?;
         self.io.flush().await.map_err(|_| Wire::Io)?;
-        self.read_reply().await
+        self.read_reply(replied).await
     }
 
-    async fn read_reply(&mut self) -> Result<Value, Wire> {
+    /// Test-only: whether `SO_KEEPALIVE` is on, and the local port (to find the socket in
+    /// `/proc/net/tcp`).
+    #[cfg(test)]
+    pub(crate) fn keepalive(&self) -> (bool, u16) {
+        let tcp = self.io.get_ref();
+        let on = socket2::SockRef::from(tcp).keepalive().unwrap_or(false);
+        (on, tcp.local_addr().map(|a| a.port()).unwrap_or(0))
+    }
+
+    async fn read_reply(&mut self, replied: Option<&AtomicBool>) -> Result<Value, Wire> {
         self.buf.clear();
         let mut chunk = [0u8; MAX_REPLY_BYTES + 1];
         loop {
@@ -215,6 +253,9 @@ impl Conn {
                 .map_err(|_| Wire::Io)?;
             if n == 0 {
                 return Err(Wire::Io);
+            }
+            if let Some(replied) = replied {
+                replied.store(true, Ordering::Release);
             }
             self.buf.extend_from_slice(&chunk[..n]);
         }

@@ -15,6 +15,7 @@ use super::fake::{
 };
 use super::*;
 use crate::distributed::breaker::tests::ManualClock;
+use crate::distributed::pool::{IDLE_MAX, IDLE_SUSPECT};
 use crate::distributed::{CheckArgs, OwnerClass};
 
 const KEY: &str = "ferrum:rl:v1:test:0123456789abcdef0123456789abcdef";
@@ -866,6 +867,217 @@ async fn a_closed_idle_connection_is_replaced_before_anything_is_sent() {
     assert_eq!(store.stats().pool.stale_discarded, 1);
     assert_eq!(server.count("EVALSHA"), 2);
     assert_eq!(n(&server.stats.accepted), 2);
+}
+
+/// A store on a [`ManualClock`] (breaker and idle ages), `timeoutMs` = `timeout`.
+fn clocked_store(
+    addr: SocketAddr,
+    timeout: Duration,
+    failures: u32,
+) -> (Arc<RedisStore>, Arc<ManualClock>) {
+    let mut s = settings(addr, 8);
+    s.timeout = timeout;
+    s.breaker.failures = failures;
+    let clock = ManualClock::new();
+    let store =
+        RedisStore::start_with_clock(s, secrets(), Arc::new(NoopObserver), clock.clone()).unwrap();
+    (Arc::new(store), clock)
+}
+
+/// EVALSHA commands the server received on connections `1..=last`.
+fn evalsha_on(server: &FakeServer, last: u64) -> usize {
+    server
+        .commands()
+        .iter()
+        .filter(|(conn, name)| *conn <= last && name == "EVALSHA")
+        .count()
+}
+
+#[tokio::test]
+async fn idle_connections_past_the_age_cap_are_closed_without_a_send() {
+    // F-2: a middlebox dropped every idle flow silently. Connections idle longer than `IDLE_MAX`
+    // must be closed unused; the check opens a fresh one inside its budget.
+    let server = FakeServer::start(Arc::new(|_| {
+        Action::After(Duration::from_millis(30), allowed())
+    }));
+    let (store, clock) = clocked_store(server.addr, Duration::from_millis(1000), 5);
+    let mut tasks = JoinSet::new();
+    for _ in 0..3 {
+        let store = Arc::clone(&store);
+        tasks.spawn(async move { store.check(platform(1000)).await });
+    }
+    while let Some(r) = tasks.join_next().await {
+        assert_eq!(r.unwrap(), ALLOWED);
+    }
+    settled(&store).await;
+    let warm = store.stats().pool.idle;
+    assert!(warm >= 2, "{warm}");
+    assert_eq!(n(&server.stats.accepted), warm);
+    server.set_handler(allow_all());
+
+    // Younger than the cap: reused, nothing closed.
+    clock.advance(IDLE_MAX - Duration::from_secs(1));
+    assert_eq!(store.check(platform(1000)).await, ALLOWED);
+    assert_eq!(n(&server.stats.accepted), warm, "reused");
+    assert_eq!(store.stats().pool.idle_expired, 0);
+    assert_eq!(store.stats().pool.idle, warm);
+
+    // Every existing connection now swallows commands (the flow is gone); new ones are healthy.
+    let last = warm as u64;
+    server.set_handler(Arc::new(move |c| {
+        if c.conn <= last {
+            Action::Hang
+        } else {
+            Action::Reply(allowed())
+        }
+    }));
+    let sent_on_old = evalsha_on(&server, last);
+    clock.advance(IDLE_MAX + Duration::from_secs(1));
+    let started = Instant::now();
+    assert_eq!(store.check(platform(1000)).await, ALLOWED, "not a timeout");
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(
+        evalsha_on(&server, last),
+        sent_on_old,
+        "nothing sent on an aged-out connection"
+    );
+    assert_eq!(n(&server.stats.accepted), warm + 1, "one fresh connection");
+    let stats = store.stats().pool;
+    assert_eq!(
+        stats.idle_expired, warm as u64,
+        "the whole pool aged out at once"
+    );
+    assert_eq!(stats.destroyed, warm as u64);
+    assert_eq!(stats.stale_discarded, 0);
+    assert_eq!(stats.idle, 1, "the pool shrank to what the traffic uses");
+    assert_eq!(store.stats().breaker, BreakerState::Closed);
+    eventually("server saw the aged-out connections close", || {
+        n(&server.stats.closed) == warm
+    })
+    .await;
+    // The fresh connection is reused while young.
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(store.check(platform(1000)).await, ALLOWED);
+    assert_eq!(n(&server.stats.accepted), warm + 1);
+    settled(&store).await;
+}
+
+#[tokio::test]
+async fn a_silent_loss_on_a_long_idle_connection_does_not_count_for_the_breaker() {
+    // `breaker.failures` 1: any counted failure opens it. Budget = `timeoutMs` (not clipped).
+    let timeout = Duration::from_millis(100);
+    let server = FakeServer::start(allow_all());
+    let (store, clock) = clocked_store(server.addr, timeout, 1);
+    let check = || store.check(platform(100));
+    assert_eq!(check().await, ALLOWED);
+
+    // EOF before any reply byte on a connection idle for `IDLE_SUSPECT` (below `IDLE_MAX`).
+    server.set_handler(Arc::new(|_| Action::Close));
+    clock.advance(IDLE_SUSPECT + Duration::from_secs(1));
+    assert_eq!(check().await, Err(CheckError::Io));
+    assert_eq!(store.stats().breaker, BreakerState::Closed, "io: neutral");
+
+    // Fresh connection, then idle; the reply never comes.
+    server.set_handler(allow_all());
+    assert_eq!(check().await, ALLOWED);
+    server.set_handler(Arc::new(|_| Action::Hang));
+    clock.advance(IDLE_SUSPECT + Duration::from_secs(1));
+    assert_eq!(check().await, Err(CheckError::Timeout));
+    assert_eq!(
+        store.stats().breaker,
+        BreakerState::Closed,
+        "timeout: neutral"
+    );
+    assert_eq!(
+        store.stats().pool.idle,
+        0,
+        "both suspect connections destroyed"
+    );
+
+    // Bounded: the next check needs a fresh connection, and its timeout counts.
+    assert_eq!(check().await, Err(CheckError::Timeout));
+    assert_eq!(store.stats().breaker, BreakerState::Open);
+    assert_eq!(
+        server.count("EVALSHA"),
+        5,
+        "every check sent once, nothing replayed"
+    );
+    assert_eq!(n(&server.stats.accepted), 3);
+}
+
+#[tokio::test]
+async fn failures_on_recently_used_or_answering_connections_still_count() {
+    let timeout = Duration::from_millis(100);
+    // Recently used (idle < `IDLE_SUSPECT`): the timeout counts.
+    let server = FakeServer::start(allow_all());
+    let (store, clock) = clocked_store(server.addr, timeout, 1);
+    assert_eq!(store.check(platform(100)).await, ALLOWED);
+    server.set_handler(Arc::new(|_| Action::Hang));
+    clock.advance(IDLE_SUSPECT - Duration::from_millis(1));
+    assert_eq!(store.check(platform(100)).await, Err(CheckError::Timeout));
+    assert_eq!(store.stats().breaker, BreakerState::Open);
+
+    // Long idle, but the server answered (`NOSCRIPT`) before going silent: the path is alive,
+    // so the timeout counts.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let server = FakeServer::start(Arc::new(move |_| {
+        match seen.fetch_add(1, Ordering::SeqCst) {
+            0 => Action::Reply(allowed()),
+            1 => Action::Reply(b"-NOSCRIPT No matching script.\r\n".to_vec()),
+            _ => Action::Hang,
+        }
+    }));
+    let (store, clock) = clocked_store(server.addr, timeout, 1);
+    assert_eq!(store.check(platform(100)).await, ALLOWED);
+    clock.advance(IDLE_SUSPECT + Duration::from_secs(1));
+    assert_eq!(store.check(platform(100)).await, Err(CheckError::Timeout));
+    assert_eq!(store.stats().breaker, BreakerState::Open);
+    assert_eq!(server.count("EVALSHA"), 3, "the NOSCRIPT resend only");
+    assert_eq!(server.count("SCRIPT"), 1);
+}
+
+#[tokio::test]
+async fn new_connections_enable_tcp_keepalive() {
+    let server = FakeServer::start(allow_all());
+    let connector = conn::Connector::new(
+        &[fake::pki().ca.clone()],
+        &server.addr.to_string(),
+        SERVER_NAME,
+        USER,
+        PASSWORD.as_bytes(),
+        Duration::from_millis(1000),
+    )
+    .unwrap();
+    let conn = connector.connect().await.unwrap();
+    let (on, port) = conn.keepalive();
+    assert!(on, "SO_KEEPALIVE");
+    // On Linux the idle socket's pending timer is the keepalive timer, due within
+    // `TCP_KEEPIDLE` (the system default would be two hours). Fields of `/proc/net/tcp`:
+    // `local_address`, ..., `tr:tm->when` in USER_HZ (100) ticks.
+    #[cfg(target_os = "linux")]
+    if std::fs::metadata("/proc/net/tcp").is_ok() {
+        let local = format!("0100007F:{port:04X}");
+        let timer = || {
+            let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+            let line = table
+                .lines()
+                .find(|l| l.split_whitespace().nth(1) == Some(local.as_str()))
+                .expect("socket listed")
+                .to_owned();
+            let field = line.split_whitespace().nth(5).unwrap().to_owned();
+            (field, line)
+        };
+        // Until the last ACK of the handshake settles, another timer may be pending.
+        eventually("keepalive timer pending", || timer().0.starts_with("02:")).await;
+        let (field, line) = timer();
+        let ticks = u64::from_str_radix(&field[3..], 16).unwrap();
+        assert!(
+            ticks <= conn::KEEPALIVE_IDLE.as_secs() * 100,
+            "due in {ticks} ticks: {line}"
+        );
+    }
+    drop(conn);
 }
 
 #[tokio::test]

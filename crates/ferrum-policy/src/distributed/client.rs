@@ -15,7 +15,15 @@
 //!   replayed: after a send, a failure is final.
 //! - **Connections.** A connection goes back to the pool only after a complete, well-formed reply
 //!   (a decision, `conflict` or `malformed`). Timeout, cancellation after the send, I/O error, an
-//!   error reply, an oversized (> 1 KiB) or malformed reply, or trailing bytes destroy it.
+//!   error reply, an oversized (> 1 KiB) or malformed reply, or trailing bytes destroy it. Sockets
+//!   have TCP keepalive; a connection idle longer than [`IDLE_MAX`] is closed unused at checkout
+//!   and the check opens a fresh one inside its budget (review finding F-2, `pool.rs`).
+//! - **Silent loss on a long-idle connection.** A `timeout` or `io` on a connection that sat idle
+//!   for at least [`IDLE_SUSPECT`] before the check, with no reply byte received, is reported to
+//!   the caller as usual (the route's failure mode applies, nothing is resent) but is neutral for
+//!   the breaker: it is most likely a flow a middlebox dropped while Redis is healthy. The
+//!   connection is destroyed, so this applies at most once per idle connection; failures on fresh
+//!   or recently used connections, or after any reply byte, count as before.
 //! - **Budget.** The whole check (queue, connection wait, send, reply) ends at
 //!   `request.budget`; the caller additionally stops waiting [`CALLER_GRACE`] later in case the
 //!   background runtime is stalled.
@@ -52,7 +60,9 @@ use self::conn::{Connector, Wire};
 use self::resp::{ServerError, Value};
 use super::breaker::{Breaker, BreakerConfig, BreakerPermit, Verdict};
 use super::bucket::{SCRIPT, SCRIPT_SHA1, decode_reply, encode_args};
-use super::pool::{Admission, Pool, PoolStats, Ticket};
+#[cfg(doc)]
+use super::pool::IDLE_MAX;
+use super::pool::{Admission, IDLE_SUSPECT, Pool, PoolStats, Ticket};
 use super::{CheckError, CheckOutcome, CheckRequest, DistributedStore};
 
 pub use super::breaker::{BreakerState, Clock, SystemClock};
@@ -312,6 +322,7 @@ impl RedisStore {
             settings.tenant_share_percent,
             settings.platform_reserve_percent,
             Arc::clone(&observer),
+            Arc::clone(&clock),
         );
         let admission = Admission::new(
             settings.max_connections,
@@ -514,11 +525,15 @@ async fn run(shared: Arc<Shared>, job: Job) {
     } = job;
     let stage = AtomicU8::new(QUEUED);
     let sent = Arc::clone(&reply.sent);
+    // The leased connection had been idle for at least `IDLE_SUSPECT`, and no reply byte arrived.
+    let long_idle = AtomicBool::new(false);
+    let replied = AtomicBool::new(false);
     let probe = permit.is_probe();
     let work = async {
         let mut lease = shared.pool.acquire(&request.owner, probe).await?;
         stage.store(LEASED, Ordering::Release);
-        exchange(&mut lease, &request, &sent).await
+        long_idle.store(lease.idle_for() >= IDLE_SUSPECT, Ordering::Release);
+        exchange(&mut lease, &request, &sent, &replied).await
         // `lease` drops here: back to the pool if clean, destroyed if dirty.
     };
     let result = tokio::select! {
@@ -538,7 +553,15 @@ async fn run(shared: Arc<Shared>, job: Job) {
     };
     match result {
         Some(result) => {
-            permit.record(Verdict::of(&result, clipped));
+            let silent_loss = matches!(result, Err(CheckError::Timeout | CheckError::Io))
+                && long_idle.load(Ordering::Acquire)
+                && !replied.load(Ordering::Acquire);
+            permit.record(if silent_loss {
+                // Most likely a flow dropped by a middlebox; the connection is gone now.
+                Verdict::Neutral
+            } else {
+                Verdict::of(&result, clipped)
+            });
             reply.send(result);
         }
         None => permit.record(Verdict::Neutral),
@@ -557,6 +580,7 @@ async fn exchange(
     lease: &mut super::pool::Lease,
     request: &CheckRequest,
     sent: &AtomicBool,
+    replied: &AtomicBool,
 ) -> Result<CheckOutcome, CheckError> {
     let [protocol, rate, burst, generation] = encode_args(request.args);
     let evalsha: [&[u8]; 8] = [
@@ -571,12 +595,16 @@ async fn exchange(
     ];
     lease.set_dirty(true);
     sent.store(true, Ordering::Release);
-    let mut reply = lease.conn().command(&evalsha).await.map_err(wire)?;
+    let mut reply = lease
+        .conn()
+        .command_noting(&evalsha, Some(replied))
+        .await
+        .map_err(wire)?;
     if reply == Value::Error(ServerError::NoScript) {
         // The script did not run: load it and send the same check once more.
         match lease
             .conn()
-            .command(&[b"SCRIPT", b"LOAD", SCRIPT.as_bytes()])
+            .command_noting(&[b"SCRIPT", b"LOAD", SCRIPT.as_bytes()], Some(replied))
             .await
             .map_err(wire)?
         {
@@ -584,7 +612,11 @@ async fn exchange(
             Value::Error(ServerError::Auth) => return Err(CheckError::Auth),
             _ => return Err(CheckError::Reply),
         }
-        reply = lease.conn().command(&evalsha).await.map_err(wire)?;
+        reply = lease
+            .conn()
+            .command_noting(&evalsha, Some(replied))
+            .await
+            .map_err(wire)?;
     }
     let result = match reply {
         Value::Array(Some(items)) => items

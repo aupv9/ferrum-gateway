@@ -18,6 +18,15 @@
 //! A [`Lease`] returns its connection to the pool when dropped clean and destroys it when dropped
 //! dirty (a command was written and its reply not completely read), so cancellation at any point
 //! neither leaks a slot nor leaves a stale reply on a reused connection.
+//!
+//! Idle connections are reused last-in-first-out, so under light traffic the bottom of the pool
+//! sits idle the longest, and a middlebox (NAT, load balancer, firewall) may drop such a flow
+//! without telling either end (review finding F-2). Therefore every checkout first closes, unused,
+//! each idle connection that has been idle longer than [`IDLE_MAX`] (on the injected [`Clock`]);
+//! the check then takes a younger idle connection or waits for a fresh connect inside its own
+//! budget. Nothing is sent on a closed connection, so this never replays anything, and the pool
+//! shrinks to what the traffic uses. A [`Lease`] reports how long its connection was idle
+//! ([`Lease::idle_for`]); the client uses it to judge a silent loss on a long-idle connection.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -29,6 +38,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use super::breaker::Clock;
 use super::client::conn::{Conn, ConnectFailure, Connector};
 use super::client::{ConnectResult, StoreObserver};
 use super::{CheckError, OwnerClass};
@@ -41,6 +51,14 @@ pub const MAX_CONCURRENT_CONNECTS: usize = 2;
 pub const BACKOFF_INITIAL: Duration = Duration::from_millis(100);
 /// Backoff ceiling.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// An idle connection idle for longer than this is closed unused at the next checkout instead of
+/// being reused (F-2). Below the idle timeouts of common NAT gateways and load balancers (minutes).
+pub const IDLE_MAX: Duration = Duration::from_secs(30);
+/// A connection idle for at least this long before a check is "long-idle": a timeout or EOF on it
+/// before any reply byte arrived is more likely a dead path than a dead Redis, so the client
+/// records it as neutral for the breaker (see `client.rs`). Middlebox idle timeouts are never
+/// sub-second, and under traffic the LIFO pool reuses connections within milliseconds.
+pub const IDLE_SUSPECT: Duration = Duration::from_secs(1);
 
 /// Per-owner limits of one capacity (tickets or connections).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -218,8 +236,15 @@ struct Waiter {
     tx: oneshot::Sender<Handoff>,
 }
 
+/// An idle connection and when it last finished an exchange (or was opened), on the pool clock.
+struct Idle {
+    conn: Conn,
+    since: std::time::Instant,
+}
+
 struct PoolState {
-    idle: Vec<Conn>,
+    /// Last-in-first-out.
+    idle: Vec<Idle>,
     /// Established connections: idle plus leased.
     open: usize,
     connecting: usize,
@@ -240,6 +265,7 @@ struct Counters {
     connects_failed: AtomicU64,
     destroyed: AtomicU64,
     stale_discarded: AtomicU64,
+    idle_expired: AtomicU64,
 }
 
 /// A point-in-time view of the pool.
@@ -259,6 +285,9 @@ pub struct PoolStats {
     pub destroyed: u64,
     /// Idle connections found closed or holding unexpected bytes before reuse (nothing sent).
     pub stale_discarded: u64,
+    /// Idle connections closed unused because they were idle longer than [`IDLE_MAX`] (nothing
+    /// sent; also counted in `destroyed`).
+    pub idle_expired: u64,
 }
 
 /// The connection pool. Lives on the `ferrum-ratelimit` runtime; every socket is created and
@@ -269,6 +298,8 @@ pub struct Pool {
     shares: Shares,
     max_waiters: usize,
     observer: Arc<dyn StoreObserver>,
+    /// Idle ages ([`IDLE_MAX`], [`IDLE_SUSPECT`]); the breaker's clock, so tests drive both.
+    clock: Arc<dyn Clock>,
     state: Mutex<PoolState>,
     counters: Counters,
 }
@@ -290,6 +321,7 @@ impl Pool {
         tenant_share_percent: u8,
         platform_reserve_percent: u8,
         observer: Arc<dyn StoreObserver>,
+        clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
         let max_connections = max_connections.max(1);
         Arc::new(Self {
@@ -304,6 +336,7 @@ impl Pool {
             // entries not yet purged (every check may wait while the pool is still cold).
             max_waiters: max_connections * (1 + WAITERS_PER_CONNECTION),
             observer,
+            clock,
             state: Mutex::new(PoolState {
                 idle: Vec::new(),
                 open: 0,
@@ -341,6 +374,7 @@ impl Pool {
             connects_failed: self.counters.connects_failed.load(Ordering::Relaxed),
             destroyed: self.counters.destroyed.load(Ordering::Relaxed),
             stale_discarded: self.counters.stale_discarded.load(Ordering::Relaxed),
+            idle_expired: self.counters.idle_expired.load(Ordering::Relaxed),
         }
     }
 
@@ -372,12 +406,21 @@ impl Pool {
             if s.closed {
                 return Err(CheckError::Busy);
             }
-            if self.shares.allows(&s.leased, class)
-                && let Some(conn) = self.take_live_idle(&mut s)
-            {
-                s.leased.add(class);
-                self.publish(&s);
-                return Ok(Lease::new(conn, class.clone(), Arc::clone(self)));
+            if self.shares.allows(&s.leased, class) {
+                if let Some(idle) = self.take_live_idle(&mut s) {
+                    s.leased.add(class);
+                    self.publish(&s);
+                    let idle_for = self.clock.now().saturating_duration_since(idle.since);
+                    return Ok(Lease::new(
+                        idle.conn,
+                        class.clone(),
+                        Arc::clone(self),
+                        idle_for,
+                    ));
+                }
+            } else {
+                // Still close what aged out, so the pool shrinks whoever checks out.
+                self.expire_idle(&mut s);
             }
             let now = Instant::now();
             let backing_off = s.retry_at.is_some_and(|at| now < at);
@@ -405,12 +448,32 @@ impl Pool {
         rx.await.unwrap_or(Err(CheckError::Busy))
     }
 
-    /// An idle connection that is still open and clean; dead ones are closed on the way
-    /// (nothing was sent on them).
-    fn take_live_idle(&self, s: &mut PoolState) -> Option<Conn> {
-        while let Some(mut conn) = s.idle.pop() {
-            if !conn.is_stale() {
-                return Some(conn);
+    /// Close every idle connection idle for longer than [`IDLE_MAX`] (nothing was sent on them).
+    fn expire_idle(&self, s: &mut PoolState) {
+        let now = self.clock.now();
+        let before = s.idle.len();
+        s.idle
+            .retain(|idle| now.saturating_duration_since(idle.since) <= IDLE_MAX);
+        let expired = before - s.idle.len();
+        if expired > 0 {
+            s.open -= expired;
+            let expired = expired as u64;
+            self.counters
+                .idle_expired
+                .fetch_add(expired, Ordering::Relaxed);
+            self.counters
+                .destroyed
+                .fetch_add(expired, Ordering::Relaxed);
+        }
+    }
+
+    /// The most recently used idle connection that is young enough ([`IDLE_MAX`]), still open
+    /// and clean; aged-out and dead ones are closed on the way (nothing was sent on them).
+    fn take_live_idle(&self, s: &mut PoolState) -> Option<Idle> {
+        self.expire_idle(s);
+        while let Some(mut idle) = s.idle.pop() {
+            if !idle.conn.is_stale() {
+                return Some(idle);
             }
             s.open -= 1;
             self.counters
@@ -471,7 +534,8 @@ impl Pool {
                 }
                 s.open += 1;
                 s.peak_open = s.peak_open.max(s.open);
-                self.dispatch(&mut s, conn);
+                let since = self.clock.now();
+                self.dispatch(&mut s, conn, since);
             }
             Err(failure) => {
                 self.counters
@@ -494,7 +558,9 @@ impl Pool {
     }
 
     /// Hand a clean connection to the first live waiter under its share, else park it idle.
-    fn dispatch(self: &Arc<Self>, s: &mut PoolState, mut conn: Conn) {
+    /// `since`: when it last finished an exchange (or was opened); an idle connection handed on
+    /// keeps its age.
+    fn dispatch(self: &Arc<Self>, s: &mut PoolState, mut conn: Conn, since: std::time::Instant) {
         let mut index = 0;
         while index < s.waiters.len() {
             if s.waiters[index].tx.is_closed() {
@@ -509,7 +575,8 @@ impl Pool {
                 break;
             };
             s.leased.add(&waiter.class);
-            let lease = Lease::new(conn, waiter.class.clone(), Arc::clone(self));
+            let idle_for = self.clock.now().saturating_duration_since(since);
+            let lease = Lease::new(conn, waiter.class.clone(), Arc::clone(self), idle_for);
             match waiter.tx.send(Ok(lease)) {
                 Ok(()) => return,
                 Err(returned) => {
@@ -521,7 +588,7 @@ impl Pool {
                 }
             }
         }
-        s.idle.push(conn);
+        s.idle.push(Idle { conn, since });
     }
 
     fn release(self: &Arc<Self>, conn: Conn, class: &OwnerClass, dirty: bool) {
@@ -535,7 +602,7 @@ impl Pool {
             if !s.closed
                 && let Some(idle) = self.take_live_idle(&mut s)
             {
-                self.dispatch(&mut s, idle);
+                self.dispatch(&mut s, idle.conn, idle.since);
             }
             self.start_connects(&mut s);
             self.publish(&s);
@@ -543,7 +610,8 @@ impl Pool {
             drop(conn);
             return;
         }
-        self.dispatch(&mut s, conn);
+        let since = self.clock.now();
+        self.dispatch(&mut s, conn, since);
         self.publish(&s);
     }
 
@@ -587,6 +655,7 @@ pub(crate) struct Lease {
     class: OwnerClass,
     pool: Arc<Pool>,
     dirty: bool,
+    idle_for: Duration,
 }
 
 impl fmt::Debug for Lease {
@@ -596,13 +665,20 @@ impl fmt::Debug for Lease {
 }
 
 impl Lease {
-    fn new(conn: Conn, class: OwnerClass, pool: Arc<Pool>) -> Self {
+    fn new(conn: Conn, class: OwnerClass, pool: Arc<Pool>, idle_for: Duration) -> Self {
         Self {
             conn: Some(conn),
             class,
             pool,
             dirty: false,
+            idle_for,
         }
+    }
+
+    /// How long the connection sat idle before this lease (zero for a fresh connection or one
+    /// handed straight from the previous check).
+    pub(crate) fn idle_for(&self) -> Duration {
+        self.idle_for
     }
 
     /// The connection; call [`Lease::set_dirty`] before writing to it.

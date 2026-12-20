@@ -18,7 +18,7 @@ breaker, admission, bucket script), `crates/ferrum-proxy/src/distributed.rs` and
 | ID | Severity | Area | Summary | Owner | Status |
 |---|---|---|---|---|---|
 | F-1 | Low | Observability | Removing every entry (or the whole backend) leaves the retired client's connection and breaker gauges behind for good; an open breaker keeps alerting with no backend configured | RL-05 | **fixed here**, with a regression test |
-| F-2 | Medium | Bounded workload / resilience | Pooled Redis connections have no TCP keepalive, no health check and no idle age limit; connections that die silently (NAT or load-balancer idle timeout) are reused, each costs a full timeout counted as a breaker failure, and the breaker opens while Redis is healthy | RL-03 | open |
+| F-2 | Medium | Bounded workload / resilience | Pooled Redis connections have no TCP keepalive, no health check and no idle age limit; connections that die silently (NAT or load-balancer idle timeout) are reused, each costs a full timeout counted as a breaker failure, and the breaker opens while Redis is healthy | RL-03 | **fixed** (FR-19 F-2 fix, see the F-2 status update) |
 
 Observations (no defect, recorded for the operator guide, RL-12):
 
@@ -64,7 +64,7 @@ Observations (no defect, recorded for the operator guide, RL-12):
   the muted client can no longer overwrite the reset. A reload that keeps the client (unrelated
   change) keeps its values; the test checks both cases.
 
-### F-2: silently dead pooled connections open the breaker while Redis is healthy (Medium, open)
+### F-2: silently dead pooled connections open the breaker while Redis is healthy (Medium, fixed)
 
 - **Where.** `crates/ferrum-policy/src/distributed/client/conn.rs` opens the socket with
   `TCP_NODELAY` only (no `SO_KEEPALIVE`). `Conn::is_stale` (polled before every reuse) detects only
@@ -108,6 +108,57 @@ Observations (no defect, recorded for the operator guide, RL-12):
   the debit may have committed). Keepalive plus an idle age cap is the simple, safe part. Not
   fixed here: not trivial (socket options, a configuration decision on the timeouts and new
   tests against the fake store).
+- **Status update: fixed** (RL-03 follow-up, commit FIXCOMMIT on `claude/busy-faraday-aw4w9t`). What changed
+  (design section 5, RL-03 "Implemented details"):
+  - **TCP keepalive** on every Redis socket (`client/conn.rs`, `socket2::SockRef` on the tokio
+    stream after connect; `socket2` was already in `Cargo.lock`): first probe after 15 s idle,
+    then every 5 s, the system's probe count. It keeps middlebox flow state alive and lets the
+    kernel fail a dead path, which the existing stale check then discards before any send.
+  - **Idle age cap** (`pool.rs`): every checkout first closes, unused, each idle connection idle
+    for longer than `IDLE_MAX` = 30 s (below common NAT and load-balancer idle timeouts), on the
+    injected clock; the check takes a younger connection or a fresh connect inside its own
+    budget. The pool stays LIFO and now shrinks to what the traffic uses. Nothing new is ever
+    sent (no `PING`): a connection is written to only once it was chosen, as before.
+  - **Silent loss on a long-idle connection is neutral for the breaker** (`client.rs`): a
+    `timeout` or `io` on a connection idle for at least `IDLE_SUSPECT` = 1 s before the check,
+    with no reply byte received, still answers `timeout`/`io` (the route's failure mode applies,
+    nothing is resent) but does not count. The connection is destroyed, so this applies at most
+    once per connection that was idle when the loss began; fresh or recently used connections,
+    and any failure after a reply byte (including the `NOSCRIPT` path), count as before, so a real
+    outage opens the breaker after at most `maxConnections` additional failures.
+  - Invariants kept: one command per connection, no pipelining, `NOSCRIPT` the only resend, no
+    replay after a send, bounded pool, waiters and connects (at most 2 at once), owner shares and
+    the platform reserve (the cap only removes idle connections; shares are unchanged).
+  - Tests (`client/tests.rs`, fake TLS server and `ManualClock`):
+    `idle_connections_past_the_age_cap_are_closed_without_a_send` (29 s idle is reused, 31 s idle
+    closes the whole idle pool with zero commands on the old connections and one fresh connect),
+    `a_silent_loss_on_a_long_idle_connection_does_not_count_for_the_breaker` (EOF and timeout on
+    long-idle connections neutral with `breaker.failures` 1, the next fresh-connection timeout
+    opens it, every check sent once), `failures_on_recently_used_or_answering_connections_still_count`
+    (idle 999 ms, and a timeout after a `NOSCRIPT` reply, both open it) and
+    `new_connections_enable_tcp_keepalive` (`SO_KEEPALIVE` on, keepalive timer due within 15 s in
+    `/proc/net/tcp`). With the cap or the neutral rule disabled, the first two tests fail.
+  - **Reproduction after the fix** (`stale_idle_fix.py`, `stale_idle_fix.json`; release binaries
+    of `9628a17` (`bc838832c1f0...`, before) and of the fix (`860016052e91...`, after), same
+    fixture, shim and workload as above; `blackhole-aged` waits 35 s after the stall, longer than
+    the idle cap, before the traffic starts, which is how an idle timeout actually hits):
+
+    | binary | variant | requests | non-200 | first / last non-200 | FR-19 outcomes | max latency |
+    |---|---|---|---|---|---|---|
+    | before | control (FIN) | 294 | 0 | - | 294 `allowed` | 6.1 ms |
+    | before | stalled, traffic after 0.5 s | 293 | 204 (503) | 0.05 s / 20.92 s | 89 `allowed`, 8 `timeout`, 196 `breaker_open` | 52.9 ms |
+    | before | stalled, traffic after 35 s idle | 293 | 204 (503) | 0.05 s / 20.92 s | 89 `allowed`, 8 `timeout`, 196 `breaker_open` | 52.7 ms |
+    | after | control (FIN) | 294 | 0 | - | 294 `allowed` | 5.2 ms |
+    | after | stalled, traffic after 0.5 s | 291 | 8 (503) | 0.05 s / 1.12 s | 283 `allowed`, 8 `timeout`, 0 `breaker_open` | 52.8 ms |
+    | after | stalled, traffic after 35 s idle | 295 | 0 | - | 295 `allowed` | 7.0 ms |
+
+    After an idle period longer than the cap the 503 window is gone: the first request closed
+    all 8 idle connections unused (the shim delayed nothing), opened one connection and was
+    answered in 7.0 ms. When the connections die younger than the cap (the RL-11 variant, about
+    2 s idle) the window is bounded to one 50 ms timeout per dead connection (8 requests within
+    1.1 s) and the breaker stays closed, against 204 responses over 20.9 s before. The shim
+    stalls at the application layer, so the kernel still answers keepalive probes: keepalive is
+    covered by the unit test only.
 
 ## Areas checked and found consistent with the design
 
@@ -182,12 +233,15 @@ code reading (with the unit and integration tests that cover it).
 | Finding | Files | Regression test |
 |---|---|---|
 | F-1 | `crates/ferrum-proxy/src/lib.rs` (`publish_distributed_metrics`), `plane.rs`, `reload.rs` (call order) | `fr19_removing_every_policy_resets_the_client_gauges` in `crates/ferrum-proxy/src/distributed/tests.rs` |
+| F-2 (follow-up commit FIXCOMMIT) | `crates/ferrum-policy/src/distributed/{pool.rs,client.rs,client/conn.rs}`, `crates/ferrum-policy/Cargo.toml` (`socket2`, already locked) | four tests in `crates/ferrum-policy/src/distributed/client/tests.rs` (F-2 status update) |
 
 The measured binaries do not contain this fix (it touches only gauge publication on apply and
 reload, never the request path).
 
 ## Evidence
 
+- `docs/benchmarks/results/distributed-rate-limit/review/stale_idle_fix.json` (script
+  `stale_idle_fix.py`): F-2 reproduction before and after the fix, plus the 35 s idle variant.
 - `docs/benchmarks/results/distributed-rate-limit/review/stale_idle.json`: F-2 reproduction and
   control (statuses per request, FR-19 outcome deltas, shim counters).
 - `docs/benchmarks/results/distributed-rate-limit/review/checks.json`: TLS, CA, file mode and
