@@ -43,7 +43,7 @@ Correctness review: [`distributed-rate-limit-review.md`](distributed-rate-limit-
   connections 1 per gateway, fds 37 (one gateway 38 after cycle 10), threads 10 and Redis clients 4:
   no growth.
 - **Findings.** F-1 (Low, fixed here): stale connection and breaker gauges after the last entry is
-  removed. F-2 (Medium, RL-03, fixed after this report by TCP keepalive, a 30 s idle cap
+  removed. F-2 (Medium, RL-03, fixed after this report in `740445d` by TCP keepalive, a 30 s idle cap
   and a neutral breaker verdict for a silent loss on a long-idle connection): silently dropped idle
   Redis connections were reused and opened the breaker while Redis was healthy. Details,
   reproduction and the before/after numbers in the review.

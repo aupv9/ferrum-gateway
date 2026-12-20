@@ -18,7 +18,7 @@ breaker, admission, bucket script), `crates/ferrum-proxy/src/distributed.rs` and
 | ID | Severity | Area | Summary | Owner | Status |
 |---|---|---|---|---|---|
 | F-1 | Low | Observability | Removing every entry (or the whole backend) leaves the retired client's connection and breaker gauges behind for good; an open breaker keeps alerting with no backend configured | RL-05 | **fixed here**, with a regression test |
-| F-2 | Medium | Bounded workload / resilience | Pooled Redis connections have no TCP keepalive, no health check and no idle age limit; connections that die silently (NAT or load-balancer idle timeout) are reused, each costs a full timeout counted as a breaker failure, and the breaker opens while Redis is healthy | RL-03 | **fixed** (FR-19 F-2 fix, see the F-2 status update) |
+| F-2 | Medium | Bounded workload / resilience | Pooled Redis connections have no TCP keepalive, no health check and no idle age limit; connections that die silently (NAT or load-balancer idle timeout) are reused, each costs a full timeout counted as a breaker failure, and the breaker opens while Redis is healthy | RL-03 | **fixed** in `740445d` (F-2 status update) |
 
 Observations (no defect, recorded for the operator guide, RL-12):
 
@@ -108,7 +108,7 @@ Observations (no defect, recorded for the operator guide, RL-12):
   the debit may have committed). Keepalive plus an idle age cap is the simple, safe part. Not
   fixed here: not trivial (socket options, a configuration decision on the timeouts and new
   tests against the fake store).
-- **Status update: fixed** (RL-03 follow-up, commit FIXCOMMIT on `claude/busy-faraday-aw4w9t`). What changed
+- **Status update: fixed** (RL-03 follow-up, commit `740445d` on `claude/busy-faraday-aw4w9t`). What changed
   (design section 5, RL-03 "Implemented details"):
   - **TCP keepalive** on every Redis socket (`client/conn.rs`, `socket2::SockRef` on the tokio
     stream after connect; `socket2` was already in `Cargo.lock`): first probe after 15 s idle,
@@ -159,6 +159,11 @@ Observations (no defect, recorded for the operator guide, RL-12):
     1.1 s) and the breaker stays closed, against 204 responses over 20.9 s before. The shim
     stalls at the application layer, so the kernel still answers keepalive probes: keepalive is
     covered by the unit test only.
+  - Checks at `740445d` (`CARGO_INCREMENTAL=0`, `--locked --offline`, after touching every crate
+    source): fmt, clippy with all features and with default features (`-D warnings`), full
+    workspace test with all features 939 passed / 0 failed / 12 ignored (935 before plus the four
+    tests above), build, the five smokes, the fixture self-test (Redis 7.0.15) and
+    `distributed_rate_limit_smoke.py` (5 of 5 cases) all pass.
 
 ## Areas checked and found consistent with the design
 
@@ -233,7 +238,7 @@ code reading (with the unit and integration tests that cover it).
 | Finding | Files | Regression test |
 |---|---|---|
 | F-1 | `crates/ferrum-proxy/src/lib.rs` (`publish_distributed_metrics`), `plane.rs`, `reload.rs` (call order) | `fr19_removing_every_policy_resets_the_client_gauges` in `crates/ferrum-proxy/src/distributed/tests.rs` |
-| F-2 (follow-up commit FIXCOMMIT) | `crates/ferrum-policy/src/distributed/{pool.rs,client.rs,client/conn.rs}`, `crates/ferrum-policy/Cargo.toml` (`socket2`, already locked) | four tests in `crates/ferrum-policy/src/distributed/client/tests.rs` (F-2 status update) |
+| F-2 (follow-up commit `740445d`) | `crates/ferrum-policy/src/distributed/{pool.rs,client.rs,client/conn.rs}`, `crates/ferrum-policy/Cargo.toml` (`socket2`, already locked) | four tests in `crates/ferrum-policy/src/distributed/client/tests.rs` (F-2 status update) |
 
 The measured binaries do not contain this fix (it touches only gauge publication on apply and
 reload, never the request path).
