@@ -102,6 +102,50 @@ tenancy:
   #   platformNamespaces: [ferrum-system]
   policy: ""
 
+# FR-19 distributed rate limiting (docs/distributed-rate-limiting-design.md section 7). OFF by default: no flag, no
+# ConfigMap, no mount, and the controller's output is byte-identical. When enabled the chart renders `policy` into the
+# ConfigMap `configMapName` (key ratelimit.yaml), mounts it read-only into the controller at /etc/ferrum/ratelimit/,
+# passes --rate-limit-policy and annotates the controller pod template with checksum/ratelimit-policy, so any policy
+# change rolls the controller (the policy is read once at start; a missing or invalid document makes it exit 1).
+# UPGRADE ORDER: first upgrade with enabled=false so every data plane rolls to the capable image, then create the
+# backend Secrets, then enable. Downgrade: disable (or empty the policy) and wait for the ACKs before rolling images back.
+distributedRateLimit:
+  enabled: false
+  configMapName: ferrum-ratelimit      # in the release namespace; key ratelimit.yaml
+  # A DistributedRateLimitPolicy document (a map; apiVersion and kind are added). The default is the empty policy:
+  # loaded, with no targets. Example:
+  #   backends:                                  # at most one entry per Gateway
+  #     - gateway: infra/public                  # Gateway <namespace>/<name>
+  #       realm: prod-eu1                        # Redis key prefix and ACL boundary
+  #       endpoint: redis-primary.cache.svc.cluster.local:6380   # one Redis primary, TLS mandatory
+  #       serverName: redis-primary.cache.svc.cluster.local
+  #       # Per-Gateway backend Secret in the Gateway's namespace, keys ca.crt, username and password, created by the
+  #       # operator (never by this chart). Use a VERSIONED name and change it to rotate: the new name is part of the
+  #       # data-plane pod template, so the pods roll and pick up the new credentials. Delete the old Secret only after
+  #       # the rollout. The controller only watches its metadata; kubelet mounts it into the data plane at
+  #       # /etc/ferrum/ratelimit-backend/ (mode 0440, fsGroup 65532).
+  #       secretName: ferrum-redis-public-v1
+  #       timeoutMs: 50
+  #       maxConnections: 8
+  #   policies:
+  #     - name: orders                           # DNS label, unique
+  #       targetRefs:                            # one bucket per target
+  #         - {kind: HTTPRoute, namespace: shop, name: orders}
+  #         - {kind: GRPCRoute, namespace: shop, name: orders}
+  #       requestsPerSecond: 100
+  #       burst: 200
+  #       generation: 1                          # raise it whenever requestsPerSecond or burst changes
+  #       failureMode: closed                    # required: open | closed
+  #     - name: acme-total
+  #       tenant: acme                           # needs tenancy.enabled=true; exclusive with targetRefs
+  #       requestsPerSecond: 1000
+  #       burst: 2000
+  #       generation: 1
+  #       failureMode: open
+  policy:
+    backends: []
+    policies: []
+
 gatewayClass:
   create: true
   name: ferrum

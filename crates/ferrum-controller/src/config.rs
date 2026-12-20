@@ -2,7 +2,10 @@
 //! A flag wins over its environment variable.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use ferrum_gwapi::RateLimitPolicy;
 use ferrum_k8s_contract::{CONTROLLER_NAME, DEFAULT_CLASS_NAME};
 
 pub const USAGE: &str = "\
@@ -29,6 +32,8 @@ Flags (environment variable in brackets):
   --log-format <text|json>      [FERRUM_LOG_FORMAT] (default text)
   --tenancy-configmap <ns/name> ConfigMap holding the multi-tenancy policy (key tenancy.yaml)
                                 [FERRUM_TENANCY_CONFIGMAP] (default off: single-tenant v0.3 behaviour)
+  --rate-limit-policy <path>    FR-19 distributed rate limit policy file (ratelimit.yaml), read once at start;
+                                missing, unreadable or invalid exits 1 [FERRUM_RATE_LIMIT_POLICY] (default off)
   -h, --help
 ";
 
@@ -50,6 +55,44 @@ pub struct Config {
     pub json_logs: bool,
     /// `(namespace, name)` of the tenancy policy ConfigMap; `None` = tenancy off.
     pub tenancy_configmap: Option<(String, String)>,
+    /// FR-19: mounted distributed rate limit policy file; `None` = feature off (no gauge, no
+    /// field, byte-identical output).
+    pub rate_limit_policy: Option<PathBuf>,
+}
+
+/// Reads the mounted policy like `ratelimit_policy::load_policy` (same size cap and messages) and
+/// refuses a blank document: a zero-byte or comment-only file is what a missing ConfigMap key or a
+/// broken render looks like, so it is a missing entry, not the empty policy. The empty policy must
+/// be written out (`backends: []` / `policies: []`, or `{}`), as the Helm chart always does.
+fn load_policy_document(path: &std::path::Path) -> Result<RateLimitPolicy, String> {
+    use crate::ratelimit_policy::{MAX_POLICY_BYTES, parse_policy};
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|e| {
+        format!(
+            "cannot open the distributed rate limit policy: {}",
+            e.kind()
+        )
+    })?;
+    let mut text = String::new();
+    file.take(MAX_POLICY_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| {
+            format!(
+                "cannot read the distributed rate limit policy: {}",
+                e.kind()
+            )
+        })?;
+    let blank = text.lines().all(|l| {
+        let l = l.trim();
+        l.is_empty() || l.starts_with('#')
+    });
+    if blank {
+        return Err(
+            "the distributed rate limit policy is empty (write `backends: []` and `policies: []` for an empty policy)"
+                .to_owned(),
+        );
+    }
+    parse_policy(&text)
 }
 
 /// `ns/name` with DNS-1123 label parts (a ConfigMap name may also contain dots).
@@ -101,6 +144,7 @@ const VALUE_FLAGS: &[&str] = &[
     "debounce-ms",
     "log-format",
     "tenancy-configmap",
+    "rate-limit-policy",
 ];
 
 impl Config {
@@ -231,6 +275,8 @@ impl Config {
             ),
             None => None,
         };
+        let rate_limit_policy =
+            get("rate-limit-policy", "FERRUM_RATE_LIMIT_POLICY").map(PathBuf::from);
         Ok(Config {
             controller_name,
             class_name,
@@ -246,7 +292,24 @@ impl Config {
             debounce_ms,
             json_logs,
             tenancy_configmap,
+            rate_limit_policy,
         })
+    }
+
+    /// FR-19 startup validation (design `docs/distributed-rate-limiting-design.md` section 7.1):
+    /// reads the mounted policy once. `Ok(None)`: no `--rate-limit-policy` (feature off). A missing,
+    /// unreadable or invalid file, or `tenant:` policies without `--tenancy-configmap`, is an error
+    /// and the controller exits 1 before it touches the cluster: an invalid document never becomes
+    /// active and a policy is never silently ignored. An empty document (`backends: []`,
+    /// `policies: []`, the Helm default) is a loaded policy with no targets, distinct from no flag.
+    /// The result is immutable for the life of the process: a change rolls the controller.
+    pub fn load_rate_limit_policy(&self) -> Result<Option<Arc<RateLimitPolicy>>, String> {
+        let Some(path) = &self.rate_limit_policy else {
+            return Ok(None);
+        };
+        let policy = load_policy_document(path)?;
+        crate::ratelimit_policy::require_tenancy(&policy, self.tenancy_configmap.is_some())?;
+        Ok(Some(Arc::new(policy)))
     }
 }
 
@@ -362,6 +425,129 @@ mod tests {
                 ),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn fr19_rate_limit_policy_flag_is_off_by_default_and_env_or_flag_sets_it() {
+        let c = Config::parse(&args(&["--data-plane-image", "i"]), &no_env).expect("parse");
+        assert_eq!(c.rate_limit_policy, None);
+        assert!(c.load_rate_limit_policy().expect("off").is_none());
+        let c = Config::parse(
+            &args(&[
+                "--data-plane-image",
+                "i",
+                "--rate-limit-policy=/etc/ferrum/ratelimit/ratelimit.yaml",
+            ]),
+            &no_env,
+        )
+        .expect("parse");
+        assert_eq!(
+            c.rate_limit_policy,
+            Some(PathBuf::from("/etc/ferrum/ratelimit/ratelimit.yaml"))
+        );
+        let env = |k: &str| (k == "FERRUM_RATE_LIMIT_POLICY").then(|| "/p/r.yaml".to_string());
+        let c = Config::parse(&args(&["--data-plane-image", "i"]), &env).expect("parse");
+        assert_eq!(c.rate_limit_policy, Some(PathBuf::from("/p/r.yaml")));
+        // the flag wins over the variable; an empty value is "not set" like every other flag
+        let c = Config::parse(
+            &args(&[
+                "--data-plane-image",
+                "i",
+                "--rate-limit-policy",
+                "/flag.yaml",
+            ]),
+            &env,
+        )
+        .expect("parse");
+        assert_eq!(c.rate_limit_policy, Some(PathBuf::from("/flag.yaml")));
+        let c = Config::parse(
+            &args(&["--data-plane-image", "i", "--rate-limit-policy="]),
+            &no_env,
+        )
+        .expect("parse");
+        assert_eq!(c.rate_limit_policy, None);
+        assert!(matches!(
+            Config::parse(
+                &args(&["--data-plane-image", "i", "--rate-limit-policy"]),
+                &no_env
+            ),
+            Err(ParseError::Usage(_))
+        ));
+    }
+
+    fn with_policy(path: &std::path::Path, tenancy: bool) -> Config {
+        let mut a = vec![
+            "--data-plane-image".to_string(),
+            "i".to_string(),
+            format!("--rate-limit-policy={}", path.display()),
+        ];
+        if tenancy {
+            a.push("--tenancy-configmap=ferrum-system/ferrum-tenancy".into());
+        }
+        Config::parse(&a, &no_env).expect("parse")
+    }
+
+    #[test]
+    fn fr19_startup_validation_refuses_missing_unreadable_invalid_and_tenantless_policies() {
+        use crate::ratelimit_policy::fixtures::{EMPTY, INVALID, POLICY};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("ratelimit.yaml");
+        // missing
+        let e = with_policy(&file, false)
+            .load_rate_limit_policy()
+            .expect_err("missing");
+        assert!(e.starts_with("cannot open"), "{e}");
+        // unreadable (a directory where the file should be)
+        let e = with_policy(dir.path(), false)
+            .load_rate_limit_policy()
+            .expect_err("directory");
+        assert!(e.starts_with("cannot read"), "{e}");
+        // invalid documents, including an inline credential (unknown field) and oversize
+        for (doc, want) in INVALID {
+            std::fs::write(&file, doc).expect("write");
+            let e = with_policy(&file, true)
+                .load_rate_limit_policy()
+                .expect_err(doc);
+            assert!(e.starts_with(want), "{doc} => {e}");
+        }
+        std::fs::write(&file, format!("{EMPTY}#{}", "x".repeat(300 * 1024))).expect("write");
+        assert!(with_policy(&file, true).load_rate_limit_policy().is_err());
+        // tenant budgets need delegated tenancy
+        std::fs::write(&file, POLICY).expect("write");
+        let e = with_policy(&file, false)
+            .load_rate_limit_policy()
+            .expect_err("tenancy off");
+        assert!(e.contains("--tenancy-configmap"), "{e}");
+        let p = with_policy(&file, true)
+            .load_rate_limit_policy()
+            .expect("valid")
+            .expect("loaded");
+        assert_eq!(p.target_count(), 4);
+    }
+
+    #[test]
+    fn fr19_empty_staging_document_is_loaded_and_distinct_from_no_flag() {
+        use crate::ratelimit_policy::fixtures::EMPTY;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("ratelimit.yaml");
+        // The Helm default renders an explicit empty document: loaded, zero targets.
+        std::fs::write(&file, EMPTY).expect("write");
+        let p = with_policy(&file, false)
+            .load_rate_limit_policy()
+            .expect("valid")
+            .expect("loaded");
+        assert_eq!(p.target_count(), 0);
+        std::fs::write(&file, "{}\n").expect("write");
+        assert!(with_policy(&file, false).load_rate_limit_policy().is_ok());
+        // A zero-byte or comment-only file is a missing entry (for example a ConfigMap without the
+        // key), not an empty policy: it never starts the controller.
+        for blank in ["", "\n", "  # nothing\n\n"] {
+            std::fs::write(&file, blank).expect("write");
+            let e = with_policy(&file, false)
+                .load_rate_limit_policy()
+                .expect_err(blank);
+            assert!(e.contains("is empty"), "{e}");
         }
     }
 

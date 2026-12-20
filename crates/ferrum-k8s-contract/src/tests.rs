@@ -291,3 +291,51 @@ fn fr16_names_are_dns1123_and_bounded() {
             .starts_with("fg-my-gateway-")
     );
 }
+
+/// FR-19 (RL-07): the distributed rate limit fields travel through the config Secret unchanged,
+/// the listener hash ignores them (a policy-only change never restarts pods), a config without
+/// them keeps its old bytes and digest, and the size caps still apply.
+#[test]
+fn fr19_distributed_fields_round_trip_without_moving_the_listener_hash() {
+    let plain = cfg();
+    let json = r#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[{"name":"p80","bind":"0.0.0.0:80","protocol":"http"},{"name":"a","bind":"0.0.0.0:81","protocol":"http"}],"routes":[],"upstreams":[],
+        "rateLimitBackend":{"realm":"prod-eu1","gateway":"apps/web","endpoint":"redis.example:6380",
+            "caFile":"/etc/ferrum/ratelimit-backend/ca.crt","usernameFile":"/etc/ferrum/ratelimit-backend/username",
+            "passwordFile":"/etc/ferrum/ratelimit-backend/password"},
+        "distributedRateLimits":[{"id":"orders/httproute/apps/orders","routes":["apps/orders/r0m0/p80/x.example.com"],
+            "requestsPerSecond":100,"burst":200,"generation":1,"failureMode":"closed"}]}"#;
+    let with: ferrum_model::Config = serde_json::from_str(json).expect("config");
+    assert_eq!(listener_hash(&with), listener_hash(&plain));
+    let meta = meta_for(&with, &[], 9);
+    assert_ne!(meta.digest, meta_for(&plain, &[], 9).digest);
+    let data = encode_secret(&meta, &with, &[]).expect("encode");
+    let d = decode_secret(&data).expect("decode");
+    assert_eq!(d.meta, meta);
+    let back: ferrum_model::Config = serde_json::from_slice(&d.config_json).expect("config");
+    assert_eq!(back.distributed_rate_limits.len(), 1);
+    assert_eq!(
+        back.rate_limit_backend
+            .as_ref()
+            .and_then(|b| b.gateway.as_deref()),
+        Some("apps/web")
+    );
+    assert_eq!(serde_json::to_vec(&back).expect("json"), d.config_json);
+    // only file paths travel: no credential field exists in the contract
+    let text = String::from_utf8(d.config_json.clone()).expect("utf8");
+    assert!(!text.contains("password\":") && text.contains("passwordFile"));
+    // a config without the fields serializes exactly as before (no new keys, same digest)
+    let old = serde_json::to_vec(&plain).expect("json");
+    assert!(!String::from_utf8_lossy(&old).contains("rateLimit"));
+    assert!(!String::from_utf8_lossy(&old).contains("distributed"));
+    // the Secret size cap applies to the entries too
+    let mut big = with.clone();
+    let entry = big.distributed_rate_limits[0].clone();
+    big.distributed_rate_limits[0].routes = (0..40_000)
+        .map(|i: u32| format!("{}-{}", entry.routes[0], sha256_hex(&i.to_be_bytes())))
+        .collect();
+    let m = meta_for(&big, &[], 10);
+    assert!(matches!(
+        encode_secret(&m, &big, &[]),
+        Err(ContractError::TooLarge { .. })
+    ));
+}

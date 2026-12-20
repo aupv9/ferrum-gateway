@@ -479,7 +479,7 @@ Controller flag *(proposed)*: `--rate-limit-policy <path>` [`FERRUM_RATE_LIMIT_P
 missing, unreadable or invalid file exits 1, like `--tenancy-configmap`. `kind: tenant` policies
 require `--tenancy-configmap`. Size cap 256 KiB.
 
-### 7.2 Helm values *(proposed, owner RL-07)*
+### 7.2 Helm values *(implemented by RL-07)*
 
 ```yaml
 distributedRateLimit:
@@ -491,6 +491,14 @@ distributedRateLimit:
 Enabled: the chart writes the ConfigMap (key `ratelimit.yaml`), mounts it read-only at
 `/etc/ferrum/ratelimit/`, passes `--rate-limit-policy` and annotates the controller pod template
 with `checksum/ratelimit-policy`. The backend Secrets are created by the operator, never by the chart.
+
+**(RL-07)** `policy` is a map rendered with `apiVersion` and `kind` added (values win) and passed
+through unchanged otherwise, so unknown fields reach the controller's strict parser. The render
+fails for a non-map `policy` and for `tenant:` policies without `tenancy.enabled`. The checksum is
+the SHA-256 of the rendered document. Disabled, the rendered chart is byte-identical to the previous
+release; enabled with the empty default, only the ConfigMap, flag, mount and annotation are added.
+The per-Gateway backend Secret reference is `policy.backends[].secretName` (versioned name; see 7.5).
+No RBAC changes: the controller already watches Secret metadata cluster-wide.
 
 ### 7.3 Owner and target mapping (frozen)
 
@@ -561,6 +569,48 @@ Implemented in `ferrum-gwapi::ratelimit` and `ferrum-controller::ratelimit_polic
 - `Readiness::Ready` only once the Deployment has rolled out to the current template, or when the
   published config already carries distributed entries (so a Secret rotation never drops
   enforcement mid-rollout).
+
+### 7.7 Controller delivery (RL-07)
+
+Implemented in `crates/ferrum-controller/src/{config,main,reconcile,provision,validate}.rs`:
+
+- **Startup.** `Config::load_rate_limit_policy` runs first in `run`, before the Kubernetes client:
+  missing (`cannot open`), unreadable (`cannot read`), blank, invalid or oversized documents and
+  `tenant:` policies without `--tenancy-configmap` exit 1 (`--rate-limit-policy: <reason>`, field
+  path only). An **empty staging document** (`backends: []`, `policies: []`, or `{}`; the Helm
+  default) is a loaded policy with no targets (`ferrum_controller_ratelimit_policy_loaded 1`); a
+  **missing entry** (zero-byte or comment-only file, e.g. a ConfigMap without the key) is an error,
+  never read as the empty policy. No flag means the feature is off and the gauge reads 0.
+- **Per-reconcile view.** Each Gateway reconcile takes the boot-time `Arc<RateLimitPolicy>` and
+  samples the backend Secret's presence once from the metadata-only Secret watch; translation,
+  provisioning and publication use that one view. The backend Secret is added to the Gateway's
+  dependency index (its creation, deletion or change re-reconciles the Gateway); its data is never
+  fetched.
+- **Mount.** A Gateway with a `backends` entry whose Secret exists gets the 7.5 mount, also when no
+  policy binds a route yet (a **staging backend entry**), so the data plane has rolled out with the
+  credentials before a policy needs them. No entry, or no Secret, mounts nothing (a missing Secret
+  volume would keep pods from starting); bound routes are then `no_backend` (refused, 7.3).
+- **Publication.** After route selection (invalid-route filtering, route-count and size caps, all on
+  the config **without** entries) the controller calls `gateway_limits`, then `apply`, then checks
+  the applied candidate with `validate_distributed` and the Secret size cap again (the entries list
+  every bound route ID once more). A failure of any of them is the established rejection path:
+  nothing is written, the last good revision keeps serving, `Programmed=False/Invalid`, every target
+  of the Gateway reads `invalid`; routes are never shed to make the entries fit. **RL-05:** while
+  `ferrum_config::validate` carries the RL-01 activation guard, the controller cannot run it on a
+  candidate with entries; once RL-05 removes the guard the applied candidate gets the full
+  `validate::validate_config` (marked `RL-05:` in `reconcile.rs`). Until then data planes NACK any
+  published entries (`invalid-config`), which is explicit, never a silent skip.
+- **Readiness (section 9).** `Readiness::Ready` when the published config Secret already carries
+  entries, or when every pod of the Gateway (terminating ones included) runs the configured
+  data-plane image and mounts the backend Secret under its current name, and at least `replicas`
+  of them are Ready. The controller reads this from its existing full Pod watch instead of the
+  Deployment status: its ClusterRole has no `get` on Deployments and is not widened. While targets
+  are `pending` the unchanged-config fast path is skipped, so the rollout itself publishes them.
+- **Revisions.** Policy values never enter the `listenerHash` (it covers listeners and limits
+  only); a policy-only change (controller rollout) publishes a new revision with a new digest and
+  leaves the Deployment untouched. A new versioned `secretName` changes the pod template (rolling
+  the pods) and, because the published config already carries entries, keeps enforcement on during
+  the rollout.
 
 ## 8. Reload, apply and rollback
 

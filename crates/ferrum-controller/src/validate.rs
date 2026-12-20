@@ -53,6 +53,21 @@ pub fn validate_config(config: &Config) -> Result<(), Invalid> {
     })
 }
 
+/// FR-19: the distributed rate limit fields of an applied candidate (`ferrum_gwapi::GatewayLimits::apply`).
+///
+/// RL-05: until the enforcement path lands, `ferrum_config::validate` (and so [`validate_config`])
+/// ends with the RL-01 activation guard and refuses every config with `distributedRateLimits`.
+/// The controller therefore validates route selection on the config WITHOUT the entries (the
+/// translator never emits them) and checks the entries with this function after `apply`. Once
+/// RL-05 removes the guard, the reconciler must run [`validate_config`] on the applied candidate
+/// instead (see the `RL-05:` note in `reconcile.rs`); this function then becomes redundant.
+pub fn validate_distributed(config: &Config) -> Result<(), Invalid> {
+    ferrum_config::validate_distributed(config).map_err(|e| Invalid {
+        message: sanitize_message(&e.to_string(), 256),
+        routes: BTreeSet::new(),
+    })
+}
+
 /// `routes[12].pathPrefix` -> 12
 fn route_index(field: &str) -> Option<usize> {
     let rest = field.strip_prefix("routes[")?;
