@@ -388,7 +388,7 @@ Precedence of the response: **429** (a definitive denial) > **504** (route deadl
 | Bad reply (shape, size > 1 KiB, error reply, `bad_args`) | yes | destroyed | `reply` | 503 | continue | failure |
 | Reply lost after commit (EOF, reset after send) | yes | destroyed | `io` | 503 | continue | failure |
 | Redis down / restarting | no | — | `connect` | 503 | continue | failure |
-| `conflict` / `malformed` reply | yes | reused | `conflict` / `malformed` | 503 | continue | success |
+| `conflict` / `malformed` reply | yes | reused | `conflict` / `malformed` | 503 | continue | neutral |
 | Breaker open, or half-open with the probe taken | no | — | `breaker_open` | 503, `Retry-After` = rest of open period (≥ 1 s) | continue | — |
 
 - Every other 503 carries `Retry-After: 1`. Bodies are the existing `respond_error` bodies.
@@ -399,6 +399,19 @@ Precedence of the response: **429** (a definitive denial) > **504** (route deadl
   closes, failure reopens. `busy`, `deadline`, `conflict` and `malformed` neither trip nor reset it.
   It is separate from `ferrum-upstream` `CircuitBreaker` and endpoint health: a Redis outage never
   ejects an endpoint, opens an upstream breaker, or spends `retry_budget_total`.
+- **Implemented details (RL-03)**:
+  - A cancelled check and a timeout clipped by the request deadline are also neutral for the
+    breaker. Results count only within the breaker period in which the check was admitted.
+  - Tickets total `33 × maxConnections` (queue plus in flight). The same shares apply to
+    connections: one tenant at most 50%, all tenants together at most 75%, so the platform keeps
+    25% of the connections while a tenant saturates.
+  - Budget ends while waiting for a connection: `busy` if any connection is established,
+    `timeout` if none is (still connecting).
+  - No connection and the connect backoff (100 ms doubling to 5 s, at most 2 concurrent connects)
+    is running: fail at once with the last connect error (`connect`, `tls`, `auth`). The half-open
+    probe bypasses the backoff.
+  - `CALLER_GRACE` = 5 ms: the runtime always answers at the budget; the caller stops waiting
+    5 ms later only if the runtime thread is stalled.
 - **Capacity**: `maxConnections` sockets, one command each; at most `32 × maxConnections` waiters
   (each waiter is also bounded by its check budget); beyond that `busy` immediately. A tenant owner
   may hold at most `tenantSharePercent` of (connections + waiters); all tenant owners together at most
