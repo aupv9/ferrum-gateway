@@ -35,3 +35,16 @@ rejects unknown fields and exits 1), with apiVersion and kind added when absent.
 {{- if not (hasKey $doc "policies") -}}{{- $_ := set $doc "policies" list -}}{{- end -}}
 {{- toYaml $doc -}}
 {{- end -}}
+{{- /*
+The JwtPolicy document (jwt.yaml, ADR 0009). The values map is passed through as is (the controller rejects unknown
+fields and exits 1), with apiVersion and kind added when absent.
+*/ -}}
+{{- define "ferrum.jwtPolicy" -}}
+{{- $p := .Values.jwt.policy | default dict -}}
+{{- if not (kindIs "map" $p) -}}
+{{- fail "jwt.policy must be a map (policies)" -}}
+{{- end -}}
+{{- $doc := merge (deepCopy $p) (dict "apiVersion" "ferrum.io/v1alpha1" "kind" "JwtPolicy") -}}
+{{- if not (hasKey $doc "policies") -}}{{- $_ := set $doc "policies" list -}}{{- end -}}
+{{- toYaml $doc -}}
+{{- end -}}

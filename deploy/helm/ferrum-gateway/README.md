@@ -20,6 +20,7 @@ helm install ferrum deploy/helm/ferrum-gateway -n ferrum-system --create-namespa
 | `controller.debounceMs`, `leaderElection`, `logLevel`, `extraArgs` | 100, true, info | Controller flags |
 | `gatewayClass.create`, `name`, `controllerName` | true, `ferrum`, `ferrum.io/gateway-controller` | |
 | `serviceMonitor.enabled` | false | Needs prometheus-operator CRDs |
+| `jwt.enabled`, `configMapName`, `policy` | false, `ferrum-jwt`, `{policies: []}` | JWT authentication of HTTPRoutes and GRPCRoutes, see below |
 | `distributedRateLimit.enabled`, `configMapName`, `policy` | false, `ferrum-ratelimit`, `{backends: [], policies: []}` | FR-19 distributed rate limiting, see below |
 
 ## Gateway API CRDs
@@ -42,7 +43,7 @@ helm template ferrum deploy/helm/ferrum-gateway -n ferrum-system | kubectl apply
 The data plane runs with `ferrum run --kubernetes-secret` (features `kubernetes`) in the same image. The controller flags used by the
 chart are `--controller-name --class-name --namespace --leader-election --lease-name --data-plane-image --default-replicas
 --metrics-addr --debounce-ms`, plus `--supported-features` and `--data-plane-resources` (both set by the default values) and
-`--tenancy-configmap` (when `tenancy.enabled`) and `--rate-limit-policy` (when `distributedRateLimit.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
+`--tenancy-configmap` (when `tenancy.enabled`), `--rate-limit-policy` (when `distributedRateLimit.enabled`) and `--jwt-policy` (when `jwt.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
 controller's own default is 0.0.0.0:8080), for kubelet httpGet probes. All flags and values: `docs/book/src/reference/controller.md`.
 
 ## Hardening notes (RBAC, ACK trust, fencing)
@@ -96,6 +97,15 @@ grants:                                                 # cross-tenant Service u
 - Shared Gateways give logical isolation only (one process, shared CPU and memory). A tenant that needs hard isolation owns a Gateway
   (its own data plane, Service, config Secret and ports); the policy still applies to it.
 - Gateway API conformance is run with tenancy off (the default).
+
+## JWT authentication (off by default)
+
+`jwt.enabled=true` renders `jwt.policy` (a `JwtPolicy` map; `apiVersion` and `kind` are added) into the ConfigMap
+`jwt.configMapName` (key `jwt.yaml`), mounts it read-only into the controller at `/etc/ferrum/jwt/`, passes
+`--jwt-policy=/etc/ferrum/jwt/jwt.yaml` and annotates the controller pod template with `checksum/jwt-policy`. The controller
+reads the file once at start (a missing, blank or invalid document exits 1), so a policy change rolls the controller. RBAC is
+unchanged. Policy fields, key rotation, metrics and **the cases in which a route stays unauthenticated**:
+`docs/book/src/kubernetes/jwt-authentication.md`. Render checks: `tests/integration/helm_jwt.py`.
 
 ## Distributed rate limiting (FR-19; off by default)
 

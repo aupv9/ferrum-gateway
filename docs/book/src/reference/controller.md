@@ -23,6 +23,7 @@ Usage: `ferrum-controller [flags]`. A flag wins over its environment variable. A
 | `--log-format <text\|json>` | `FERRUM_LOG_FORMAT` | `text` | Log format. |
 | `--tenancy-configmap <ns/name>` | `FERRUM_TENANCY_CONFIGMAP` | off | ConfigMap holding the multi-tenancy policy (key `tenancy.yaml`). Off means single-tenant behavior. See [Multi-tenancy on Kubernetes](../kubernetes/multi-tenancy.md). |
 | `--rate-limit-policy <path>` | `FERRUM_RATE_LIMIT_POLICY` | off | Path of the distributed rate limit policy file (`ratelimit.yaml`), read **once at start**. A missing, unreadable, empty or invalid file, or a `tenant:` policy without `--tenancy-configmap`, exits 1. An empty policy (`backends: []`, `policies: []`) is valid and loaded. Off means no FR-19 fields are ever published. The chart sets it to `/etc/ferrum/ratelimit/ratelimit.yaml` when `distributedRateLimit.enabled` is true. See [Distributed rate limiting on Kubernetes](../kubernetes/distributed-rate-limiting.md). |
+| `--jwt-policy <path>` | `FERRUM_JWT_POLICY` | off | Path of the JWT policy file (`jwt.yaml`), read **once at start**. A missing, unreadable, empty or invalid file exits 1, because the routes would otherwise be published without authentication. An empty policy (`policies: []`) is valid. The chart sets it to `/etc/ferrum/jwt/jwt.yaml` when `jwt.enabled` is true. See [JWT authentication on Kubernetes](../kubernetes/jwt-authentication.md). |
 | `-h`, `--help` | | | Print usage and exit. |
 
 Other environment variables the controller reads:
@@ -33,7 +34,7 @@ Other environment variables the controller reads:
 | `POD_NAME`, `HOSTNAME` | Leader election identity (`POD_NAME` first). The chart sets `POD_NAME` from the downward API. |
 | `POD_NAMESPACE` | Fallback for `--namespace`. The chart sets it from the downward API. |
 
-Exit codes: `0` on a clean shutdown, `2` for a usage error, `1` for a startup failure, an invalid tenancy policy or distributed rate limit policy at boot, or loss of the leader Lease.
+Exit codes: `0` on a clean shutdown, `2` for a usage error, `1` for a startup failure, an invalid tenancy, distributed rate limit or JWT policy at boot, or loss of the leader Lease.
 
 ### Endpoints
 
@@ -56,6 +57,7 @@ These are not configurable:
 | Config Secret size | 1,000,000 bytes. |
 | Tenancy policy document size | 256 KiB. |
 | Distributed rate limit policy document size | 256 KiB. At most 1024 targets. |
+| JWT policy document size | 256 KiB. At most 1000 targets, 64 KiB per inline key set. |
 | Data-plane ACK heartbeat | 30 s. |
 
 ## Helm values
@@ -86,7 +88,7 @@ Defaults come from `deploy/helm/ferrum-gateway/values.yaml`. Set values with `--
 | `controller.resources` | requests `50m` CPU, `256Mi` memory; limit `512Mi` memory | Controller container resources. Sized from measurements at the 10,000-route cap with the jemalloc build (see the comment in `values.yaml`). Raise the limit to `1Gi` if you use a glibc-allocator build. |
 | `controller.extraArgs` | `[]` | Extra controller arguments, for example `--service-type=LoadBalancer`, `--log-format=json`. |
 
-The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--leader-election`, `--lease-name`, `--data-plane-image`, `--default-replicas`, `--metrics-addr=0.0.0.0:8081`, `--debounce-ms` and `--supported-features`. It adds `--data-plane-resources` when `dataPlane.resources` is set, `--tenancy-configmap` when `tenancy.enabled` is true, and `--rate-limit-policy` when `distributedRateLimit.enabled` is true.
+The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--leader-election`, `--lease-name`, `--data-plane-image`, `--default-replicas`, `--metrics-addr=0.0.0.0:8081`, `--debounce-ms` and `--supported-features`. It adds `--data-plane-resources` when `dataPlane.resources` is set, `--tenancy-configmap` when `tenancy.enabled` is true, `--rate-limit-policy` when `distributedRateLimit.enabled` is true, and `--jwt-policy` when `jwt.enabled` is true.
 
 ### Data plane
 
@@ -104,6 +106,14 @@ The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--l
 | `tenancy.enabled` | `false` | Write the policy ConfigMap and start the controller with `--tenancy-configmap`. Disabled, the rendered chart does not contain tenancy objects. |
 | `tenancy.configMapName` | `ferrum-tenancy` | Name of the policy ConfigMap in the release namespace. Key `tenancy.yaml`. |
 | `tenancy.policy` | `""` | The policy document, a YAML string. Required when `tenancy.enabled` is true. |
+
+### JWT authentication
+
+| Value | Default | Description |
+|---|---|---|
+| `jwt.enabled` | `false` | Render the policy ConfigMap, mount it read-only into the controller at `/etc/ferrum/jwt/`, pass `--jwt-policy` and annotate the controller pod template with `checksum/jwt-policy` (a policy change rolls the controller). Disabled, the rendered chart contains none of this and no route is authenticated. |
+| `jwt.configMapName` | `ferrum-jwt` | Name of the policy ConfigMap in the release namespace. Key `jwt.yaml`. |
+| `jwt.policy` | `{policies: []}` | The policy document as a map; `apiVersion` and `kind` are added. Fields: [The policy document](../kubernetes/jwt-authentication.md#the-policy-document). |
 
 ### Distributed rate limits
 

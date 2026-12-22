@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ferrum_gwapi::RateLimitPolicy;
+use ferrum_gwapi::{JwtPolicy, RateLimitPolicy};
 use ferrum_k8s_contract::{CONTROLLER_NAME, DEFAULT_CLASS_NAME};
 
 pub const USAGE: &str = "\
@@ -34,6 +34,8 @@ Flags (environment variable in brackets):
                                 [FERRUM_TENANCY_CONFIGMAP] (default off: single-tenant v0.3 behaviour)
   --rate-limit-policy <path>    FR-19 distributed rate limit policy file (ratelimit.yaml), read once at start;
                                 missing, unreadable or invalid exits 1 [FERRUM_RATE_LIMIT_POLICY] (default off)
+  --jwt-policy <path>           JWT authentication policy file (jwt.yaml), read once at start; missing, unreadable
+                                or invalid exits 1 [FERRUM_JWT_POLICY] (default off: no route is authenticated)
   -h, --help
 ";
 
@@ -58,41 +60,38 @@ pub struct Config {
     /// FR-19: mounted distributed rate limit policy file; `None` = feature off (no gauge, no
     /// field, byte-identical output).
     pub rate_limit_policy: Option<PathBuf>,
+    /// Mounted JWT authentication policy file; `None` = feature off (byte-identical output).
+    pub jwt_policy: Option<PathBuf>,
 }
 
-/// Reads the mounted policy like `ratelimit_policy::load_policy` (same size cap and messages) and
-/// refuses a blank document: a zero-byte or comment-only file is what a missing ConfigMap key or a
-/// broken render looks like, so it is a missing entry, not the empty policy. The empty policy must
-/// be written out (`backends: []` / `policies: []`, or `{}`), as the Helm chart always does.
-fn load_policy_document(path: &std::path::Path) -> Result<RateLimitPolicy, String> {
-    use crate::ratelimit_policy::{MAX_POLICY_BYTES, parse_policy};
+/// Reads a mounted policy document (`what` names it in errors; at most `max` bytes and one more, so
+/// that the parser reports an oversized one) and refuses a blank one: a zero-byte or comment-only
+/// file is what a missing ConfigMap key or a broken render looks like, so it is a missing entry,
+/// not the empty policy. The empty policy must be written out (`empty` says how, or `{}`), as the
+/// Helm chart always does.
+fn read_policy_document(
+    path: &std::path::Path,
+    what: &str,
+    max: usize,
+    empty: &str,
+) -> Result<String, String> {
     use std::io::Read as _;
-    let file = std::fs::File::open(path).map_err(|e| {
-        format!(
-            "cannot open the distributed rate limit policy: {}",
-            e.kind()
-        )
-    })?;
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("cannot open the {what}: {}", e.kind()))?;
     let mut text = String::new();
-    file.take(MAX_POLICY_BYTES as u64 + 1)
+    file.take(max as u64 + 1)
         .read_to_string(&mut text)
-        .map_err(|e| {
-            format!(
-                "cannot read the distributed rate limit policy: {}",
-                e.kind()
-            )
-        })?;
+        .map_err(|e| format!("cannot read the {what}: {}", e.kind()))?;
     let blank = text.lines().all(|l| {
         let l = l.trim();
         l.is_empty() || l.starts_with('#')
     });
     if blank {
-        return Err(
-            "the distributed rate limit policy is empty (write `backends: []` and `policies: []` for an empty policy)"
-                .to_owned(),
-        );
+        return Err(format!(
+            "the {what} is empty (write {empty} for an empty policy)"
+        ));
     }
-    parse_policy(&text)
+    Ok(text)
 }
 
 /// `ns/name` with DNS-1123 label parts (a ConfigMap name may also contain dots).
@@ -145,6 +144,7 @@ const VALUE_FLAGS: &[&str] = &[
     "log-format",
     "tenancy-configmap",
     "rate-limit-policy",
+    "jwt-policy",
 ];
 
 impl Config {
@@ -277,6 +277,7 @@ impl Config {
         };
         let rate_limit_policy =
             get("rate-limit-policy", "FERRUM_RATE_LIMIT_POLICY").map(PathBuf::from);
+        let jwt_policy = get("jwt-policy", "FERRUM_JWT_POLICY").map(PathBuf::from);
         Ok(Config {
             controller_name,
             class_name,
@@ -293,6 +294,7 @@ impl Config {
             json_logs,
             tenancy_configmap,
             rate_limit_policy,
+            jwt_policy,
         })
     }
 
@@ -307,9 +309,31 @@ impl Config {
         let Some(path) = &self.rate_limit_policy else {
             return Ok(None);
         };
-        let policy = load_policy_document(path)?;
+        let text = read_policy_document(
+            path,
+            "distributed rate limit policy",
+            crate::ratelimit_policy::MAX_POLICY_BYTES,
+            "`backends: []` and `policies: []`",
+        )?;
+        let policy = crate::ratelimit_policy::parse_policy(&text)?;
         crate::ratelimit_policy::require_tenancy(&policy, self.tenancy_configmap.is_some())?;
         Ok(Some(Arc::new(policy)))
+    }
+
+    /// Reads the mounted JWT policy once, with the rules of [`Config::load_rate_limit_policy`]. A
+    /// missing or invalid file must stop the controller: translating without it would publish the
+    /// bound routes unauthenticated.
+    pub fn load_jwt_policy(&self) -> Result<Option<Arc<JwtPolicy>>, String> {
+        let Some(path) = &self.jwt_policy else {
+            return Ok(None);
+        };
+        let text = read_policy_document(
+            path,
+            "JWT policy",
+            crate::jwt_policy::MAX_POLICY_BYTES,
+            "`policies: []`",
+        )?;
+        crate::jwt_policy::parse_policy(&text).map(|p| Some(Arc::new(p)))
     }
 }
 
@@ -474,6 +498,43 @@ mod tests {
             ),
             Err(ParseError::Usage(_))
         ));
+    }
+
+    // A policy that cannot be read or parsed must stop the controller: without it the routes it
+    // protects would be published open.
+    #[test]
+    fn fr12_jwt_policy_is_off_by_default_and_a_bad_file_is_fatal() {
+        let load = |extra: &[&str]| {
+            let a = args(&[&["--data-plane-image", "i"], extra].concat());
+            Config::parse(&a, &no_env).expect("parse").load_jwt_policy()
+        };
+        assert!(load(&[]).expect("off").is_none());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("jwt.yaml");
+        let flag = format!("--jwt-policy={}", file.display());
+        let e = load(&[&flag]).expect_err("missing");
+        assert!(e.starts_with("cannot open the JWT policy"), "{e}");
+        for (text, want) in [
+            ("", "the JWT policy is empty"),
+            ("# only a comment\n", "the JWT policy is empty"),
+            (
+                "policies: [{name: a}]\n",
+                "jwt.yaml is not a valid JWT policy",
+            ),
+        ] {
+            std::fs::write(&file, text).expect("write");
+            let e = load(&[&flag]).expect_err(text);
+            assert!(e.starts_with(want), "{e}");
+        }
+        std::fs::write(&file, "policies: []\n").expect("write");
+        let empty = load(&[&flag]).expect("valid").expect("loaded");
+        assert_eq!(empty.target_count(), 0);
+        std::fs::write(&file, crate::jwt_policy::tests::document()).expect("write");
+        let policy = load(&["--jwt-policy", &file.display().to_string()]);
+        assert_eq!(policy.expect("valid").expect("loaded").target_count(), 2);
+        let env = |k: &str| (k == "FERRUM_JWT_POLICY").then(|| "/p/jwt.yaml".to_string());
+        let c = Config::parse(&args(&["--data-plane-image", "i"]), &env).expect("parse");
+        assert_eq!(c.jwt_policy, Some(PathBuf::from("/p/jwt.yaml")));
     }
 
     fn with_policy(path: &std::path::Path, tenancy: bool) -> Config {

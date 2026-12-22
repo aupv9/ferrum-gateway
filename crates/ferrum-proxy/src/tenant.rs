@@ -650,6 +650,22 @@ mod tests {
         );
     }
 
+    // Stores are shared by source, but never across destination policies: a tenant's fetch keeps
+    // its own address guard even when the platform uses the same URL.
+    #[test]
+    fn fr17_jwks_stores_are_not_shared_across_owners() {
+        let auth = ", auth: {jwt: {issuers: ['i'], audiences: ['a'], algorithms: [RS256], jwks: {url: 'https://idp.example.com/jwks.json'}}}";
+        let mut config = ferrum_config::parse(tenancy_yaml(auth, "").as_bytes()).expect("config");
+        let mut platform = config.routes[0].clone();
+        assert!(platform.tenant.take().is_some());
+        platform.id = "plat".into();
+        platform.host = "plat.test".into();
+        platform.upstream = "plat".into();
+        config.routes.push(platform);
+        let snapshot = compile(&config).expect("compile");
+        assert_eq!(snapshot.policies.stores.len(), 2);
+    }
+
     // FR-17/F-030: the JWKS store of a tenant route is bound to the tenant's destination policy:
     // a fetch to a denied address fails closed before any connection.
     #[tokio::test]

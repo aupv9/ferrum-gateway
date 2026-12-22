@@ -12,6 +12,7 @@ Ferrum Gateway is pre-1.0; the first release is v0.1.0. This page summarizes wha
 | WebSocket and gRPC proxying | Qualified against local servers |
 | Kubernetes Gateway API controller and Helm chart | Gateway API v1.7.0 HTTP and gRPC Core and Extended conformance passing |
 | Multi-tenancy | Alpha: logical isolation inside one shared process |
+| JWT authentication on Kubernetes (FR-12) | Implemented ([guide](../kubernetes/jwt-authentication.md)) |
 | Distributed rate limiting (FR-19) | Pilot: GO WITH CONDITIONS for an isolated canary ([guide](../guide/distributed-rate-limiting.md), [pilot verdict](https://github.com/aupv9/ferrum-gateway/blob/main/docs/distributed-rate-limiting-pilot.md)); single-host evidence |
 | Platforms | CI green on native Linux amd64 and arm64; macOS used for development |
 | Releases | Signed multi-arch image and Helm chart on ghcr.io, Linux binaries, SBOMs (v0.1.0 onwards) |

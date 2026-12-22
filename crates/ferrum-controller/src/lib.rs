@@ -10,6 +10,7 @@ pub mod api;
 pub mod config;
 pub mod fence;
 pub mod health;
+pub mod jwt_policy;
 pub mod leader;
 pub mod policy;
 pub mod provision;

@@ -156,6 +156,8 @@ Events and long streams; not on tenant routes), plus optional policies applied i
   `maxKeys` 32, `maxBytes` 262144), `clockSkewSecs` (60, max 300), `requiredClaims`,
   `tokenSource` (`header: authorization`, `prefix: Bearer`). `exp` is always required.
   401 for authenticity failures (with `WWW-Authenticate`), 403 for issuer/audience/claims.
+  Routes with the same `jwks` block with a `url` only (and the same tenant) share one key store and refresher.
+  On Kubernetes the controller writes this block from `--jwt-policy` (ADR-009).
 - `rateLimit` (FR-13): `requestsPerSecond`, `burst`, `key: route|clientIp|header|jwtClaim` (+ `header`, or `claim` for
   `jwtClaim`, which needs `auth.jwt` on the route),
   `maxKeys` (10000, LRU-bounded). 429 with `Retry-After`.

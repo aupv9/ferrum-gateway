@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Ferrum Kubernetes smoke suite (v0.3 design section 14, scenarios a-m; v0.4 multi-tenancy scenarios n-p; GRPCRoute scenario q). Runs against
+# Ferrum Kubernetes smoke suite (v0.3 design section 14, scenarios a-m; v0.4 multi-tenancy scenarios n-p; GRPCRoute scenario q; JWT
+# policy scenario r). Runs against
 # k3d cluster "ferrum" with the chart installed (tests/conformance/k3d-up.sh).
-# Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m n o p q
+# Usage: run.sh [--keep] [scenario ...]   scenarios: a b c d e f g h i j k l m n o p q r
 # q runs after tn_down (tenancy off): GRPCRoute exact-method routing to an h2c backend.
 # n, o and p turn delegated multi-tenancy on (helm upgrade with tenancy.enabled) and restore the default values afterwards,
 # so a-m always run with tenancy off.
@@ -10,7 +11,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/lib.sh"
 KEEP=0; ONLY=()
-for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-q]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
+for a in "$@"; do case "$a" in --keep) KEEP=1;; [a-r]) ONLY+=("$a");; *) echo "unknown arg $a" >&2; exit 2;; esac; done
 want() { [ ${#ONLY[@]} -eq 0 ] && return 0; local s; for s in "${ONLY[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 
 gateway_yaml() { # gateway_yaml <name> <listeners-yaml>
@@ -720,6 +721,101 @@ YAML
   check "q: RegularExpression method is Accepted=False/UnsupportedValue" retry 30 1 test "$(KN get grpcroute smoke-q-regex -o jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].reason}')" = UnsupportedValue
   KN delete grpcroute smoke-q smoke-q-regex --ignore-not-found >/dev/null 2>&1
   if [ "$Q_FEATURES_ON" = 1 ]; then "$HERE/../conformance/install.sh" >/dev/null 2>&1 || log "WARN q: could not restore the default Helm values"; fi
+fi
+
+# r) JWT policy (ADR 0009): the Helm policy protects the targeted HTTPRoute and GRPCRoute only; keys rotate by a policy
+# change; an invalid policy keeps the running controller and the published policy; disabling it opens the routes again.
+# Keys are Ed25519, made here and used inline (no identity provider needed). The policy is restored to off afterwards.
+if want r; then
+  log "== r) JWT policy"
+  r_key() { openssl genpkey -algorithm ed25519 -out "$TMPD/$1.pem" 2>/dev/null; } # r_key <kid>
+  r_b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  r_x() { openssl pkey -in "$TMPD/$1.pem" -pubout -outform DER | tail -c 32 | r_b64; }
+  r_token() { # r_token <kid> <audience> <exp>
+    printf '%s.%s' "$(printf '{"alg":"EdDSA","kid":"%s"}' "$1" | r_b64)" \
+      "$(printf '{"iss":"https://idp.test","aud":"%s","sub":"u1","exp":%s}' "$2" "$3" | r_b64)" > "$TMPD/input"
+    openssl pkeyutl -sign -inkey "$TMPD/$1.pem" -rawin -in "$TMPD/input" -out "$TMPD/sig" 2>/dev/null
+    printf '%s.%s' "$(cat "$TMPD/input")" "$(r_b64 < "$TMPD/sig")"
+  }
+  r_values() { # r_values <kid> <algorithm> -> $TMPD/jwt.yaml
+    cat > "$TMPD/jwt.yaml" <<YAML
+jwt:
+  enabled: true
+  policy:
+    policies:
+      - name: smoke
+        targetRefs:
+          - {kind: HTTPRoute, namespace: $NS, name: smoke-r}
+          - {kind: GRPCRoute, namespace: $NS, name: smoke-r}
+          - {kind: HTTPRoute, namespace: $NS, name: smoke-r-missing}
+        issuers: ["https://idp.test"]
+        audiences: [shop]
+        algorithms: [$2]
+        jwks:
+          inline: '{"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "$1", "x": "$(r_x "$1")"}]}'
+YAML
+  }
+  r_code() { # r_code <host> [token]: HTTP status through the Gateway
+    KN exec client -- curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H "Host: $1" ${2:+-H "Authorization: Bearer $2"} "http://$ipr/" 2>/dev/null
+  }
+  r_is() { [ "$(r_code "$1" "${3:-}")" = "$2" ]; } # r_is <host> <status> [token]
+  r_grpc() { # r_grpc [token]: status of a call on the bound GRPCRoute (echo is no gRPC server: anything but 401 = let through)
+    KN exec client -- curl -s -o /dev/null -w '%{http_code}' --max-time 3 --http2-prior-knowledge -X POST \
+      -H 'Host: grpc.test' -H 'content-type: application/grpc' -H 'te: trailers' ${1:+-H "Authorization: Bearer $1"} --data-binary '' "http://$ipr/pkg.Echo/Say" 2>/dev/null
+  }
+  r_upgrade() { "$HERE/../conformance/install.sh" "$@" >/dev/null 2>&1 && retry 120 2 ctl_ready; }
+  r_key k1; r_key k2; r_key k3; r_exp=$(( $(date +%s) + 3600 ))
+  { gateway_yaml smoke-r "    - {name: http, port: 80, protocol: HTTP}"; echo ---; route_yaml smoke-r smoke-r secure.test; echo ---
+    route_yaml smoke-r-open smoke-r open.test; cat <<YAML
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata: {name: smoke-r, namespace: $NS}
+spec:
+  parentRefs: [{name: smoke-r}]
+  hostnames: [grpc.test]
+  rules:
+    - matches: [{method: {service: pkg.Echo}}]
+      backendRefs: [{name: echo-grpc, port: 8080}]
+---
+# Its own Service: a GRPCRoute makes its backend Service HTTP/2, and echo speaks HTTP/1.1 only.
+apiVersion: v1
+kind: Service
+metadata: {name: echo-grpc, namespace: $NS}
+spec:
+  selector: {app: echo}
+  ports: [{port: 8080, targetPort: 8080}]
+YAML
+  } | KN apply -f - >/dev/null
+  check "r: Gateway Programmed" wait_programmed smoke-r
+  retry 30 1 have_ip smoke-r; ipr="$(gw_ip smoke-r)"
+  check "r: without the policy the route is open" retry 30 1 r_is secure.test 200
+  r_before="$(pod_ids smoke-r)"
+  r_values k1 EdDSA
+  check "r: helm upgrade with jwt.enabled=true" r_upgrade -f "$TMPD/jwt.yaml"
+  check "r: a request without a token is refused (401)" retry 60 1 r_is secure.test 401
+  r_good="$(r_token k1 shop "$r_exp")"
+  check "r: a valid token is served (200)" r_is secure.test 200 "$r_good"
+  check "r: another audience is refused (403)" r_is secure.test 403 "$(r_token k1 other "$r_exp")"
+  check "r: an expired token is refused (401)" r_is secure.test 401 "$(r_token k1 shop $(( $(date +%s) - 3600 )))"
+  check "r: a token signed with an unknown key is refused (401)" r_is secure.test 401 "$(r_token k3 shop "$r_exp")"
+  check "r: the GRPCRoute without a token is refused (401)" test "$(r_grpc)" = 401
+  check "r: the GRPCRoute with a valid token gets past authentication" sh -c "case '$(r_grpc "$r_good")' in 401|403|000|'') exit 1;; esac"
+  check "r: a route no policy targets stays open" r_is open.test 200
+  check "r: the leader counts both bound routes as active" retry 30 2 metric_is 'ferrum_controller_jwt_targets{state="active"}' 2
+  r_values k2 EdDSA
+  check "r: helm upgrade rotating the key" r_upgrade -f "$TMPD/jwt.yaml"
+  check "r: a token of the new key is served" retry 60 1 r_is secure.test 200 "$(r_token k2 shop "$r_exp")"
+  check "r: a token of the removed key is refused (401)" r_is secure.test 401 "$r_good"
+  check "r: the data-plane pods were not restarted by policy changes" test "$(pod_ids smoke-r)" = "$r_before"
+  # HS256 is not allowed: the new controller pod exits 1 and the rollout stops, the old one keeps running
+  r_values k2 HS256
+  check "r: helm upgrade with an invalid policy fails" sh -c "! '$HERE/../conformance/install.sh' -f '$TMPD/jwt.yaml' --timeout 30s >/dev/null 2>&1"
+  check "r: ... and the published policy stays in force" r_is secure.test 401
+  check "r: ... with a controller still ready" sh -c "[ '$(K -n "$SYS" get deploy ferrum-controller -o jsonpath='{.status.readyReplicas}')' -ge 1 ]"
+  check "r: helm upgrade restoring the default values" r_upgrade
+  check "r: without the policy the route is open again" retry 60 1 r_is secure.test 200
+  KN delete gateway/smoke-r httproute/smoke-r httproute/smoke-r-open grpcroute/smoke-r service/echo-grpc --ignore-not-found >/dev/null 2>&1
 fi
 
 if [ "$KEEP" = 0 ]; then K delete namespace "$NS" --wait=false >/dev/null 2>&1; fi

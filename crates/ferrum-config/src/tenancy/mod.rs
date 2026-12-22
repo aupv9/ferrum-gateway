@@ -27,6 +27,7 @@ use crate::ConfigError;
 
 pub use compose::{compose, prune_distributed};
 pub use platform::validate_tenancy;
+pub use policy::{jwks_url, rate_limit_keys, url_host};
 pub use slice::{
     parse_slice, reject_tenant_objects, slice_canonical_bytes, split_tenant_objects,
     strip_tenant_objects,

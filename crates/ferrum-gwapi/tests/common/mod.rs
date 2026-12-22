@@ -227,6 +227,7 @@ pub fn options() -> Options {
         supported_features: vec![],
         listen_ip: "0.0.0.0".parse().unwrap(),
         tenancy: None,
+        jwt: None,
     }
 }
 

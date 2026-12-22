@@ -104,6 +104,7 @@ without a passing test.
 | Item | Status | Evidence / gap |
 |---|---|---|
 | F-018 JWT/JWKS (FR-12) | done | `ferrum-policy` 39 tests; `tests/integration/policy_smoke.py` (rotation by file + SIGHUP). Gap: https JWKS fetch has no real-TLS test; no max key age |
+| FR-12 on Kubernetes (ADR-009) | done | `ferrum-gwapi/tests/jwt.rs`, `ferrum-controller` `jwt_policy` and `fr12_*` tests, `ferrum-bin/tests/kubernetes.rs` `fr12_*`; `tests/integration/helm_jwt.py`; cluster scenario `tests/k8s/run.sh r`. Gap: on a cluster only inline keys and an unreachable URL were exercised; no CRD |
 | F-019 local quota (FR-13) | done | `ferrum-policy` ratelimit tests; `policy_smoke.py` (429, Retry-After, refill, metric) |
 | F-020 admin API and audit (FR-14) | done; remote bind with mTLS and per-identity roles (ReadOnly/Write) | `ferrum-admin/tests/api.rs` (18); `tests/integration/admin_smoke.py`; [admin-api.md](admin-api.md). Gap: no CRL/OCSP; throttle is per source address (see ACCEPTANCE 3d) |
 | F-021 circuit breaker and LB options | done | `ferrum-upstream` 17 tests; `policy_smoke.py` open/half-open/close and least-active. |

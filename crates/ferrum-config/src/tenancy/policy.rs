@@ -61,7 +61,7 @@ pub(crate) fn route_refs(route: &Route) -> impl Iterator<Item = (String, &str)> 
 }
 
 /// Sum of `rateLimit.maxKeys` and `preAuthRateLimit.maxKeys`.
-pub(crate) fn rate_limit_keys(route: &Route) -> usize {
+pub fn rate_limit_keys(route: &Route) -> usize {
     let own = route.rate_limit.as_ref().map_or(0, |r| r.max_keys);
     let pre = route
         .auth
@@ -72,7 +72,8 @@ pub(crate) fn rate_limit_keys(route: &Route) -> usize {
     own.saturating_add(pre)
 }
 
-pub(crate) fn jwks_url(route: &Route) -> Option<&str> {
+/// The JWKS URL a route fetches its keys from.
+pub fn jwks_url(route: &Route) -> Option<&str> {
     route
         .auth
         .as_ref()?
@@ -85,7 +86,7 @@ pub(crate) fn jwks_url(route: &Route) -> Option<&str> {
 }
 
 /// Host part of an `https://` URL (brackets removed), without port.
-pub(crate) fn url_host(url: &str) -> Option<&str> {
+pub fn url_host(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);

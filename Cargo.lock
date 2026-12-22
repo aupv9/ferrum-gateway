@@ -800,6 +800,7 @@ dependencies = [
  "ferrum-gwapi",
  "ferrum-k8s-contract",
  "ferrum-model",
+ "ferrum-policy",
  "ferrum-tenancy",
  "futures",
  "gateway-api",

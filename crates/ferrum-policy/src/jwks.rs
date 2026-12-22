@@ -144,6 +144,13 @@ impl KeySet {
         self.keys.is_empty()
     }
 
+    /// Some key can verify a token signed with `alg`.
+    pub fn supports(&self, alg: JwtAlgorithm) -> bool {
+        self.keys
+            .iter()
+            .any(|k| k.family.accepts(alg) && k.alg.is_none_or(|a| a == alg))
+    }
+
     /// Finds the key to verify `alg` with. With a `kid` the match must be exact;
     /// without one, only a sole compatible key is used.
     pub(crate) fn select(&self, kid: Option<&str>, alg: JwtAlgorithm) -> Option<&VerifyKey> {
@@ -417,12 +424,41 @@ impl JwksStore {
         }
     }
 
+    /// Remembers the outcome of a refresh and logs it when it changed: a failing source is reported
+    /// once per distinct error, not once per attempt.
     fn record(&self, r: &Result<usize, JwksError>) {
-        let v = r.as_ref().err().map(ToString::to_string);
-        match self.last_error.lock() {
-            Ok(mut g) => *g = v,
-            Err(p) => *p.into_inner() = v,
+        if let Some(line) = self.outcome_change(r) {
+            eprintln!("{line}");
         }
+    }
+
+    /// The log line of a refresh outcome that differs from the previous one. It names the host or
+    /// the file, never key material.
+    fn outcome_change(&self, r: &Result<usize, JwksError>) -> Option<String> {
+        let new = r.as_ref().err().map(ToString::to_string);
+        let old = {
+            let mut last = self.last_error.lock().unwrap_or_else(|p| p.into_inner());
+            if *last == new {
+                return None;
+            }
+            std::mem::replace(&mut *last, new.clone())
+        };
+        let source = match (self.url.as_deref().and_then(jwks_url_host), &self.file) {
+            (Some(host), _) => host,
+            (None, Some(file)) => file.display().to_string(),
+            (None, None) => "unknown source".to_owned(),
+        };
+        Some(match (new, old) {
+            (Some(error), _) => format!(
+                "ferrum: JWKS refresh from {source} failed: {error}. {}",
+                if self.current().is_empty() {
+                    "No keys are loaded: every token is rejected."
+                } else {
+                    "The keys loaded before stay in use (at most maxKeyAgeSecs, when set)."
+                }
+            ),
+            (None, _) => format!("ferrum: JWKS refresh from {source} works again."),
+        })
     }
 
     /// Re-reads the JWKS file (blocking, bounded by `maxBytes`). On failure the
@@ -713,6 +749,28 @@ mod tests {
                 .select(Some("k2"), JwtAlgorithm::ES256)
                 .is_some()
         );
+    }
+
+    // FR-12: an unreachable identity provider is visible in the log, once per distinct outcome.
+    #[test]
+    fn refresh_outcomes_are_reported_when_they_change() {
+        let store = JwksStore::new(&JwksConfig::from_url("https://idp.test/keys")).unwrap();
+        let failed = |e: &str| Err(JwksError::Fetch(e.into()));
+        assert_eq!(store.outcome_change(&Ok(1)), None, "nothing to report");
+        let line = store.outcome_change(&failed("connect")).unwrap();
+        assert!(
+            line.contains("idp.test") && line.contains("connect"),
+            "{line}"
+        );
+        assert!(line.contains("every token is rejected"), "{line}");
+        assert_eq!(store.outcome_change(&failed("connect")), None);
+        let keys = jwks_doc(&[TestKey::ec256().jwk(Some("k"))]);
+        store.install(KeySet::parse(keys.as_bytes(), 8, 1 << 20).unwrap());
+        let line = store.outcome_change(&failed("timeout")).unwrap();
+        assert!(line.contains("stay in use"), "{line}");
+        let line = store.outcome_change(&Ok(1)).unwrap();
+        assert!(line.contains("works again"), "{line}");
+        assert_eq!(store.outcome_change(&Ok(1)), None);
     }
 
     #[test]

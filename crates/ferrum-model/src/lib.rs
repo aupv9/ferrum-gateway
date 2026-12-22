@@ -361,8 +361,11 @@ pub struct PreAuthRateLimit {
     pub max_keys: usize,
 }
 
+/// Default `clockSkewSecs`.
+pub const DEFAULT_CLOCK_SKEW_SECS: u64 = 60;
+
 fn default_clock_skew_secs() -> u64 {
-    60
+    DEFAULT_CLOCK_SKEW_SECS
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -408,6 +411,30 @@ pub struct JwksConfig {
     /// rejected until a refresh succeeds. Absent means keys never expire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_key_age_secs: Option<u64>,
+}
+
+impl JwksConfig {
+    /// Keys fetched from `url`, every tunable at its default.
+    pub fn from_url(url: impl Into<String>) -> Self {
+        Self {
+            file: None,
+            url: Some(url.into()),
+            refresh_interval_secs: default_jwks_refresh_secs(),
+            fetch_timeout_ms: default_jwks_timeout_ms(),
+            max_keys: default_jwks_max_keys(),
+            max_bytes: default_jwks_max_bytes(),
+            max_key_age_secs: None,
+        }
+    }
+
+    /// Keys read from `file`, every tunable at its default.
+    pub fn from_file(file: impl Into<PathBuf>) -> Self {
+        Self {
+            file: Some(file.into()),
+            url: None,
+            ..Self::from_url("")
+        }
+    }
 }
 
 fn default_jwks_refresh_secs() -> u64 {

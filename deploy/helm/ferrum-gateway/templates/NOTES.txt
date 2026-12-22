@@ -11,10 +11,16 @@ the policy ConfigMap can change every tenant's hosts, budgets and network rules.
 An optional ValidatingAdmissionPolicy protecting the label is described in docs/v0.4-multitenancy-design.md (not installed).
 Shared Gateways give logical isolation only; a tenant that needs hard isolation should own its Gateway (its own data plane).
 {{- end }}
-{{- if .Values.distributedRateLimit.enabled }}
+{{- if (.Values.distributedRateLimit).enabled }}
 FR-19 distributed rate limiting is ENABLED (policy ConfigMap {{ .Release.Namespace }}/{{ .Values.distributedRateLimit.configMapName }},
 read once at start; a change rolls the controller). Create each Gateway's backend Secret (ca.crt, username, password) in the
 Gateway's namespace under the versioned secretName of its backends entry. Targets stay pending until a Gateway's data plane
 has rolled out with the Secret mounted: watch ferrum_controller_ratelimit_targets. Only platform administrators may write
 the policy ConfigMap and the backend Secrets.
+{{- end }}
+{{- if (.Values.jwt).enabled }}
+JWT authentication is ENABLED (policy ConfigMap {{ .Release.Namespace }}/{{ .Values.jwt.configMapName | default "ferrum-jwt" }}, read once at start; a change rolls
+the controller). Only the routes named in targetRefs need a token: a mistyped target leaves its route OPEN. Check that
+ferrum_controller_jwt_targets{state="unmatched"} is 0 on the leader and that a request without a token answers 401.
+Only platform administrators may write the policy ConfigMap.
 {{- end }}

@@ -47,7 +47,7 @@ pub(crate) fn validate_route(route: &Route, base: &str) -> Result<()> {
     if let Some(auth) = &route.auth
         && let Some(jwt) = &auth.jwt
     {
-        validate_jwt(jwt, &format!("{base}.auth.jwt"))?;
+        validate_jwt_auth(jwt, &format!("{base}.auth.jwt"))?;
     }
     if let Some(limit) = &route.rate_limit {
         let has_jwt = route.auth.as_ref().is_some_and(|a| a.jwt.is_some());
@@ -84,7 +84,8 @@ fn validate_text_list(values: &[String], field: &str, max_len: usize, require: b
     Ok(())
 }
 
-fn validate_jwt(jwt: &JwtAuth, base: &str) -> Result<()> {
+/// The `auth.jwt` rules of [`crate::validate`] for one policy; errors are prefixed with `base`.
+pub fn validate_jwt_auth(jwt: &JwtAuth, base: &str) -> Result<()> {
     validate_text_list(&jwt.issuers, &format!("{base}.issuers"), 256, true)?;
     validate_text_list(&jwt.audiences, &format!("{base}.audiences"), 256, true)?;
     validate_text_list(

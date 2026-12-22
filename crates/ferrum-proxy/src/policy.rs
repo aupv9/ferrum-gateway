@@ -1,9 +1,14 @@
 //! Route policies compiled into the immutable snapshot (TDD section 10).
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use ferrum_model::{HeaderRules, JwtAuth, RateLimit, Route};
-use ferrum_policy::{AuthError, Claims, JwksStore, JwtVerifier, PolicyOutcome, RateLimiter};
+use ferrum_model::{HeaderRules, JwksConfig, JwtAuth, RateLimit, Route};
+use ferrum_policy::{
+    AuthError, Claims, JwksError, JwksStore, JwtVerifier, PolicyOutcome, RateLimiter,
+};
 use ferrum_tenancy::{CompiledDestination, Verdict};
 use http::HeaderValue;
 
@@ -171,6 +176,94 @@ impl RoutePolicy {
     }
 }
 
+/// JWKS stores by source. Routes with the same `jwks` block and the same destination policy (so
+/// the same tenant) share one URL store: one HTTPRoute compiles to many routes, which would
+/// otherwise each poll the identity provider, and a route added by a reload would reject every
+/// token until its own first fetch. File stores are not shared: they are re-read per reload.
+#[derive(Default)]
+struct SharedStores {
+    by_url: HashMap<String, Vec<SharedStore>>,
+}
+
+struct SharedStore {
+    config: JwksConfig,
+    dest: Option<Arc<CompiledDestination>>,
+    store: Arc<JwksStore>,
+}
+
+impl SharedStores {
+    fn from_previous(previous: Option<&Policies>) -> Self {
+        let mut shared = Self::default();
+        for policy in previous.iter().flat_map(|p| p.routes.values()) {
+            let config = policy.jwt_config.as_ref().and_then(|c| c.jwks.as_ref());
+            let store = policy.jwt.as_ref().and_then(|v| v.jwks_store());
+            if let (Some(config), Some(store)) = (config, store)
+                && shared.find(config, policy.jwks_dest.as_ref()).is_none()
+            {
+                shared.insert(config, policy.jwks_dest.as_ref(), store);
+            }
+        }
+        shared
+    }
+
+    fn find(
+        &self,
+        config: &JwksConfig,
+        dest: Option<&Arc<CompiledDestination>>,
+    ) -> Option<Arc<JwksStore>> {
+        self.by_url
+            .get(config.url.as_deref()?)?
+            .iter()
+            .find(|s| s.config == *config && same_dest(s.dest.as_ref(), dest))
+            .map(|s| s.store.clone())
+    }
+
+    fn insert(
+        &mut self,
+        config: &JwksConfig,
+        dest: Option<&Arc<CompiledDestination>>,
+        store: &Arc<JwksStore>,
+    ) {
+        if let (None, Some(url)) = (&config.file, &config.url) {
+            self.by_url
+                .entry(url.clone())
+                .or_default()
+                .push(SharedStore {
+                    config: config.clone(),
+                    dest: dest.cloned(),
+                    store: store.clone(),
+                });
+        }
+    }
+
+    fn get(
+        &mut self,
+        config: &JwksConfig,
+        dest: Option<&Arc<CompiledDestination>>,
+    ) -> Result<Arc<JwksStore>, JwksError> {
+        if let Some(store) = self.find(config, dest) {
+            return Ok(store);
+        }
+        let mut store = JwksStore::new(config)?;
+        if let Some(dest) = dest.cloned() {
+            store =
+                store.with_address_guard(Arc::new(move |ip| dest.check_ip(ip) == Verdict::Allowed));
+        }
+        let store = Arc::new(store);
+        self.insert(config, dest, &store);
+        Ok(store)
+    }
+}
+
+/// The same compiled destination policy, or none on both sides.
+fn same_dest(a: Option<&Arc<CompiledDestination>>, b: Option<&Arc<CompiledDestination>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 pub(crate) struct Policies {
     pub routes: HashMap<String, Arc<RoutePolicy>>,
     /// JWKS stores that need a background refresher.
@@ -195,6 +288,8 @@ impl Policies {
     ) -> Result<Self, SetupError> {
         let mut compiled = HashMap::new();
         let mut stores = Vec::new();
+        let mut listed = HashSet::new();
+        let mut shared = SharedStores::from_previous(previous);
         for route in routes {
             let old = previous.and_then(|p| p.routes.get(&route.id));
             let jwt_config = route.auth.as_ref().and_then(|a| a.jwt.clone());
@@ -225,14 +320,12 @@ impl Policies {
                         )
                         .into());
                     }
-                    let same_dest = |o: &RoutePolicy| match (&o.jwks_dest, &jwks_dest) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        _ => false,
-                    };
                     let reusable = old
                         .filter(|o| o.jwt_config.as_ref() == Some(config))
-                        .filter(|o| url_host.is_none() || same_dest(o))
+                        .filter(|o| {
+                            url_host.is_none()
+                                || same_dest(o.jwks_dest.as_ref(), jwks_dest.as_ref())
+                        })
                         .and_then(|o| o.jwt.clone());
                     Some(match reusable {
                         Some(verifier) => {
@@ -245,24 +338,23 @@ impl Policies {
                             }
                             verifier
                         }
-                        None => match (&jwks_dest, &config.jwks) {
-                            (Some(dest), Some(jwks)) => {
-                                let dest = dest.clone();
-                                let store = JwksStore::new(jwks)
-                                    .map_err(|e| format!("route {}: {e}", route.id))?
-                                    .with_address_guard(Arc::new(move |ip| {
-                                        dest.check_ip(ip) == Verdict::Allowed
-                                    }));
-                                JwtVerifier::with_store(config, Arc::new(store))
+                        None => match &config.jwks {
+                            Some(jwks) => {
+                                let store = shared
+                                    .get(jwks, jwks_dest.as_ref())
+                                    .map_err(|e| format!("route {}: {e}", route.id))?;
+                                JwtVerifier::with_store(config, store)
                                     .map_err(|e| format!("route {}: {e}", route.id))?
                             }
-                            _ => JwtVerifier::from_config(config)
+                            None => JwtVerifier::from_config(config)
                                 .map_err(|e| format!("route {}: {e}", route.id))?,
                         },
                     })
                 }
             };
-            if let Some(store) = jwt.as_ref().and_then(|v| v.jwks_store()) {
+            if let Some(store) = jwt.as_ref().and_then(|v| v.jwks_store())
+                && listed.insert(Arc::as_ptr(store))
+            {
                 stores.push(store.clone());
             }
             let pre_auth = jwt_config
@@ -629,6 +721,58 @@ pub(crate) mod tests {
         let get = |p: &Policies| p.routes["j"].pre_auth.clone().unwrap();
         assert!(Arc::ptr_eq(&get(&first), &get(&same)));
         assert!(!Arc::ptr_eq(&get(&first), &get(&changed)));
+    }
+
+    fn url_route(id: &str, jwks: &JwksConfig) -> Route {
+        let jwt = JwtAuth {
+            issuers: vec!["i".into()],
+            audiences: vec![id.into()],
+            algorithms: vec![ferrum_model::JwtAlgorithm::RS256],
+            jwks: Some(jwks.clone()),
+            hmac_secret_file: None,
+            clock_skew_secs: 60,
+            required_claims: vec![],
+            token_source: Default::default(),
+            pre_auth_rate_limit: None,
+        };
+        Route {
+            id: id.into(),
+            auth: Some(ferrum_model::RouteAuth { jwt: Some(jwt) }),
+            ..Route::default()
+        }
+    }
+
+    // One HTTPRoute compiles to many routes: they poll the identity provider once, and a route
+    // added by a reload starts with the keys that are already there.
+    #[test]
+    fn fr12_routes_with_the_same_jwks_url_settings_share_one_store() {
+        let jwks = JwksConfig::from_url("https://idp.example.com/jwks.json");
+        let slower = JwksConfig {
+            refresh_interval_secs: 600,
+            ..jwks.clone()
+        };
+        let store = |p: &Policies, id: &str| {
+            let jwt = p.routes[id].jwt.clone().unwrap();
+            jwt.jwks_store().unwrap().clone()
+        };
+        let routes = [
+            url_route("a", &jwks),
+            url_route("b", &jwks),
+            url_route("c", &slower),
+        ];
+        let first = Policies::compile(&routes, None).unwrap();
+        assert_eq!(first.stores.len(), 2);
+        assert!(Arc::ptr_eq(&store(&first, "a"), &store(&first, "b")));
+        assert!(!Arc::ptr_eq(&store(&first, "a"), &store(&first, "c")));
+
+        let mut changed = url_route("a", &jwks);
+        let jwt = changed.auth.as_mut().and_then(|a| a.jwt.as_mut()).unwrap();
+        jwt.issuers = vec!["other".into()];
+        let next = Policies::compile(&[changed, url_route("new", &jwks)], Some(&first)).unwrap();
+        assert_eq!(next.stores.len(), 1);
+        for id in ["a", "new"] {
+            assert!(Arc::ptr_eq(&store(&first, "a"), &store(&next, id)), "{id}");
+        }
     }
 
     // Header transform order: remove, set, add.
