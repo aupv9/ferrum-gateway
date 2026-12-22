@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Known limitations
 
-- FR-19 is a pilot feature: the [pilot verdict](https://github.com/aupv9/ferrum-gateway/blob/main/docs/distributed-rate-limiting-pilot.md) is GO WITH CONDITIONS for an isolated canary only. Evidence is single-host; the disabled-path regression gate is inconclusive; the FR-19 GitHub workflow has not run on GitHub yet.
+- FR-19 is a pilot feature: the [pilot verdict](https://github.com/aupv9/ferrum-gateway/blob/main/docs/distributed-rate-limiting-pilot.md) is GO WITH CONDITIONS for an isolated canary only. Evidence is single-host; the disabled-path regression gate is inconclusive.
 - In delegated mode, a platform rollback restores distributed entries already pruned with a tenant route; re-apply the intended platform document.
 - Downgrading to a binary without FR-19 makes it read the persisted admin state as corrupt (exit 1); move `state.json` and `state.prev.json` aside first. See the runbook.
 

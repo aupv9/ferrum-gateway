@@ -971,6 +971,8 @@ fn ca_pem() -> Vec<u8> {
 
 fn write_mode(path: &Path, bytes: &[u8], mode: u32) {
     use std::os::unix::fs::PermissionsExt;
+    // Replace the file: an earlier read-only mode stops everyone but root from rewriting it.
+    let _ = fs::remove_file(path);
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }

@@ -22,9 +22,9 @@ outage/recovery cycles showed no growth; the one product bug found by RL-09 and 
 findings (F-1, F-2) are fixed with regression evidence; dependency checks are clean; and the
 operator guide was reproduced as written, standalone and on a cluster (section "Reproduction" below).
 Two things keep this from a plain GO. First, the evidence is from **one shared 4-vCPU host**
-(loopback to Redis, generator on the same machine) and the FR-19 GitHub workflow has **never run on
-GitHub**, so nothing yet shows the behaviour over a real network, on separate hosts or on the CI
-runner. Second, one proposed performance gate, the **disabled-path regression of at most 5%**, is
+(loopback to Redis, generator on the same machine). The A-E suite also passes on a GitHub runner,
+but Redis is local there too, so nothing yet shows the behaviour over a real network or on separate
+hosts. Second, one proposed performance gate, the **disabled-path regression of at most 5%**, is
 **inconclusive**: the host's run-to-run spread (12-30%) is larger than what the gate must resolve.
 No regression is visible at the 10-15% this host can resolve, and the code path for a route without
 a binding adds one `Option` test, so the target is kept and its measurement moves to the pilot
@@ -85,7 +85,7 @@ All on one shared 4-vCPU host, Redis over loopback ([RL-11](benchmarks/distribut
 | Pending findings | None open from RL-09 or RL-11. Observations O-1 (a 429 closes the client connection), O-2 and O-3 (metric reasons during fixture-refused connects show as `tls`) are documented in the runbook. |
 | Per-tenant isolation | **Pass**: case C, case F (delegated), tenant share and platform reserve (RL-03: tenant saturation leaves the reserve usable). |
 | Kubernetes run (blocks the multi-replica verdict if missing) | **Present**: RL-10 at `9628a17` and the RL-12 re-run at `1f610c7`. Single k3d cluster on the same host. |
-| CI | `.github/workflows/distributed-ratelimit.yml` has **never run on GitHub** (P-1). |
+| CI | **Partly met** (P-1). At `1f610c7` the FR-19 lane ([run 50684493784](https://github.com/aupv9/ferrum-gateway/actions/runs/50684493784)) and the supply-chain workflow ([run 50684493737](https://github.com/aupv9/ferrum-gateway/actions/runs/50684493737)) are green on GitHub. `ci.yml` failed on every pushed commit from RL-01 to `1f610c7`: `fr19_backend_files_are_checked` rewrote a mode 0400 file, which only root can do, so it passed in the root sessions and failed on the runners. This is a defect of the test, not of the product; it is fixed after `1f610c7`, and the suite passes as a non-root user (939 / 0 / 12). |
 
 ## Pilot conditions
 
@@ -93,7 +93,8 @@ Before pilot traffic:
 
 - **P-1. Run the CI lane on GitHub.** One green run of `.github/workflows/distributed-ratelimit.yml`
   (fixture self-test and the A-E suite, twice) and of `ci.yml` and `supply-chain.yml` at the pilot
-  commit. The lane has only run locally.
+  commit. The first and the last were green at `1f610c7`; `ci.yml` was red until the test fix
+  described under Operations, so check all three on the commit that is deployed.
 - **P-2. Isolated canary.** Follow the runbook's
   [isolated canary procedure](book/src/operations/distributed-rate-limiting.md#isolated-canary-procedure):
   a dedicated Gateway (or gateway group) and realm, a dedicated ACL user, the alerts in place
