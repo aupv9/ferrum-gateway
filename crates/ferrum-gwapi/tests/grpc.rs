@@ -232,7 +232,7 @@ fn f047_grpc_routes_have_no_end_to_end_deadline() {
 
 /// An HTTPRoute and a GRPCRoute with a backendRef to the same Service port. `http_first`: the
 /// HTTPRoute is the older of the two (it is translated first).
-fn shared_service(app_protocol: Option<&str>, http_first: bool) -> ferrum_gwapi::GatewayOutcome {
+fn shared_view(app_protocol: Option<&str>, http_first: bool) -> FixtureView {
     let app_protocol = app_protocol.map_or_else(String::new, |p| format!(", appProtocol: {p}"));
     let (http_year, grpc_year) = if http_first {
         (2025, 2026)
@@ -280,7 +280,11 @@ spec:
     let (lowered, failed) = grpc::translate_grpc_routes(&[Arc::new(grpc_route.expect("route"))]);
     assert!(failed.is_empty(), "{failed:?}");
     view.routes.extend(lowered);
-    translate(&view, "app", "gw")
+    view
+}
+
+fn shared_service(app_protocol: Option<&str>, http_first: bool) -> ferrum_gwapi::GatewayOutcome {
+    translate(&shared_view(app_protocol, http_first), "app", "gw")
 }
 
 /// The upstream serving `host`.
@@ -316,5 +320,71 @@ fn fr15_http_and_grpc_routes_sharing_a_service_keep_their_own_protocol() {
         let o = shared_service(Some("kubernetes.io/h2c"), http_first);
         assert_eq!(o.config.upstreams.len(), 1);
         assert_eq!(o.config.upstreams[0].protocol, UpstreamProtocol::Http2);
+    }
+}
+
+// FR-17: the two upstreams of a shared Service port, and the endpoints of each, count towards the
+// budgets of the tenant that owns it. At the limit the older route stays and the newer is refused.
+#[test]
+fn fr17_k8s_both_upstreams_of_a_shared_service_count_towards_the_tenant_budgets() {
+    const HTTP: (&str, UpstreamProtocol) = ("acme/app.echo.8080", UpstreamProtocol::Http1);
+    const GRPC: (&str, UpstreamProtocol) = ("acme/app.echo.8080-h2c", UpstreamProtocol::Http2);
+    let run = |app_protocol: Option<&str>, http_first: bool, budgets: &serde_json::Value| {
+        let mut view = shared_view(app_protocol, http_first);
+        let labels = view.namespaces.entry("app".to_owned()).or_default();
+        labels.insert("ferrum.io/tenant".to_owned(), "acme".to_owned());
+        let policy = serde_json::from_value(serde_json::json!({
+            "tenants": [{"id": "acme", "hosts": ["web.test", "grpc.test"],
+                "destinations": {"allowNetworks": ["10.0.0.0/8"]}, "budgets": budgets}]
+        }));
+        let mut opts = common::options();
+        opts.supported_features.push("GRPCRoute".to_owned());
+        opts.tenancy = Some(Arc::new(policy.expect("policy")));
+        let gateway = ObjectKey {
+            namespace: "app".into(),
+            name: "gw".into(),
+        };
+        let o = ferrum_gwapi::translate_gateway(&view, &gateway, &opts);
+        // The data plane counts again: a published config never exceeds the budget.
+        assert_loads(&o, "tenant budgets");
+        let accepted = |name: &str| parent_conditions(&o, "app", name)[0].clone();
+        let upstreams = o.config.upstreams.iter();
+        let upstreams: Vec<_> = upstreams.map(|u| (u.id.clone(), u.protocol)).collect();
+        (accepted("web"), accepted(&route_name("web")), upstreams)
+    };
+    let ids = |expected: &[(&str, UpstreamProtocol)]| -> Vec<_> {
+        let expected = expected.iter();
+        expected.map(|(id, p)| ((*id).to_owned(), *p)).collect()
+    };
+    let (ok, quota) = (
+        "Accepted=True/Accepted",
+        "Accepted=False/TenantQuotaExceeded",
+    );
+
+    // The Service has one endpoint.
+    for budget in ["maxUpstreams", "maxEndpoints"] {
+        let (one, two) = (
+            serde_json::json!({ budget: 1 }),
+            serde_json::json!({ budget: 2 }),
+        );
+        for http_first in [true, false] {
+            let (web, grpc, upstreams) = run(None, http_first, &two);
+            assert_eq!((web.as_str(), grpc.as_str()), (ok, ok), "{two}");
+            assert_eq!(upstreams, ids(&[HTTP, GRPC]));
+
+            let (web, grpc, upstreams) = run(None, http_first, &one);
+            let (expected, left) = if http_first {
+                ((ok, quota), HTTP)
+            } else {
+                ((quota, ok), GRPC)
+            };
+            assert_eq!((web.as_str(), grpc.as_str()), expected, "{one}");
+            assert_eq!(upstreams, ids(&[left]));
+
+            // `kubernetes.io/h2c` needs one upstream only.
+            let (web, grpc, upstreams) = run(Some("kubernetes.io/h2c"), http_first, &one);
+            assert_eq!((web.as_str(), grpc.as_str()), (ok, ok), "{one}");
+            assert_eq!(upstreams, ids(&[(HTTP.0, UpstreamProtocol::Http2)]));
+        }
     }
 }
