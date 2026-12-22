@@ -6,6 +6,8 @@
 //! `fr19_real_redis_*` (ignored: needs `redis-server` 7.0.15 and `python3`) runs one process
 //! against the RL-08 fixture: one script execution per request, the denial answers 429.
 
+mod common;
+
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -13,12 +15,14 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU16, AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
+
+use common::free_port;
 
 /// Public throwaway self-signed EC certificate (no key anywhere): parsed, never trusted.
 const TEST_CA: &str = "-----BEGIN CERTIFICATE-----
@@ -33,29 +37,6 @@ BAMCA0kAMEYCIQDpDlaKaxkHDMWqB057irOcgjXjOAIxSKdfooZgiwvHBgIhAPEK
 Gm7t3wLL5X745xa78N019E4bE13QjZQtrTR142dG
 -----END CERTIFICATE-----
 ";
-
-/// A port that nothing listens on and that is handed out once. It lies below the default
-/// ephemeral range (32768 and up): a released `bind(0)` port could be given to a parallel
-/// test's server or client before the gateway binds it. Each process claims a block of ports by
-/// listening on the first one until it exits.
-fn free_port() -> u16 {
-    static CLAIM: OnceLock<(TcpListener, u16)> = OnceLock::new();
-    static NEXT: AtomicU16 = AtomicU16::new(1);
-    const BLOCK: u16 = 100;
-    let (_, base) = CLAIM.get_or_init(|| {
-        (20_000..32_000)
-            .step_by(BLOCK.into())
-            .find_map(|base| Some((TcpListener::bind(("127.0.0.1", base)).ok()?, base)))
-            .expect("a free block of test ports")
-    });
-    loop {
-        let offset = NEXT.fetch_add(1, Ordering::SeqCst);
-        assert!(offset < BLOCK, "test port block exhausted");
-        if TcpListener::bind(("127.0.0.1", base + offset)).is_ok() {
-            return base + offset;
-        }
-    }
-}
 
 /// Whether `pid` handles SIGTERM yet. The listeners answer slightly before the handler is
 /// installed, and until then the signal kills the process instead of draining it.

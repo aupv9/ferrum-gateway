@@ -3,6 +3,9 @@
 //! The usage-error tests run in every build; the boot/apply/NACK test needs the `kubernetes`
 //! feature and talks to a small in-test fake Kubernetes API (std only, no extra dependencies).
 
+#[cfg(feature = "kubernetes")]
+mod common;
+
 use std::process::Command;
 
 fn ferrum() -> Command {
@@ -81,6 +84,7 @@ fn fr16_malformed_object_refs_are_usage_errors() {
 #[cfg(feature = "kubernetes")]
 mod live {
     use super::*;
+    use crate::common::free_port;
     use ferrum_k8s_provider::contract::{
         Asset, FORMAT, SecretMeta, digest, encode_secret, listener_hash,
     };
@@ -95,14 +99,6 @@ mod live {
         thread,
         time::{Duration, Instant},
     };
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
 
     fn b64(data: &[u8]) -> String {
         const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

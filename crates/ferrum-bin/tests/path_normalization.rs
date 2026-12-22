@@ -6,6 +6,8 @@
 //! `/admin/x` without a token. The gateway now routes one canonical path and forwards that path.
 //! Runs the real `ferrum` binary against a local backend that records request targets.
 
+mod common;
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -16,15 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::json;
+use common::free_port;
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use serde_json::json;
 
 struct Gateway {
     child: Child,
