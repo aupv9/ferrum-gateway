@@ -13,8 +13,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicU16, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -34,12 +34,40 @@ Gm7t3wLL5X745xa78N019E4bE13QjZQtrTR142dG
 -----END CERTIFICATE-----
 ";
 
+/// A port that nothing listens on and that is handed out once. It lies below the default
+/// ephemeral range (32768 and up): a released `bind(0)` port could be given to a parallel
+/// test's server or client before the gateway binds it. Each process claims a block of ports by
+/// listening on the first one until it exits.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static CLAIM: OnceLock<(TcpListener, u16)> = OnceLock::new();
+    static NEXT: AtomicU16 = AtomicU16::new(1);
+    const BLOCK: u16 = 100;
+    let (_, base) = CLAIM.get_or_init(|| {
+        (20_000..32_000)
+            .step_by(BLOCK.into())
+            .find_map(|base| Some((TcpListener::bind(("127.0.0.1", base)).ok()?, base)))
+            .expect("a free block of test ports")
+    });
+    loop {
+        let offset = NEXT.fetch_add(1, Ordering::SeqCst);
+        assert!(offset < BLOCK, "test port block exhausted");
+        if TcpListener::bind(("127.0.0.1", base + offset)).is_ok() {
+            return base + offset;
+        }
+    }
+}
+
+/// Whether `pid` handles SIGTERM yet. The listeners answer slightly before the handler is
+/// installed, and until then the signal kills the process instead of draining it.
+fn handles_sigterm(pid: u32) -> bool {
+    let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return true; // no procfs: nothing to check
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_none_or(|mask| mask & (1 << 14) != 0)
 }
 
 fn ferrum(args: &[&std::ffi::OsStr]) -> std::process::Output {
@@ -137,13 +165,15 @@ struct Process {
 impl Process {
     fn start(path: &Path, port: u16) -> Self {
         let metrics = free_port();
+        // Kept so that a failed start reports its reason.
+        let log = path.with_extension("stderr");
         let child = Command::new(env!("CARGO_BIN_EXE_ferrum"))
             .arg("run")
             .arg(path)
             .env("FERRUM_METRICS_ADDR", format!("127.0.0.1:{metrics}"))
             .env("FERRUM_SHUTDOWN_GRACE_MS", "500")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(fs::File::create(&log).unwrap()))
             .spawn()
             .unwrap();
         let mut process = Self {
@@ -152,12 +182,17 @@ impl Process {
             metrics,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        // The operations listener may come up after the traffic one: wait for both.
+        while !handles_sigterm(process.child.id())
+            || [port, metrics]
+                .iter()
+                .any(|port| TcpStream::connect(("127.0.0.1", *port)).is_err())
+        {
             assert!(Instant::now() < deadline, "gateway did not start listening");
-            assert!(
-                process.child.try_wait().unwrap().is_none(),
-                "gateway exited"
-            );
+            if let Some(status) = process.child.try_wait().unwrap() {
+                let stderr = fs::read_to_string(&log).unwrap_or_default();
+                panic!("gateway exited ({status}) before listening: {stderr}");
+            }
             thread::sleep(Duration::from_millis(50));
         }
         process
