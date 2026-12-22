@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use ferrum_gwapi::TargetState;
+use ferrum_gwapi::{JwtTargetState, TargetState};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::server::conn::http1;
@@ -45,6 +45,10 @@ pub struct Metrics {
     ratelimit_policy_targets: Mutex<Option<usize>>,
     /// FR-19: Gateway -> (policy target index, state) of the targets present on it.
     ratelimit_targets: Mutex<HashMap<String, Vec<(usize, TargetState)>>>,
+    /// Targets of the loaded JWT policy (`None` = no policy).
+    jwt_policy_targets: Mutex<Option<usize>>,
+    /// Gateway -> (JWT policy target index, state) of the targets present on it.
+    jwt_targets: Mutex<HashMap<String, Vec<(usize, JwtTargetState)>>>,
 }
 
 /// Rendered tenant series are bounded regardless of what the translator reports.
@@ -126,6 +130,47 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(gateway);
+        self.jwt_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(gateway);
+    }
+    /// A JWT policy with `targets` targets is loaded (`None`: none).
+    pub fn set_jwt_policy(&self, targets: Option<usize>) {
+        *self
+            .jwt_policy_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = targets;
+    }
+    /// The JWT policy targets present on one Gateway.
+    pub fn set_jwt_targets(&self, gateway: &str, states: &[(usize, JwtTargetState)]) {
+        let mut g = self.jwt_targets.lock().unwrap_or_else(|p| p.into_inner());
+        if states.is_empty() {
+            g.remove(gateway);
+        } else {
+            g.insert(gateway.to_string(), states.to_vec());
+        }
+    }
+    /// `ferrum_controller_jwt_targets` values, in [`JwtTargetState::ALL`] order: per-state sums over
+    /// Gateways, and `unmatched` = targets of the policy present on no Gateway.
+    pub fn jwt_target_counts(&self) -> Option<[u64; 4]> {
+        let total = (*self
+            .jwt_policy_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()))?;
+        let mut present = std::collections::BTreeSet::new();
+        let targets = self.jwt_targets.lock().unwrap_or_else(|p| p.into_inner());
+        let mut counts = JwtTargetState::ALL.map(|state| {
+            let n = targets.values().flatten().filter(|(_, s)| *s == state);
+            n.count() as u64
+        });
+        present.extend(targets.values().flatten().map(|(index, _)| *index));
+        for (count, state) in counts.iter_mut().zip(JwtTargetState::ALL) {
+            if state == JwtTargetState::Unmatched {
+                *count = total.saturating_sub(present.len()) as u64;
+            }
+        }
+        Some(counts)
     }
     /// FR-19: a distributed rate limit policy with `targets` targets is loaded (`None`: none).
     pub fn set_ratelimit_policy(&self, targets: Option<usize>) {
@@ -314,6 +359,26 @@ impl Metrics {
                 let _ = writeln!(
                     s,
                     "ferrum_controller_ratelimit_targets{{state=\"{}\"}} {n}",
+                    state.as_str()
+                );
+            }
+        }
+        let jwt = self.jwt_target_counts();
+        g(
+            &mut s,
+            "ferrum_controller_jwt_policy_loaded",
+            "1 when a JWT authentication policy is loaded.",
+            u64::from(jwt.is_some()),
+        );
+        if let Some(counts) = jwt {
+            let _ = writeln!(
+                s,
+                "# HELP ferrum_controller_jwt_targets JWT policy targets by state, summed over Gateways (unmatched: on no Gateway).\n# TYPE ferrum_controller_jwt_targets gauge"
+            );
+            for (state, n) in JwtTargetState::ALL.iter().zip(counts) {
+                let _ = writeln!(
+                    s,
+                    "ferrum_controller_jwt_targets{{state=\"{}\"}} {n}",
                     state.as_str()
                 );
             }

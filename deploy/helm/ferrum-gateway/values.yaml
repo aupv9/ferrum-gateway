@@ -146,6 +146,36 @@ distributedRateLimit:
     backends: []
     policies: []
 
+# JWT authentication (docs/adr/0009-kubernetes-jwt-policy.md). OFF by default: Ferrum authenticates no route. When enabled
+# the chart renders `policy` into the ConfigMap `configMapName` (key jwt.yaml), mounts it read-only into the controller at
+# /etc/ferrum/jwt/, passes --jwt-policy and annotates the controller pod template with checksum/jwt-policy, so a policy
+# change rolls the controller (read once at start; a missing or invalid document makes it exit 1).
+# FAIL-OPEN CASES TO KNOW: a route that no target names is served without authentication, a mistyped target included
+# (watch ferrum_controller_jwt_targets{state="unmatched"}), and so is every route once the policy is removed or this is
+# disabled.
+jwt:
+  enabled: false
+  configMapName: ferrum-jwt            # in the release namespace; key jwt.yaml
+  # A JwtPolicy document (a map; apiVersion and kind are added). Example:
+  #   policies:
+  #     - name: shop                           # DNS label, unique
+  #       targetRefs:                          # a route takes at most one JWT policy
+  #         - {kind: HTTPRoute, namespace: shop, name: orders}
+  #         - {kind: GRPCRoute, namespace: shop, name: orders}
+  #       issuers: [https://idp.example.com]   # exact match of iss
+  #       audiences: [shop]                    # one of them must be in aud
+  #       algorithms: [RS256]                  # RS256/384/512, PS256/384/512, ES256/384, EdDSA; HS* is not supported
+  #       jwks:                                # exactly one of url and inline
+  #         url: https://idp.example.com/.well-known/jwks.json   # https, publicly trusted certificate, fetched by the
+  #         refreshIntervalSecs: 300                             # data-plane pods (they need egress to it)
+  #         maxKeyAgeSecs: 86400               # optional: reject every token when no refresh succeeded for this long
+  #       # jwks: {inline: '{"keys": [...]}'}  # public keys only
+  #       requiredClaims: [sub]                # presence only
+  #       clockSkewSecs: 60
+  #       preAuthRateLimit: {requestsPerSecond: 50, burst: 100}   # per client IP and compiled route, per replica
+  policy:
+    policies: []
+
 gatewayClass:
   create: true
   name: ferrum

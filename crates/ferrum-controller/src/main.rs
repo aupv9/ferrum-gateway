@@ -103,6 +103,17 @@ async fn run(cfg: Config) -> Result<(), String> {
             "distributed rate limit policy loaded"
         );
     }
+    // JWT policy: same rules. Without it the bound routes would be published unauthenticated.
+    let jwt = cfg
+        .load_jwt_policy()
+        .map_err(|e| format!("--jwt-policy: {e}"))?;
+    if let Some(p) = &jwt {
+        tracing::info!(
+            policies = p.policies.len(),
+            targets = p.target_count(),
+            "JWT policy loaded"
+        );
+    }
     tracing::info!(
         controller = %cfg.controller_name,
         class = %cfg.class_name,
@@ -128,6 +139,9 @@ async fn run(cfg: Config) -> Result<(), String> {
     let metrics = Arc::new(Metrics::default());
     if let Some(p) = &rate_limits {
         metrics.set_ratelimit_policy(Some(p.target_count()));
+    }
+    if let Some(p) = &jwt {
+        metrics.set_jwt_policy(Some(p.target_count()));
     }
 
     let listener = health::bind(cfg.metrics_addr)
@@ -204,6 +218,7 @@ async fn run(cfg: Config) -> Result<(), String> {
         supported_features: cfg.supported_features.clone(),
         listen_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         tenancy: None,
+        jwt,
     };
     let mut rec = Reconciler::new(
         api.clone(),

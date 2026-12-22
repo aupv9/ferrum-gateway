@@ -166,6 +166,7 @@ Controller metrics:
 | `ferrum_controller_tenancy_policy_loaded`, `_invalid_total` | gauge, counter | Present with tenancy only. |
 | `ferrum_controller_tenant_excluded{tenant}` | gauge | Routes refused by tenancy, per tenant. |
 | `ferrum_controller_ratelimit_policy_loaded`, `ferrum_controller_ratelimit_targets{state}` | gauge | Distributed rate limit policy loaded, and its targets by state. See [Distributed rate limiting on Kubernetes](distributed-rate-limiting.md#target-states). |
+| `ferrum_controller_jwt_policy_loaded`, `ferrum_controller_jwt_targets{state}` | gauge | JWT policy loaded, and its targets by state. See [JWT authentication on Kubernetes](jwt-authentication.md#metrics-and-alerts). |
 
 A rising `ferrum_controller_ack_lag_revisions` means pods are not applying revisions. A rising `ferrum_controller_reconcile_errors_total` means reconciles are failing. Read the controller log for the error.
 

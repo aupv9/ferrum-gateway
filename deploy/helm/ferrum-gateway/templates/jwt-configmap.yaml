@@ -1,0 +1,15 @@
+{{- if (.Values.jwt).enabled }}
+# Platform-owned JWT authentication policy (key jwt.yaml, ADR 0009). Mounted read-only into the controller and read once
+# at start (not watched): a change rolls the controller through the checksum/jwt-policy annotation. It holds no secret:
+# only public keys or the URL they come from. Whoever can write this ConfigMap decides which tokens are accepted, so
+# only platform administrators may.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.jwt.configMapName | default "ferrum-jwt" }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ferrum.labels" . | nindent 4 }}
+data:
+  jwt.yaml: |-
+    {{- include "ferrum.jwtPolicy" . | nindent 4 }}
+{{- end }}

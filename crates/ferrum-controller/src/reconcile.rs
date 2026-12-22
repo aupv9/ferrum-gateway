@@ -235,6 +235,10 @@ struct Provisioned {
     invalid_routes: BTreeMap<ObjectKey, Excl>,
 }
 
+/// Reason of `Programmed=False` when the compiled config cannot take effect (refused before
+/// publication, or rejected by the pods, see `acks`): the last good revision keeps serving.
+const REASON_CONFIG_INVALID: &str = "Invalid";
+
 /// Reason of `Accepted=False` on a route that is not published because the Gateway is full
 /// (F-032). Not one of the Gateway API reasons; the field is an open CamelCase string.
 pub const REASON_ROUTE_LIMIT: &str = "RouteLimitExceeded";
@@ -872,6 +876,16 @@ impl Reconciler {
             .filter(|e| e.reason == REASON_ROUTE_LIMIT)
             .count();
         self.record_overflow(gw, overflow);
+        if let Some(policy) = &self.opts.jwt {
+            crate::jwt_policy::record_gateway(
+                &self.metrics,
+                gw,
+                policy,
+                &outcome.jwt_bindings,
+                programmed.reason != REASON_CONFIG_INVALID,
+                &invalid_routes.keys().collect(),
+            );
+        }
         if overflow > 0 {
             programmed.message = sanitize_message(
                 &format!(
@@ -1053,7 +1067,7 @@ impl Reconciler {
                 // attributable routes keep the stronger, route-specific reason
                 invalid_routes.extend(routes.into_iter().map(|r| (r, Excl::invalid(&reason))));
                 return Ok(Provisioned {
-                    programmed: programmed(false, "Invalid", message),
+                    programmed: programmed(false, REASON_CONFIG_INVALID, message),
                     address: None,
                     invalid_routes,
                 });
@@ -1873,6 +1887,7 @@ mod tests {
         /// FR-19: the fake rate-limit translator binds every compiled route to target 0 (a
         /// translator bug that the full validation of the candidate must catch).
         rl_misbind: bool,
+        jwt_bindings: Vec<ferrum_gwapi::JwtBinding>,
     }
 
     struct H {
@@ -2002,6 +2017,7 @@ mod tests {
             config,
             assets,
             tenant_excluded: Default::default(),
+            jwt_bindings: plan.jwt_bindings.clone(),
         }
     }
 
@@ -2034,6 +2050,7 @@ mod tests {
                 supported_features: vec![],
                 listen_ip: std::net::IpAddr::from([0, 0, 0, 0]),
                 tenancy: None,
+                jwt: None,
             },
             Settings {
                 image: "ferrum:test".into(),
@@ -2088,6 +2105,7 @@ mod tests {
                 ep: 1,
                 asset: None,
                 rl_misbind: false,
+                jwt_bindings: Vec::new(),
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -2973,6 +2991,7 @@ mod tests {
                 ep: 1,
                 asset: None,
                 rl_misbind: false,
+                jwt_bindings: Vec::new(),
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -3175,6 +3194,46 @@ mod tests {
             (p["status"].clone(), p["reason"].clone()),
             (json!("False"), json!("Invalid"))
         );
+    }
+
+    // The gauge tells an enforced JWT policy from one the published config does not carry.
+    #[tokio::test]
+    async fn fr12_jwt_targets_follow_what_is_published() {
+        let policy = crate::jwt_policy::parse_policy(&crate::jwt_policy::tests::document());
+        let policy = Arc::new(policy.expect("policy"));
+        let mut h = start();
+        h.rec.metrics.set_jwt_policy(Some(policy.target_count()));
+        h.rec.opts.jwt = Some(policy);
+        set_plan(&h, |p| {
+            p.cfg_routes = vec![cfg_route(NS, "web", "x.example.com", "/api")];
+            p.jwt_bindings = vec![ferrum_gwapi::JwtBinding {
+                target: 0,
+                route: object_key(Some(NS), "web"),
+                emitted: true,
+            }];
+        });
+        // active | refused | not_applied | unmatched
+        h.rec.reconcile_gateway(&gw_key()).await.expect("good");
+        assert_eq!(h.rec.metrics.jwt_target_counts(), Some([1, 0, 0, 1]));
+        // a config that cannot be published: the last good revision serves on
+        echo(&mut h);
+        set_plan(&h, |p| p.dup_listener = true);
+        sync_gateway(&mut h);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("status");
+        assert_eq!(h.rec.metrics.jwt_target_counts(), Some([0, 0, 1, 1]));
+        // the bound route is the invalid one: left out, so refused
+        set_plan(&h, |p| {
+            p.dup_listener = false;
+            p.cfg_routes[0].path = Some("no-slash".into());
+        });
+        sync_gateway(&mut h);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("left out");
+        assert_eq!(h.rec.metrics.jwt_target_counts(), Some([0, 1, 0, 1]));
+        // the Gateway stops being ours
+        set_plan(&h, |p| p.owned = false);
+        sync_gateway(&mut h);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("released");
+        assert_eq!(h.rec.metrics.jwt_target_counts(), Some([0, 0, 0, 2]));
     }
 
     #[tokio::test]

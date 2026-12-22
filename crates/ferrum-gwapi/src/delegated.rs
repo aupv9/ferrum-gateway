@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ferrum_config::tenancy::{jwks_url, rate_limit_keys, url_host};
 use ferrum_model::{
     DestinationPolicy, Grant, GrantKind, PlatformPolicy, Route, TenancyConfig, Tenant,
     TenantBudgets, Upstream,
@@ -43,6 +44,8 @@ struct Usage {
     routes: usize,
     upstreams: usize,
     endpoints: usize,
+    jwks_urls: usize,
+    rate_keys: usize,
 }
 
 pub(crate) struct Delegation {
@@ -162,21 +165,23 @@ impl Delegation {
         let Owner::Tenant(t) = owner else {
             return matches!(owner, Owner::Platform);
         };
+        matches!(
+            self.destination(t).map(|d| d.check(addr)),
+            Some(Verdict::Allowed)
+        )
+    }
+
+    /// Compiled (and cached) destination policy of tenant `t`.
+    fn destination(&mut self, t: &str) -> Option<&CompiledDestination> {
         if !self.dests.contains_key(t) {
             let compiled = self.tenant(t).and_then(|tenant| {
                 let policy: &DestinationPolicy = &tenant.destinations;
                 let platform: &PlatformPolicy = &self.policy.platform;
                 CompiledDestination::compile(policy, platform, &[]).ok()
             });
-            self.dests.insert(t.clone(), compiled);
+            self.dests.insert(t.to_owned(), compiled);
         }
-        matches!(
-            self.dests
-                .get(t)
-                .and_then(Option::as_ref)
-                .map(|d| d.check(addr)),
-            Some(Verdict::Allowed)
-        )
+        self.dests.get(t).and_then(Option::as_ref)
     }
 
     /// Qualified id and tag of an upstream owned by `owner`.
@@ -213,7 +218,36 @@ impl Delegation {
         if budgets.max_websocket_connections == 0 && probe.iter().any(|r| r.websocket) {
             return Some("WebSocket routes are not permitted for this tenant".to_owned());
         }
+        // JWT policy (ADR 0009): the platform binds it, but the fetch runs in the shared data
+        // plane, so the tenant's JWKS hosts and budgets apply as they do in the pods.
+        let jwks_urls: Vec<&str> = probe.iter().filter_map(jwks_url).collect();
+        if !jwks_urls.is_empty() {
+            let dest = self.destination(tenant_id);
+            let allowed = |url: &&str| {
+                dest.zip(url_host(url))
+                    .is_some_and(|(d, host)| d.jwks_host_allowed(host))
+            };
+            if !jwks_urls.iter().all(allowed) {
+                return Some(
+                    "the JWKS host of the route's JWT policy is not in the tenant's jwksHosts"
+                        .to_owned(),
+                );
+            }
+        }
         let used = self.usage.get(tenant_id);
+        if used.map_or(0, |u| u.jwks_urls) + jwks_urls.len() > budgets.max_jwks_urls {
+            return Some(format!(
+                "the tenant JWKS URL budget ({}) is exhausted",
+                budgets.max_jwks_urls
+            ));
+        }
+        let rate_keys: usize = probe.iter().map(rate_limit_keys).sum();
+        if used.map_or(0, |u| u.rate_keys) + rate_keys > budgets.max_rate_limit_keys {
+            return Some(format!(
+                "the tenant rate-limit key budget ({}) is exhausted",
+                budgets.max_rate_limit_keys
+            ));
+        }
         let routes_after = used.map_or(0, |u| u.routes) + probe.len();
         if routes_after > budgets.max_routes {
             return Some(format!(
@@ -256,7 +290,10 @@ impl Delegation {
             }
         }
         // Commit.
-        self.usage.entry(tenant_id.clone()).or_default().routes += probe.len();
+        let entry = self.usage.entry(tenant_id.clone()).or_default();
+        entry.routes += probe.len();
+        entry.jwks_urls += jwks_urls.len();
+        entry.rate_keys += rate_keys;
         self.total_routes += probe.len();
         for (u, (n_up, n_ep)) in add {
             let entry = self.usage.entry(u).or_default();

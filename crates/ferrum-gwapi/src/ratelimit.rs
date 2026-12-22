@@ -127,7 +127,7 @@ pub struct TargetRef {
 }
 
 impl TargetRef {
-    fn rank(&self) -> (u8, &str, &str) {
+    pub(crate) fn rank(&self) -> (u8, &str, &str) {
         let kind = match self.kind {
             TargetKind::HttpRoute => 0,
             TargetKind::GrpcRoute => 1,
@@ -387,7 +387,7 @@ pub fn target_kind(group: Option<&str>, kind: &str) -> Option<TargetKind> {
 }
 
 /// DNS label (RFC 1123).
-fn is_label(value: &str) -> bool {
+pub(crate) fn is_label(value: &str) -> bool {
     let bytes = value.as_bytes();
     let edge = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     (1..=63).contains(&bytes.len())
@@ -399,7 +399,7 @@ fn is_label(value: &str) -> bool {
 }
 
 /// Kubernetes object name (DNS subdomain).
-fn is_object_name(value: &str) -> bool {
+pub(crate) fn is_object_name(value: &str) -> bool {
     value.len() <= MAX_ID_BYTES && value.split('.').all(is_label)
 }
 

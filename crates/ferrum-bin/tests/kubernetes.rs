@@ -3,6 +3,9 @@
 //! The usage-error tests run in every build; the boot/apply/NACK test needs the `kubernetes`
 //! feature and talks to a small in-test fake Kubernetes API (std only, no extra dependencies).
 
+#[cfg(feature = "kubernetes")]
+mod common;
+
 use std::process::Command;
 
 fn ferrum() -> Command {
@@ -81,7 +84,10 @@ fn fr16_malformed_object_refs_are_usage_errors() {
 #[cfg(feature = "kubernetes")]
 mod live {
     use super::*;
-    use ferrum_k8s_provider::contract::{FORMAT, SecretMeta, digest, encode_secret, listener_hash};
+    use crate::common::free_port;
+    use ferrum_k8s_provider::contract::{
+        Asset, FORMAT, SecretMeta, digest, encode_secret, listener_hash,
+    };
     use std::{
         collections::BTreeMap,
         sync::{Arc, Mutex},
@@ -93,14 +99,6 @@ mod live {
         thread,
         time::{Duration, Instant},
     };
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
 
     fn b64(data: &[u8]) -> String {
         const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -314,14 +312,22 @@ mod live {
     }
 
     fn secret_for(cfg: &ferrum_model::Config, revision: u64) -> BTreeMap<String, Vec<u8>> {
+        secret_with(cfg, revision, &[])
+    }
+
+    fn secret_with(
+        cfg: &ferrum_model::Config,
+        revision: u64,
+        assets: &[Asset],
+    ) -> BTreeMap<String, Vec<u8>> {
         let meta = SecretMeta {
             format: FORMAT,
             revision,
-            digest: digest(&serde_json::to_vec(cfg).unwrap(), &[]),
+            digest: digest(&serde_json::to_vec(cfg).unwrap(), assets),
             listener_hash: listener_hash(cfg),
             generation: 1,
         };
-        encode_secret(&meta, cfg, &[]).unwrap()
+        encode_secret(&meta, cfg, assets).unwrap()
     }
 
     fn get(port: u16) -> Option<String> {
@@ -429,6 +435,108 @@ mod live {
         assert_eq!(nack["reason"], "restart-required");
         assert_eq!(nack["appliedRevision"], 2);
         assert_eq!(get(gw).as_deref(), Some("backend-b"));
+        assert!(proc.0.try_wait().unwrap().is_none());
+    }
+
+    fn url64(data: &[u8]) -> String {
+        let text = b64(data).replace('+', "-").replace('/', "_");
+        text.trim_end_matches('=').to_owned()
+    }
+
+    struct Signer(openssl::pkey::PKey<openssl::pkey::Private>, &'static str);
+
+    impl Signer {
+        fn new(kid: &'static str) -> Self {
+            Self(openssl::pkey::PKey::generate_ed25519().unwrap(), kid)
+        }
+
+        fn jwks(&self) -> Asset {
+            let x = url64(&self.0.raw_public_key().unwrap());
+            let key = serde_json::json!({"kty": "OKP", "crv": "Ed25519", "x": x, "kid": self.1});
+            Asset::new(serde_json::to_vec(&serde_json::json!({"keys": [key]})).unwrap())
+        }
+
+        fn token(&self, audience: &str) -> String {
+            let header = serde_json::json!({"alg": "EdDSA", "kid": self.1});
+            let claims =
+                serde_json::json!({"iss": "idp", "aud": audience, "exp": 4_102_444_800u64});
+            let input = format!(
+                "{}.{}",
+                url64(header.to_string().as_bytes()),
+                url64(claims.to_string().as_bytes())
+            );
+            let mut signer = openssl::sign::Signer::new_without_digest(&self.0).unwrap();
+            let sig = signer.sign_oneshot_to_vec(input.as_bytes()).unwrap();
+            format!("{input}.{}", url64(&sig))
+        }
+    }
+
+    fn status(port: u16, token: Option<&str>) -> Option<u16> {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+        let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
+        write!(
+            s,
+            "GET / HTTP/1.1\r\nHost: example.com\r\n{auth}Connection: close\r\n\r\n"
+        )
+        .ok()?;
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out.split(' ').nth(1)?.parse().ok()
+    }
+
+    // ADR 0009: the shape the controller publishes (inline keys as an asset). A policy and a key
+    // rotation take effect by revision, without a restart; a revision whose keys are missing is
+    // NACKed and the policy stays in force.
+    #[test]
+    fn fr12_published_jwt_policy_is_enforced_and_keys_rotate_by_revision() {
+        let (api, st) = start_fake();
+        let gw = free_port();
+        let open = config(gw, spawn_backend("ok"));
+        let protected = |keys: &Asset| {
+            let mut cfg = open.clone();
+            let auth = serde_json::json!({"jwt": {"issuers": ["idp"], "audiences": ["shop"],
+                "algorithms": ["EdDSA"], "jwks": {"file": format!("assets/{}", keys.id)}}});
+            cfg.routes[0].auth = Some(serde_json::from_value(auth).unwrap());
+            cfg
+        };
+        let (old, new) = (Signer::new("k1"), Signer::new("k2"));
+        set_secret(&st, &secret_for(&open, 1));
+        let dir = tempfile::tempdir().unwrap();
+        let mut proc = spawn(api, dir.path(), free_port());
+        wait("open route", || {
+            assert!(proc.0.try_wait().unwrap().is_none(), "ferrum exited");
+            status(gw, None).filter(|s| *s == 200)
+        });
+
+        let keys = old.jwks();
+        set_secret(
+            &st,
+            &secret_with(&protected(&keys), 2, std::slice::from_ref(&keys)),
+        );
+        wait("policy in force", || status(gw, None).filter(|s| *s == 401));
+        assert_eq!(status(gw, Some(&old.token("shop"))), Some(200));
+        assert_eq!(status(gw, Some(&old.token("other"))), Some(403));
+        assert_eq!(status(gw, Some(&new.token("shop"))), Some(401));
+
+        let keys = new.jwks();
+        set_secret(
+            &st,
+            &secret_with(&protected(&keys), 3, std::slice::from_ref(&keys)),
+        );
+        wait("rotated keys", || {
+            status(gw, Some(&new.token("shop"))).filter(|s| *s == 200)
+        });
+        assert_eq!(status(gw, Some(&old.token("shop"))), Some(401));
+
+        set_secret(&st, &secret_with(&protected(&old.jwks()), 4, &[]));
+        let nack = wait("nack", || {
+            let ack = st.lock().unwrap().ack.clone();
+            ack.filter(|a| a["result"] == "rejected")
+        });
+        assert_eq!(nack["appliedRevision"], 3);
+        assert_eq!(status(gw, None), Some(401));
+        assert_eq!(status(gw, Some(&new.token("shop"))), Some(200));
         assert!(proc.0.try_wait().unwrap().is_none());
     }
 

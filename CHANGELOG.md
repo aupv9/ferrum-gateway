@@ -9,7 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Distributed rate limits (FR-19), pilot.** One token bucket shared by every gateway process or data-plane pod that serves a route (or a delegated tenant), kept in a Redis 7 primary over TLS with a scoped ACL user. One atomic `EVALSHA` per eligible request; each limit declares `failureMode: open` or `closed`, and a bounded connection pool, per-check timeout and circuit breaker keep a slow or failed Redis from stalling traffic. Standalone: top-level `rateLimitBackend` and `distributedRateLimits`. Kubernetes: the platform policy file in the Helm values `distributedRateLimit.*` (controller flag `--rate-limit-policy`), with targets per HTTPRoute, GRPCRoute or tenant and a per-Gateway credentials Secret. Generations fence parameter changes; rollback is a roll-forward with a higher generation. New metrics `distributed_rate_limit_*`, `tenant_distributed_rate_limit_checks_total`, `ferrum_controller_ratelimit_policy_loaded` and `ferrum_controller_ratelimit_targets`. Off by default; configurations without these keys behave exactly as before. No new crates and no cargo feature.
+- **JWT authentication on Kubernetes (FR-12).** The Helm values `jwt.*` (controller flag `--jwt-policy`) bind JWT policies to HTTPRoutes and GRPCRoutes by name. Keys come from an https JWKS URL or are given inline (public keys only). A targeted route is served with its policy or refused, tenant limits (`jwksHosts`, `maxJwksUrls`, `maxRateLimitKeys`) apply, and an invalid policy stops the controller at start. New metrics `ferrum_controller_jwt_policy_loaded` and `ferrum_controller_jwt_targets`. Off by default. Routes that no policy names stay unauthenticated; read [the guide](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/kubernetes/jwt-authentication.md) before relying on it.
 - Book pages: [Distributed rate limiting](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/guide/distributed-rate-limiting.md), [on Kubernetes](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/kubernetes/distributed-rate-limiting.md) and the [runbook](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/operations/distributed-rate-limiting.md); configuration, controller and metrics references updated.
+
+### Changed
+
+- Routes with the same JWKS URL and settings share one key store and one background refresh, instead of one per route. A route added by a reload starts with the keys already loaded.
+- A failed JWKS refresh is logged on stderr when the outcome changes. It was silent before.
 
 ### Fixed
 

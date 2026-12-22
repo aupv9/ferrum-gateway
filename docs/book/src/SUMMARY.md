@@ -32,6 +32,7 @@
 - [Conformance and supported features](kubernetes/conformance.md)
 - [Data-plane provisioning](kubernetes/data-plane.md)
 - [Multi-tenancy on Kubernetes](kubernetes/multi-tenancy.md)
+- [JWT authentication on Kubernetes](kubernetes/jwt-authentication.md)
 - [Distributed rate limiting on Kubernetes](kubernetes/distributed-rate-limiting.md)
 - [Troubleshooting](kubernetes/troubleshooting.md)
 

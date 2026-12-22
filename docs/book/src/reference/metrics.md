@@ -145,3 +145,5 @@ Present only when the config has a `tenancy` section. A tenant's own `GET /v1/te
 | `ferrum_controller_tenant_excluded` | gauge | `tenant` | HTTPRoutes refused by tenancy. Only with a policy. Bounded; unattributable routes use `tenant="_unassigned"`. |
 | `ferrum_controller_ratelimit_policy_loaded` | gauge | none | 1 when a distributed rate limit policy was loaded at start (`--rate-limit-policy`), 0 otherwise. Always present. |
 | `ferrum_controller_ratelimit_targets` | gauge | `state` = `active`, `pending`, `unmatched`, `no_backend`, `invalid` | Distributed rate limit targets by state, summed over Gateways. Only with a policy. See [target states](../kubernetes/distributed-rate-limiting.md#target-states). |
+| `ferrum_controller_jwt_policy_loaded` | gauge | none | 1 when a JWT policy was loaded at start (`--jwt-policy`), 0 otherwise. Always present. |
+| `ferrum_controller_jwt_targets` | gauge | `state` = `active`, `refused`, `not_applied`, `unmatched` | JWT policy targets by state, summed over Gateways. Only with a policy. `unmatched` can mean an unprotected route. See [Metrics and alerts](../kubernetes/jwt-authentication.md#metrics-and-alerts). |

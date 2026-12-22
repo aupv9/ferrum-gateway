@@ -12,3 +12,4 @@ These records capture the decisions in the [technical design](../TDD.md).
 | [ADR-006 Kubernetes configuration distribution](0006-kubernetes-config-distribution.md) | Accepted (v0.3) |
 | [ADR-007 Multi-tenancy (v0.4-alpha)](0007-multi-tenancy.md) | Accepted (v0.4-alpha; gaps in ACCEPTANCE section 9) |
 | [ADR-008 Distributed rate limiting](0008-distributed-rate-limiting.md) | Proposed (FR-19, RL-00) |
+| [ADR-009 JWT authentication on Kubernetes](0009-kubernetes-jwt-policy.md) | Accepted |

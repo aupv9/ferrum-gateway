@@ -5,10 +5,12 @@
 mod delegated;
 pub mod grpc;
 mod hostname;
+pub mod jwt;
 pub mod ratelimit;
 mod translate;
 
 pub use hostname::{effective_hosts, intersect as intersect_hostnames};
+pub use jwt::{JwtBinding, JwtPolicy, JwtPolicyEntry, JwtTargetState};
 pub use ratelimit::{
     GatewayLimits, PolicyBackend, PolicyBinding, PolicyEntry, RateLimitBindings, RateLimitInput,
     RateLimitPolicy, Readiness, TargetRef, TargetState, TargetStatus, gateway_limits,
@@ -69,6 +71,8 @@ pub struct Options {
     /// byte for byte. `Some` activates tenant resolution, attach/host/backend/Secret checks,
     /// destination filtering and budgets.
     pub tenancy: Option<Arc<ferrum_model::TenancyConfig>>,
+    /// JWT authentication policy (ADR 0009). `None` = no route is authenticated by Ferrum.
+    pub jwt: Option<Arc<JwtPolicy>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +193,8 @@ pub struct GatewayOutcome {
     /// HostNotOwned, TenantQuotaExceeded or RefNotPermitted), per owning tenant. Unassigned
     /// namespaces are counted under [`UNASSIGNED_TENANT`]. Keys are bounded by the policy.
     pub tenant_excluded: BTreeMap<String, u64>,
+    /// JWT policy targets present on this Gateway (`Options::jwt`), in route order.
+    pub jwt_bindings: Vec<JwtBinding>,
 }
 
 /// Pseudo tenant label for objects of namespaces no tenant owns.

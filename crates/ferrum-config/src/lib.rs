@@ -17,7 +17,7 @@ pub use revision::{
     config_digest, sha256_hex,
 };
 pub use tenancy::validate_upstream_fragment;
-pub use v02::validate_assets;
+pub use v02::{validate_assets, validate_jwt_auth};
 
 use std::{
     collections::{HashMap, HashSet},

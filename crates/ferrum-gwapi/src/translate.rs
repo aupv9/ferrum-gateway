@@ -9,8 +9,8 @@ use ferrum_model::{
     Config, Endpoint, HeaderEntry, HeaderMatch, HeaderRules, HeaderTransforms, Limits, Listener,
     ListenerCertificate, ListenerProtocol, ListenerTls, MAX_CORS_ENTRIES, MAX_RETRY_ATTEMPTS,
     MAX_RETRY_BACKOFF_MS, MAX_RETRY_CODES, MAX_ROUTE_MIRRORS, MirrorFraction, PathModifier,
-    QueryMatch, RedirectScheme, RetryPolicy, Route, RouteBackend, RouteCors, RouteMirror,
-    RouteRedirect, RouteRewrite, Upstream, UpstreamProtocol,
+    QueryMatch, RedirectScheme, RetryPolicy, Route, RouteAuth, RouteBackend, RouteCors,
+    RouteMirror, RouteRedirect, RouteRewrite, Upstream, UpstreamProtocol,
 };
 use gateway_api::apis::standard::gateways::{
     GatewayListeners, GatewayListenersAllowedRoutesNamespacesFrom,
@@ -28,6 +28,7 @@ use gateway_api::apis::standard::httproutes::{
 
 use crate::delegated::{Delegation, Owner};
 use crate::hostname::{effective_hosts, valid_host};
+use crate::jwt::{JwtBinder, JwtBinding};
 use crate::ratelimit::{Bind, Binder, RateLimitBindings, RateLimitInput};
 use crate::{
     ClusterView, Condition, Dependencies, GatewayOutcome, GatewayStatusOut, HTTPRoute,
@@ -192,6 +193,7 @@ pub(crate) fn translate(
 
     // FR-19: targets are resolved by original object identity before anything is emitted.
     let mut binder = rate_limits.map(|input| Binder::new(input, gw_key));
+    let jwt_binder = opts.jwt.as_deref().map(JwtBinder::new);
     let mut upstreams: BTreeMap<String, Upstream> = BTreeMap::new();
     let mut emitted: Vec<Route> = Vec::new();
     let mut route_status = Vec::new();
@@ -222,18 +224,21 @@ pub(crate) fn translate(
         }
         let route_owner = ctx.route_owner.clone();
         let analysis = analyze_route(&mut ctx, key, route, &mut upstreams);
-        let bind = match &binder {
-            Some(b) => {
-                let (kind, origin) = match crate::grpc::origin_key(route) {
-                    Some(origin) if ctx.grpc_routes.contains(key) => {
-                        (ferrum_config::TargetKind::GrpcRoute, origin)
-                    }
-                    _ => (ferrum_config::TargetKind::HttpRoute, key.clone()),
-                };
-                b.bind(kind, &origin, &route_owner)
+        // Policies bind the original object, not the lowered route.
+        let (origin_kind, origin) = match crate::grpc::origin_key(route) {
+            Some(origin) if ctx.grpc_routes.contains(key) => {
+                (ferrum_config::TargetKind::GrpcRoute, origin)
             }
+            _ => (ferrum_config::TargetKind::HttpRoute, key.clone()),
+        };
+        let bind = match &binder {
+            Some(b) => b.bind(origin_kind, &origin, &route_owner),
             None => Bind::Free,
         };
+        let jwt = jwt_binder
+            .as_ref()
+            .and_then(|b| b.bind(origin_kind, &origin));
+        let auth = jwt.as_ref().map(|j| &j.auth);
         let refusal = match &bind {
             Bind::Refused(_, _, why) => Some(why.clone()),
             _ => None,
@@ -299,7 +304,7 @@ pub(crate) fn translate(
         if accepted_any && let Some(deleg) = ctx.deleg.as_mut() {
             // Budget pass, in precedence order: the oldest routes keep their place.
             let mut probe = Vec::new();
-            emit_routes(&mut probe, position, key, &analysis, &served);
+            emit_routes(&mut probe, position, key, &analysis, &served, auth);
             match deleg.charge(&route_owner, &probe, &upstreams) {
                 None => {
                     if let Owner::Tenant(t) = &route_owner {
@@ -321,10 +326,20 @@ pub(crate) fn translate(
                 }
             }
         } else if accepted_any {
-            emit_routes(&mut emitted, position, key, &analysis, &served);
+            emit_routes(&mut emitted, position, key, &analysis, &served, auth);
         }
         if let (Some(b), Bind::Bound(Some(target))) = (binder.as_mut(), &bind) {
             b.emitted(*target, &emitted[first_emitted..]);
+        }
+        if let Some(j) = jwt {
+            if let Some(asset) = j.jwks {
+                ctx.assets.insert(asset.id.clone(), asset);
+            }
+            out.jwt_bindings.push(JwtBinding {
+                target: j.target,
+                route: key.clone(),
+                emitted: emitted.len() > first_emitted,
+            });
         }
         for index in attached {
             listeners[index].attached.insert(key.clone());
@@ -577,6 +592,7 @@ fn empty_outcome(generation: i64) -> GatewayOutcome {
         routes: Vec::new(),
         deps: Dependencies::default(),
         tenant_excluded: BTreeMap::new(),
+        jwt_bindings: Vec::new(),
     }
 }
 
@@ -594,6 +610,20 @@ struct CertBuild {
 
 fn referenced_assets(config: &Config, all: &BTreeMap<String, Asset>) -> Vec<Asset> {
     let mut ids = BTreeSet::new();
+    for route in &config.routes {
+        let file = route
+            .auth
+            .as_ref()
+            .and_then(|a| a.jwt.as_ref())
+            .and_then(|j| j.jwks.as_ref())
+            .and_then(|j| j.file.as_ref());
+        if let Some(id) = file
+            .and_then(|f| f.to_str())
+            .and_then(|p| p.strip_prefix("assets/"))
+        {
+            ids.insert(id.to_owned());
+        }
+    }
     for listener in &config.listeners {
         if let Some(tls) = &listener.tls {
             for cert in &tls.certificates {
@@ -1206,7 +1236,7 @@ fn invalid_for_ferrum(
 ) -> Option<String> {
     let served: Served = BTreeMap::from([((1, None), BTreeSet::from(["example.com".to_owned()]))]);
     let mut probe = Vec::new();
-    emit_routes(&mut probe, 0, key, analysis, &served);
+    emit_routes(&mut probe, 0, key, analysis, &served, None);
     probe.iter().find_map(|route| {
         ferrum_config::validate_route_fragment(route, &|id| upstreams.contains_key(id))
             .err()
@@ -2088,6 +2118,7 @@ fn emit_routes(
     key: &ObjectKey,
     analysis: &RouteAnalysis,
     served: &Served,
+    auth: Option<&RouteAuth>,
 ) {
     for rule in &analysis.rules {
         for spec_match in &rule.matches {
@@ -2122,6 +2153,7 @@ fn emit_routes(
                         websocket: rule.websocket,
                         retry: rule.retry.clone(),
                         cors: rule.cors.clone(),
+                        auth: auth.cloned(),
                         ..Default::default()
                     };
                     match &rule.action {

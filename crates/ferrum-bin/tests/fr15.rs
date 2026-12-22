@@ -3,6 +3,8 @@
 //!
 //! Only what passes here is advertised as supported (see docs/configuration.md).
 
+mod common;
+
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -16,19 +18,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use common::free_port;
+
 use bytes::{Buf, Bytes, BytesMut};
 use http::{HeaderMap, HeaderValue, Request, Response};
 use tokio_tungstenite::tungstenite::{
     self, Message, client, handshake::client::Request as WsRequest,
 };
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 struct Gateway {
     child: Child,

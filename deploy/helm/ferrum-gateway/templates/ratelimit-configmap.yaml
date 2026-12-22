@@ -1,4 +1,4 @@
-{{- if .Values.distributedRateLimit.enabled }}
+{{- if (.Values.distributedRateLimit).enabled }}
 # FR-19 platform-owned distributed rate limit policy (key ratelimit.yaml). Mounted read-only into the controller and read
 # once at start (not watched): a change rolls the controller through the checksum/ratelimit-policy annotation, so every
 # reconcile sees one immutable view. It holds no credential: backends name a per-Gateway Secret, which the operator

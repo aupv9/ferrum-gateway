@@ -12,6 +12,7 @@ ferrum-config = { path = "../ferrum-config" }
 ferrum-gwapi = { path = "../ferrum-gwapi" }
 ferrum-k8s-contract = { path = "../ferrum-k8s-contract" }
 ferrum-model = { path = "../ferrum-model" }
+ferrum-policy = { path = "../ferrum-policy" }
 ferrum-tenancy = { path = "../ferrum-tenancy" }
 futures.workspace = true
 gateway-api.workspace = true

@@ -30,7 +30,7 @@ Consequences worth knowing:
 
 ## JWT authentication
 
-`auth.jwt` verifies a bearer token on every request to the route. Requests without a valid token get `401` or `403` and never reach the backend.
+`auth.jwt` verifies a bearer token on every request to the route. Requests without a valid token get `401` or `403` and never reach the backend. This section uses the standalone configuration. Behind a Kubernetes `Gateway` the platform binds the same policy to routes through Helm: [JWT authentication on Kubernetes](../kubernetes/jwt-authentication.md).
 
 ### With a JWKS (RS256, ES256, EdDSA)
 
@@ -93,7 +93,8 @@ Behavior:
 
 - `file` is read at startup. When it is the only source, it is re-read every `refreshIntervalSecs`, and a new file that does not parse leaves the previous keys active. When a `url` is also set, the file only seeds the keys at startup and the URL provides every later refresh.
 - `url` must be `https://` with no query, fragment or credentials. The gateway fetches it in the background every `refreshIntervalSecs` (10 to 86400) with a `fetchTimeoutMs` (default 2000) and size caps `maxBytes` (default 262144) and `maxKeys` (default 32). A token that names an unknown `kid` triggers an early refresh, rate-limited so it cannot be used to flood the issuer.
-- A URL-only route has no keys until the first fetch succeeds, and it rejects every token until then (it fails closed).
+- A URL-only route has no keys until the first fetch succeeds, and it rejects every token until then (it fails closed). A failed refresh is logged as `JWKS refresh from <host> failed: <reason>`, once per distinct reason.
+- Routes with the same `url` and the same settings share one set of keys and one background refresh. A route added by a reload uses the keys already loaded.
 - `maxKeyAgeSecs` makes the gateway distrust keys older than this since the last successful load: tokens are rejected until a refresh succeeds. Without it, keys never expire. It must be at least `refreshIntervalSecs`.
 - Rotating a key: publish the new key in the JWKS, keep the old one until its tokens expire, then remove it. With a file, edit it and send `SIGHUP` or wait for the refresh. `tests/integration/policy_smoke.py` pins that rotation applies and that the retired key stops working.
 
