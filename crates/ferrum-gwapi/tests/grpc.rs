@@ -231,7 +231,8 @@ fn f047_grpc_routes_have_no_end_to_end_deadline() {
 }
 
 /// An HTTPRoute and a GRPCRoute with a backendRef to the same Service port. `http_first`: the
-/// HTTPRoute is the older of the two (it is translated first).
+/// HTTPRoute is the older of the two (it is translated first). Each route uses the Service as a
+/// plain backend, as a mirror and as a weighted backend (beside a Service that does not exist).
 fn shared_view(app_protocol: Option<&str>, http_first: bool) -> FixtureView {
     let app_protocol = app_protocol.map_or_else(String::new, |p| format!(", appProtocol: {p}"));
     let (http_year, grpc_year) = if http_first {
@@ -266,7 +267,12 @@ metadata: {{name: web, namespace: app, creationTimestamp: "{http_year}-01-01T00:
 spec:
   parentRefs: [{{name: gw}}]
   hostnames: [web.test]
-  rules: [{{backendRefs: [{{name: echo, port: 8080}}]}}]
+  rules:
+  - matches: [{{path: {{type: PathPrefix, value: /a}}}}]
+    filters: [{{type: RequestMirror, requestMirror: {{backendRef: {{name: echo, port: 8080}}}}}}]
+    backendRefs: [{{name: echo, port: 8080}}]
+  - matches: [{{path: {{type: PathPrefix, value: /b}}}}]
+    backendRefs: [{{name: echo, port: 8080, weight: 3}}, {{name: gone, port: 8080, weight: 1}}]
 "#
     );
     let grpc_route = serde_json::from_value(serde_json::json!({
@@ -274,7 +280,14 @@ spec:
         "metadata": {"name": "web", "namespace": "app", "generation": 1,
             "creationTimestamp": format!("{grpc_year}-01-01T00:00:00Z")},
         "spec": {"parentRefs": [{"name": "gw"}], "hostnames": ["grpc.test"],
-            "rules": [{"backendRefs": [{"name": "echo", "port": 8080}]}]}
+            "rules": [
+                {"matches": [{"method": {"service": "pkg.A"}}],
+                    "filters": [{"type": "RequestMirror",
+                        "requestMirror": {"backendRef": {"name": "echo", "port": 8080}}}],
+                    "backendRefs": [{"name": "echo", "port": 8080}]},
+                {"matches": [{"method": {"service": "pkg.B"}}],
+                    "backendRefs": [{"name": "echo", "port": 8080, "weight": 3},
+                        {"name": "gone", "port": 8080, "weight": 1}]}]}
     }));
     let mut view = FixtureView::from_texts(&[], &[cluster]);
     let (lowered, failed) = grpc::translate_grpc_routes(&[Arc::new(grpc_route.expect("route"))]);
@@ -287,11 +300,23 @@ fn shared_service(app_protocol: Option<&str>, http_first: bool) -> ferrum_gwapi:
     translate(&shared_view(app_protocol, http_first), "app", "gw")
 }
 
-/// The upstream serving `host`.
+/// The one upstream that `host` uses as its plain backend, mirror and weighted backend.
 fn upstream_of<'a>(o: &'a ferrum_gwapi::GatewayOutcome, host: &str) -> &'a ferrum_model::Upstream {
-    let route = o.config.routes.iter().find(|r| r.host == host);
-    let id = &route.expect("route").upstream;
-    let upstream = o.config.upstreams.iter().find(|u| &u.id == id);
+    let mut ids: Vec<&str> = Vec::new();
+    for route in o.config.routes.iter().filter(|r| r.host == host) {
+        let weighted = route.backends.iter().filter_map(|b| b.upstream.as_deref());
+        let mirrors = route.mirrors.iter().map(|m| m.upstream.as_str());
+        let plain = Some(route.upstream.as_str()).filter(|id| !id.is_empty());
+        ids.extend(plain.into_iter().chain(weighted).chain(mirrors));
+    }
+    assert_eq!(
+        ids.len(),
+        3,
+        "backend, mirror and weighted backend: {ids:?}"
+    );
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "{host} uses one upstream: {ids:?}");
+    let upstream = o.config.upstreams.iter().find(|u| u.id == ids[0]);
     upstream.expect("upstream")
 }
 
@@ -319,7 +344,9 @@ fn fr15_http_and_grpc_routes_sharing_a_service_keep_their_own_protocol() {
     for http_first in [true, false] {
         let o = shared_service(Some("kubernetes.io/h2c"), http_first);
         assert_eq!(o.config.upstreams.len(), 1);
-        assert_eq!(o.config.upstreams[0].protocol, UpstreamProtocol::Http2);
+        for host in ["web.test", "grpc.test"] {
+            assert_eq!(upstream_of(&o, host).protocol, UpstreamProtocol::Http2);
+        }
     }
 }
 
