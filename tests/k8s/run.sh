@@ -652,6 +652,7 @@ data:
     server {
       listen 8080 http2;
       location / { default_type text/plain; return 200 "grpc-marker-$1"; }
+      location /proto/ { default_type text/plain; return 200 "\$server_protocol"; }
     }
 ---
 apiVersion: apps/v1
@@ -699,6 +700,25 @@ spec:
       backendRefs: [{name: grpc-one, port: 8080}]
     - matches: [{method: {service: pkg.Other}}]
       backendRefs: [{name: grpc-two, port: 8080}]
+    - matches: [{method: {service: proto}}]
+      backendRefs: [{name: grpc-shared, port: 8080}]
+---
+# No appProtocol: the HTTPRoute speaks HTTP/1.1 to this Service and the GRPCRoute HTTP/2.
+apiVersion: v1
+kind: Service
+metadata: {name: grpc-shared, namespace: $NS}
+spec:
+  selector: {app: grpc-one}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: smoke-q-http, namespace: $NS}
+spec:
+  parentRefs: [{name: smoke-q}]
+  rules:
+    - matches: [{path: {type: Exact, value: /proto/http}}]
+      backendRefs: [{name: grpc-shared, port: 8080}]
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: GRPCRoute
@@ -719,7 +739,10 @@ YAML
   check "q: service match /pkg.Other/Any reaches backend two" retry 30 1 grpc_is "$ipq" pkg.Other/Any grpc-marker-grpc-two
   check "q: an unmatched method is not routed to a backend" test "$(grpc_call "$ipq" pkg.Echo/Nope)" != grpc-marker-grpc-one
   check "q: RegularExpression method is Accepted=False/UnsupportedValue" retry 30 1 test "$(KN get grpcroute smoke-q-regex -o jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].reason}')" = UnsupportedValue
-  KN delete grpcroute smoke-q smoke-q-regex --ignore-not-found >/dev/null 2>&1
+  q_http_is() { [ "$(KN exec client -- curl -s --max-time 3 "http://$ipq/proto/http" 2>/dev/null)" = "$1" ]; }
+  check "q: a Service shared with an HTTPRoute gets HTTP/2 from the GRPCRoute" retry 30 1 grpc_is "$ipq" proto/Say HTTP/2.0
+  check "q: ... and HTTP/1.1 from the HTTPRoute" retry 30 1 q_http_is HTTP/1.1
+  KN delete grpcroute/smoke-q grpcroute/smoke-q-regex httproute/smoke-q-http service/grpc-shared --ignore-not-found >/dev/null 2>&1
   if [ "$Q_FEATURES_ON" = 1 ]; then "$HERE/../conformance/install.sh" >/dev/null 2>&1 || log "WARN q: could not restore the default Helm values"; fi
 fi
 
@@ -776,15 +799,7 @@ spec:
   hostnames: [grpc.test]
   rules:
     - matches: [{method: {service: pkg.Echo}}]
-      backendRefs: [{name: echo-grpc, port: 8080}]
----
-# Its own Service: a GRPCRoute makes its backend Service HTTP/2, and echo speaks HTTP/1.1 only.
-apiVersion: v1
-kind: Service
-metadata: {name: echo-grpc, namespace: $NS}
-spec:
-  selector: {app: echo}
-  ports: [{port: 8080, targetPort: 8080}]
+      backendRefs: [{name: echo, port: 8080}] # shared with the HTTPRoutes, which must stay on HTTP/1.1
 YAML
   } | KN apply -f - >/dev/null
   check "r: Gateway Programmed" wait_programmed smoke-r
@@ -815,7 +830,7 @@ YAML
   check "r: ... with a controller still ready" sh -c "[ '$(K -n "$SYS" get deploy ferrum-controller -o jsonpath='{.status.readyReplicas}')' -ge 1 ]"
   check "r: helm upgrade restoring the default values" r_upgrade
   check "r: without the policy the route is open again" retry 60 1 r_is secure.test 200
-  KN delete gateway/smoke-r httproute/smoke-r httproute/smoke-r-open grpcroute/smoke-r service/echo-grpc --ignore-not-found >/dev/null 2>&1
+  KN delete gateway/smoke-r httproute/smoke-r httproute/smoke-r-open grpcroute/smoke-r --ignore-not-found >/dev/null 2>&1
 fi
 
 if [ "$KEEP" = 0 ]; then K delete namespace "$NS" --wait=false >/dev/null 2>&1; fi

@@ -45,6 +45,8 @@
 //! [`is_grpc`] / [`origin_kind`]:
 //! 1. `resolve_backend`: when `is_grpc(route)`, force `UpstreamProtocol::Http2` (gRPC needs
 //!    HTTP/2 even if the Service port has no `appProtocol`). TLS upstreams negotiate h2 by ALPN.
+//!    Without `appProtocol: kubernetes.io/h2c` that upstream is `<service>:<port>-h2c`, apart from
+//!    the HTTP/1.1 upstream an HTTPRoute with the same backendRef uses.
 //! 2. Listener `supported_kinds` (HTTP and HTTPS listeners): add `(GATEWAY_GROUP, "GRPCRoute")`
 //!    beside `HTTPRoute`; with an explicit `allowedRoutes.kinds` honour `GRPCRoute` the way
 //!    `HTTPRoute` is honoured, and in `attach` accept the route when the listener supports
