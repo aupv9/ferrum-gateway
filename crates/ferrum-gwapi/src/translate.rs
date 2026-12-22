@@ -1959,16 +1959,18 @@ fn resolve_backend(
             format!("Service {namespace}/{} has no port {port}", spec.name),
         );
     };
-    // gRPC is HTTP/2: a GRPCRoute backend speaks h2c even without `appProtocol`.
-    let mut protocol = if ctx.grpc_routes.contains(route) {
-        UpstreamProtocol::Http2
+    // gRPC is HTTP/2: a GRPCRoute backend speaks h2c even without `appProtocol`. An HTTPRoute may
+    // use the same port over HTTP/1.1, so the upstream of the forced protocol has its own id.
+    let (mut protocol, mut variant) = if ctx.grpc_routes.contains(route) {
+        (UpstreamProtocol::Http2, "-h2c")
     } else {
-        UpstreamProtocol::Http1
+        (UpstreamProtocol::Http1, "")
     };
     let mut websocket = false;
     match service_port.app_protocol.as_deref() {
         None | Some("") | Some("http") => {}
-        Some("kubernetes.io/h2c") => protocol = UpstreamProtocol::Http2,
+        // Every route speaks HTTP/2 to this port: one upstream for all.
+        Some("kubernetes.io/h2c") => (protocol, variant) = (UpstreamProtocol::Http2, ""),
         Some("kubernetes.io/ws") => websocket = true,
         Some(other) => {
             return invalid(
@@ -1982,9 +1984,12 @@ fn resolve_backend(
         // Delegated ids are tenant-local identifiers (`<ns>.<service>.<port>`: no `/`, a namespace
         // has no dot and the port is the last segment, so the form is unambiguous) so that platform
         // Grants and the tenancy rules can name them.
-        Delegation::upstream_identity(&svc_owner, &format!("{namespace}.{}.{port}", spec.name))
+        Delegation::upstream_identity(
+            &svc_owner,
+            &format!("{namespace}.{}.{port}{variant}", spec.name),
+        )
     } else {
-        (format!("{namespace}/{}:{port}", spec.name), None)
+        (format!("{namespace}/{}:{port}{variant}", spec.name), None)
     };
     if !upstreams.contains_key(&id) {
         let view = ctx.view;

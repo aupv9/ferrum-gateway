@@ -559,6 +559,55 @@ fn fr17_k8s_cross_tenant_backend_needs_reference_grant_and_platform_grant() {
     ferrum_config::validate(&out.config).expect("composed config validates");
 }
 
+// The HTTP/2 upstream of a GRPCRoute (`-h2c`) is a tenant-local id like the others: it stays with
+// the Service's owner, gets its own exact grant and the composed config validates.
+#[test]
+fn fr17_k8s_grpc_backend_shared_with_an_http_route_follows_the_same_ownership() {
+    let mut parts = vec![
+        svc("ns-globex", "backend"),
+        ref_grant("ns-globex", "ns-acme", "backend"),
+        ref_grant("ns-globex", "ns-acme", "backend")
+            .replace("name: allow-ns-acme", "name: allow-grpc")
+            .replace("kind: HTTPRoute", "kind: GRPCRoute"),
+    ];
+    let hosts = ["acme.example.com"];
+    parts.push(route("ns-acme", "r", &hosts, ("ns-globex", "backend"), T0));
+    let mut view = scenario(&parts);
+    let grpc = serde_json::from_value(json!({
+        "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
+        "metadata": {"name": "g", "namespace": "ns-acme", "creationTimestamp": T0},
+        "spec": {"parentRefs": [{"name": "shared", "namespace": "infra"}],
+            "hostnames": ["grpc.acme.example.com"],
+            "rules": [{"backendRefs": [{"name": "backend", "namespace": "ns-globex", "port": 80}]}]}
+    }));
+    let grpc = Arc::new(grpc.expect("GRPCRoute"));
+    view.routes
+        .extend(ferrum_gwapi::grpc::translate_grpc_routes(&[grpc]).0);
+    let opts = Options {
+        tenancy: Some(Arc::new(policy(grant("globex", "backend", "acme")))),
+        supported_features: vec!["GRPCRoute".to_owned()],
+        ..options()
+    };
+    let gateway = ObjectKey {
+        namespace: "infra".into(),
+        name: "shared".into(),
+    };
+    let out = ferrum_gwapi::translate_gateway(&view, &gateway, &opts);
+    let upstreams: Vec<_> = out.config.upstreams.iter().collect();
+    let ids: Vec<&str> = upstreams.iter().map(|u| u.id.as_str()).collect();
+    let local = ["ns-globex.backend.80", "ns-globex.backend.80-h2c"];
+    assert_eq!(ids, local.map(|l| format!("globex/{l}")));
+    assert!(
+        upstreams
+            .iter()
+            .all(|u| u.tenant.as_deref() == Some("globex"))
+    );
+    let tenancy = out.config.tenancy.as_ref().expect("tenancy");
+    let granted: Vec<&str> = tenancy.grants.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(granted, local);
+    ferrum_config::validate(&out.config).expect("composed config validates");
+}
+
 #[test]
 fn fr17_k8s_platform_namespace_service_is_shared_only_by_grant() {
     let parts = |rg: bool| {

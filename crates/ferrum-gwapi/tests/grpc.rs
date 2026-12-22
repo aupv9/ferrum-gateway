@@ -229,3 +229,92 @@ fn f047_grpc_routes_have_no_end_to_end_deadline() {
         assert_eq!(r.timeout_ms, Some(0), "{}", r.id);
     }
 }
+
+/// An HTTPRoute and a GRPCRoute with a backendRef to the same Service port. `http_first`: the
+/// HTTPRoute is the older of the two (it is translated first).
+fn shared_service(app_protocol: Option<&str>, http_first: bool) -> ferrum_gwapi::GatewayOutcome {
+    let app_protocol = app_protocol.map_or_else(String::new, |p| format!(", appProtocol: {p}"));
+    let (http_year, grpc_year) = if http_first {
+        (2025, 2026)
+    } else {
+        (2026, 2025)
+    };
+    let cluster = format!(
+        r#"
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {{name: gw, namespace: app}}
+spec:
+  gatewayClassName: ferrum
+  listeners: [{{name: http, port: 80, protocol: HTTP}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {{name: echo, namespace: app}}
+spec: {{ports: [{{port: 8080{app_protocol}}}]}}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {{name: echo-1, namespace: app, labels: {{kubernetes.io/service-name: echo}}}}
+addressType: IPv4
+ports: [{{name: "", port: 8080, protocol: TCP}}]
+endpoints: [{{addresses: ["10.0.0.7"], conditions: {{ready: true}}}}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {{name: web, namespace: app, creationTimestamp: "{http_year}-01-01T00:00:00Z"}}
+spec:
+  parentRefs: [{{name: gw}}]
+  hostnames: [web.test]
+  rules: [{{backendRefs: [{{name: echo, port: 8080}}]}}]
+"#
+    );
+    let grpc_route = serde_json::from_value(serde_json::json!({
+        "apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
+        "metadata": {"name": "web", "namespace": "app", "generation": 1,
+            "creationTimestamp": format!("{grpc_year}-01-01T00:00:00Z")},
+        "spec": {"parentRefs": [{"name": "gw"}], "hostnames": ["grpc.test"],
+            "rules": [{"backendRefs": [{"name": "echo", "port": 8080}]}]}
+    }));
+    let mut view = FixtureView::from_texts(&[], &[cluster]);
+    let (lowered, failed) = grpc::translate_grpc_routes(&[Arc::new(grpc_route.expect("route"))]);
+    assert!(failed.is_empty(), "{failed:?}");
+    view.routes.extend(lowered);
+    translate(&view, "app", "gw")
+}
+
+/// The upstream serving `host`.
+fn upstream_of<'a>(o: &'a ferrum_gwapi::GatewayOutcome, host: &str) -> &'a ferrum_model::Upstream {
+    let route = o.config.routes.iter().find(|r| r.host == host);
+    let id = &route.expect("route").upstream;
+    let upstream = o.config.upstreams.iter().find(|u| &u.id == id);
+    upstream.expect("upstream")
+}
+
+// FR-15: a GRPCRoute must not turn the HTTPRoute's backend connections into HTTP/2 (502 from an
+// HTTP/1.1 server), nor the HTTPRoute the GRPCRoute's into HTTP/1.1, whichever route is older.
+#[test]
+fn fr15_http_and_grpc_routes_sharing_a_service_keep_their_own_protocol() {
+    let mut configs = Vec::new();
+    for http_first in [true, false] {
+        for app_protocol in [None, Some("http")] {
+            let o = shared_service(app_protocol, http_first);
+            let (web, grpc) = (upstream_of(&o, "web.test"), upstream_of(&o, "grpc.test"));
+            assert_eq!(web.protocol, UpstreamProtocol::Http1, "{http_first}");
+            assert_eq!(grpc.protocol, UpstreamProtocol::Http2, "{http_first}");
+            assert_eq!(web.endpoints, grpc.endpoints);
+            assert_eq!(web.endpoints.len(), 1);
+            configs.push(serde_json::to_value(&o.config.upstreams).expect("json"));
+        }
+    }
+    assert!(
+        configs.windows(2).all(|w| w[0] == w[1]),
+        "the upstreams do not depend on the order of the routes"
+    );
+    // appProtocol h2c: both speak HTTP/2 to it and share one upstream.
+    for http_first in [true, false] {
+        let o = shared_service(Some("kubernetes.io/h2c"), http_first);
+        assert_eq!(o.config.upstreams.len(), 1);
+        assert_eq!(o.config.upstreams[0].protocol, UpstreamProtocol::Http2);
+    }
+}

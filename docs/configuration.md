@@ -61,7 +61,9 @@ written by `ferrum-controller` (contract: `docs/v0.3-kubernetes-design.md` secti
 GRPCRoute (when `GRPCRoute` is in `controller.supportedFeatures`) is lowered by the controller to an internal
 HTTPRoute keyed `<namespace>/grpcroute_<name>`; the `_` is not valid in a Kubernetes object name, so a user
 HTTPRoute can neither collide with a lowered key nor be mistaken for one (a copied `ferrum.io/lowered-from`
-annotation is ignored). Lowered routes force h2c to their backends.
+annotation is ignored). Lowered routes force h2c to their backends. Unless the Service port says
+`appProtocol: kubernetes.io/h2c`, the compiled upstream of a GRPCRoute backend is `<namespace>/<service>:<port>-h2c`,
+separate from the HTTP/1.1 upstream `<namespace>/<service>:<port>` of an HTTPRoute with the same backendRef.
 
 | Variable | Default | Purpose |
 |---|---|---|

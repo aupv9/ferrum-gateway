@@ -283,6 +283,8 @@ A weight of `0` receives no traffic. If every backend of a rule has weight `0`, 
 
 A `GRPCRoute` attaches to the same listeners as an HTTPRoute. Ferrum lowers it to the equivalent HTTP/2 route, and backends speak HTTP/2 without TLS (h2c) even when the Service has no `appProtocol`.
 
+An `HTTPRoute` and a `GRPCRoute` may use the same Service port. The HTTPRoute then reaches it over HTTP/1.1 and the GRPCRoute over HTTP/2, so the server must accept both on that port. With `appProtocol: kubernetes.io/h2c` both use HTTP/2. Without it the gRPC side is a separate upstream named `<namespace>/<service>:<port>-h2c` in metrics and logs, and counts separately towards a tenant's `maxUpstreams` and `maxEndpoints`.
+
 A `GRPCRoute` has no `timeouts`. gRPC clients send their own deadline (`grpc-timeout`), and server-streaming calls last as long as the client listens, so a platform GRPCRoute gets no end-to-end deadline; each idle gap is bounded by 5 minutes. A tenant's GRPCRoute keeps the 30-second default, within its timeout budget.
 
 ```yaml
