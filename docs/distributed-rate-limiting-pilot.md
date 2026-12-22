@@ -85,16 +85,16 @@ All on one shared 4-vCPU host, Redis over loopback ([RL-11](benchmarks/distribut
 | Pending findings | None open from RL-09 or RL-11. Observations O-1 (a 429 closes the client connection), O-2 and O-3 (metric reasons during fixture-refused connects show as `tls`) are documented in the runbook. |
 | Per-tenant isolation | **Pass**: case C, case F (delegated), tenant share and platform reserve (RL-03: tenant saturation leaves the reserve usable). |
 | Kubernetes run (blocks the multi-replica verdict if missing) | **Present**: RL-10 at `9628a17` and the RL-12 re-run at `1f610c7`. Single k3d cluster on the same host. |
-| CI | **Partly met** (P-1). At `1f610c7` the FR-19 lane ([run 50684493784](https://github.com/aupv9/ferrum-gateway/actions/runs/50684493784)) and the supply-chain workflow ([run 50684493737](https://github.com/aupv9/ferrum-gateway/actions/runs/50684493737)) are green on GitHub. `ci.yml` failed on every pushed commit from RL-01 to `1f610c7`: `fr19_backend_files_are_checked` rewrote a mode 0400 file, which only root can do, so it passed in the root sessions and failed on the runners. This is a defect of the test, not of the product; it is fixed after `1f610c7`, and the suite passes as a non-root user (939 / 0 / 12). |
+| CI | **Met** (P-1) at `2c0ce25`, the head of [PR #3](https://github.com/aupv9/ferrum-gateway/pull/3), merged to `main` as `dbb6dfe` with an identical tree: `ci.yml` on amd64 and arm64 ([run 50945535604](https://github.com/aupv9/ferrum-gateway/actions/runs/50945535604)), the FR-19 lane ([run 50945535517](https://github.com/aupv9/ferrum-gateway/actions/runs/50945535517)) and the supply-chain workflow ([run 50945535515](https://github.com/aupv9/ferrum-gateway/actions/runs/50945535515)) are green. `ci.yml` was red before that because of test defects, not product defects ([ACCEPTANCE 17.3](ACCEPTANCE.md#173-environment-incidents-not-product-defects)). |
 
 ## Pilot conditions
 
 Before pilot traffic:
 
-- **P-1. Run the CI lane on GitHub.** One green run of `.github/workflows/distributed-ratelimit.yml`
-  (fixture self-test and the A-E suite, twice) and of `ci.yml` and `supply-chain.yml` at the pilot
-  commit. The first and the last were green at `1f610c7`; `ci.yml` was red until the test fix
-  described under Operations, so check all three on the commit that is deployed.
+- **P-1. Run the CI lane on GitHub. Met at `2c0ce25`** (runs under Operations). One green run of
+  `.github/workflows/distributed-ratelimit.yml` (fixture self-test and the A-E suite, twice) and of
+  `ci.yml` and `supply-chain.yml` at the pilot commit. If the pilot deploys a later commit, check
+  the three workflows on that commit.
 - **P-2. Isolated canary.** Follow the runbook's
   [isolated canary procedure](book/src/operations/distributed-rate-limiting.md#isolated-canary-procedure):
   a dedicated Gateway (or gateway group) and realm, a dedicated ACL user, the alerts in place
