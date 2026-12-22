@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An HTTPRoute and a GRPCRoute that use the same Service port without `appProtocol` no longer share one upstream. The older route decided the protocol for both: either the HTTPRoute's requests were sent over cleartext HTTP/2 (an HTTP/1.1-only backend answered `502`) or the gRPC calls over HTTP/1.1. The HTTPRoute now uses HTTP/1.1 and the GRPCRoute gets its own HTTP/2 upstream, `<namespace>/<service>:<port>.h2c` (`.h2c` is also added in delegated mode). `appProtocol: kubernetes.io/h2c` still means one HTTP/2 upstream for both, and the configuration of other Gateways does not change. **Tenant budgets:** such a port now counts as two upstreams, with its endpoints counted twice, towards `maxUpstreams` and `maxEndpoints`; at the limit the newer route reads `TenantQuotaExceeded`. Raise the budget, or set `kubernetes.io/h2c` if the backend speaks HTTP/2 (F-049).
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
 

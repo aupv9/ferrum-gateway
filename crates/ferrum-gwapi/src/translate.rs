@@ -428,6 +428,7 @@ pub(crate) fn translate(
         });
     }
     emitted.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+    merge_unshared_grpc_upstreams(&mut emitted, &mut upstreams);
     let used: BTreeSet<&str> = emitted
         .iter()
         .flat_map(route_upstream_ids)
@@ -1452,6 +1453,50 @@ pub(crate) fn route_upstream_ids(route: &Route) -> impl Iterator<Item = &str> {
         .chain(route.mirrors.iter().map(|m| m.upstream.as_str()))
 }
 
+/// Suffix of the upstream a GRPCRoute gets for a Service port that does not declare
+/// `kubernetes.io/h2c`. Every other upstream id ends in the port number, so the two never collide;
+/// the characters are valid in a tenant-local id.
+const GRPC_UPSTREAM_SUFFIX: &str = ".h2c";
+
+/// A GRPCRoute's upstream only needs its own id next to an emitted HTTPRoute that uses the same
+/// Service port over HTTP/1.1 (F-049). Without one it takes the plain id.
+fn merge_unshared_grpc_upstreams(routes: &mut [Route], upstreams: &mut BTreeMap<String, Upstream>) {
+    let used: BTreeSet<&str> = routes.iter().flat_map(route_upstream_ids).collect();
+    let renames: BTreeMap<String, String> = used
+        .iter()
+        .filter_map(|id| {
+            let plain = id.strip_suffix(GRPC_UPSTREAM_SUFFIX)?;
+            (!used.contains(plain)).then(|| ((*id).to_owned(), plain.to_owned()))
+        })
+        .collect();
+    if renames.is_empty() {
+        return;
+    }
+    for (id, plain) in &renames {
+        if let Some(mut upstream) = upstreams.remove(id) {
+            upstream.id.clone_from(plain);
+            upstreams.insert(plain.clone(), upstream);
+        }
+    }
+    let rename = |id: &mut String| {
+        if let Some(plain) = renames.get(id) {
+            id.clone_from(plain);
+        }
+    };
+    for route in routes {
+        rename(&mut route.upstream);
+        route
+            .backends
+            .iter_mut()
+            .filter_map(|b| b.upstream.as_mut())
+            .for_each(rename);
+        route
+            .mirrors
+            .iter_mut()
+            .for_each(|m| rename(&mut m.upstream));
+    }
+}
+
 /// Gateway API `RequestMirror` to `RouteMirror`. `Ok(None)`: the target does not resolve (the
 /// reason is already in `resolved`) and the mirror is not configured.
 fn build_mirror(
@@ -1929,8 +1974,11 @@ fn resolve_backend(
             format!("Service {namespace}/{} has no port {port}", spec.name),
         );
     };
-    // gRPC is HTTP/2: a GRPCRoute backend speaks h2c even without `appProtocol`.
-    let mut protocol = if ctx.grpc_routes.contains(route) {
+    // gRPC is HTTP/2: a GRPCRoute backend speaks h2c even without `appProtocol`. An HTTPRoute to
+    // the same port still speaks HTTP/1.1, so the GRPCRoute gets an upstream of its own (F-049).
+    let is_grpc = ctx.grpc_routes.contains(route);
+    let mut id_suffix = if is_grpc { GRPC_UPSTREAM_SUFFIX } else { "" };
+    let mut protocol = if is_grpc {
         UpstreamProtocol::Http2
     } else {
         UpstreamProtocol::Http1
@@ -1938,7 +1986,11 @@ fn resolve_backend(
     let mut websocket = false;
     match service_port.app_protocol.as_deref() {
         None | Some("") | Some("http") => {}
-        Some("kubernetes.io/h2c") => protocol = UpstreamProtocol::Http2,
+        // The Service speaks HTTP/2 for every route kind: one shared upstream.
+        Some("kubernetes.io/h2c") => {
+            protocol = UpstreamProtocol::Http2;
+            id_suffix = "";
+        }
         Some("kubernetes.io/ws") => websocket = true,
         Some(other) => {
             return invalid(
@@ -1950,11 +2002,14 @@ fn resolve_backend(
     }
     let (id, tag) = if ctx.deleg.is_some() {
         // Delegated ids are tenant-local identifiers (`<ns>.<service>.<port>`: no `/`, a namespace
-        // has no dot and the port is the last segment, so the form is unambiguous) so that platform
-        // Grants and the tenancy rules can name them.
-        Delegation::upstream_identity(&svc_owner, &format!("{namespace}.{}.{port}", spec.name))
+        // has no dot and the port is the last segment before the gRPC suffix, so the form is
+        // unambiguous) so that platform Grants and the tenancy rules can name them.
+        Delegation::upstream_identity(
+            &svc_owner,
+            &format!("{namespace}.{}.{port}{id_suffix}", spec.name),
+        )
     } else {
-        (format!("{namespace}/{}:{port}", spec.name), None)
+        (format!("{namespace}/{}:{port}{id_suffix}", spec.name), None)
     };
     if !upstreams.contains_key(&id) {
         let view = ctx.view;

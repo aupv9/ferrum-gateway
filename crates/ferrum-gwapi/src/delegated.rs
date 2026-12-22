@@ -226,7 +226,8 @@ impl Delegation {
         {
             return Some("the platform tenant route budget is exhausted".to_owned());
         }
-        // Upstreams newly referenced by this route are charged to their owners.
+        // Upstreams newly referenced by this route are charged to their owners. A Service port used
+        // over HTTP/1.1 and by a GRPCRoute is two upstreams (F-049), as the data plane counts them.
         let mut fresh: BTreeSet<&str> = BTreeSet::new();
         for route in probe {
             for id in crate::translate::route_upstream_ids(route) {

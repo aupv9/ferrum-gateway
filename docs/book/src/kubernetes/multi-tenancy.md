@@ -97,6 +97,8 @@ The fields `tenants[].listeners`, `tokenFile` and `assetDir` belong to the stand
 
 In Kubernetes mode the controller enforces route, upstream and endpoint counts when it translates the Gateway, and the data plane enforces runtime budgets such as in-flight requests and the rate limit from the policy subset embedded in the configuration. Fields that only concern the standalone admin API, such as `maxWritesPerMinute`, do not apply to Kubernetes tenants.
 
+A Service port used by both an HTTPRoute and a GRPCRoute counts as two upstreams, and its endpoints count twice, unless the port declares `appProtocol: kubernetes.io/h2c` (see [GRPCRoute](routes.md#grpcroute)).
+
 The platform validates that the tenants' route budgets, added together, fit in the route pool, so one tenant cannot evict another's routes by growing.
 
 ### Destinations
