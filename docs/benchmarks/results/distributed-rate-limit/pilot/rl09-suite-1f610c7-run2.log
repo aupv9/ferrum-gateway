@@ -1,0 +1,346 @@
+CASE A: Shared budget across four processes (exact counts in < 1 s), balanced and skewed.
+  ok   a-p0 warm-up through 'warm'
+  ok   a-p0 warm-up through 'warm'
+  ok   a-p1 warm-up through 'warm'
+  ok   a-p1 warm-up through 'warm'
+  ok   a-p2 warm-up through 'warm'
+  ok   a-p2 warm-up through 'warm'
+  ok   a-p3 warm-up through 'warm'
+  ok   a-p3 warm-up through 'warm'
+  ok   the script was loaded during warm-up
+  ok   A balanced [8, 8, 8, 8]: zero errors
+  ok   A balanced [8, 8, 8, 8]: exactly 8 successful responses
+  ok   A balanced [8, 8, 8, 8]: exactly 24 HTTP 429
+  ok   A balanced [8, 8, 8, 8]: every 429 has Retry-After: 1
+  ok   A balanced [8, 8, 8, 8]: exactly 8 upstream hits
+  ok   A balanced [8, 8, 8, 8]: exactly 32 script executions at Redis
+  ok   A balanced [8, 8, 8, 8]: within the real-time bound and its lower bound
+  ok   A balanced [8, 8, 8, 8]: process metrics agree (allowed/denied)
+  ..   A balanced [8, 8, 8, 8]: 8 x 200, 24 x 429, 8 upstream hits, 32 executions in 33002 us of server time
+  ok   A skewed [20, 4, 4, 4]: zero errors
+  ok   A skewed [20, 4, 4, 4]: exactly 8 successful responses
+  ok   A skewed [20, 4, 4, 4]: exactly 24 HTTP 429
+  ok   A skewed [20, 4, 4, 4]: every 429 has Retry-After: 1
+  ok   A skewed [20, 4, 4, 4]: exactly 8 upstream hits
+  ok   A skewed [20, 4, 4, 4]: exactly 32 script executions at Redis
+  ok   A skewed [20, 4, 4, 4]: within the real-time bound and its lower bound
+  ok   A skewed [20, 4, 4, 4]: process metrics agree (allowed/denied)
+  ..   A skewed [20, 4, 4, 4]: 8 x 200, 24 x 429, 8 upstream hits, 32 executions in 40842 us of server time
+  ok   refill: a second process is admitted after one second
+  ok   refill: no errors
+  ok   refill: allows <= burst + floor(rate * elapsed) on server time
+PASS A
+CASE B: Ordering: zero store calls for early exits, exactly one per eligible primary request.
+  ok   warm-up through 'warm' (script loaded)
+  ok   B invalid JWT: status 401
+  ok   B invalid JWT: 0 store call(s)
+  ok   B invalid JWT: 0 upstream hit(s)
+  ok   B missing JWT: status 401
+  ok   B missing JWT: 0 store call(s)
+  ok   B missing JWT: 0 upstream hit(s)
+  ok   B expired JWT: status 401
+  ok   B expired JWT: 0 store call(s)
+  ok   B expired JWT: 0 upstream hit(s)
+  ok   B valid JWT: status 200
+  ok   B valid JWT: 1 store call(s)
+  ok   B valid JWT: 1 upstream hit(s)
+  ok   B pre-auth budget spent on a bad token: status 401
+  ok   B pre-auth budget spent on a bad token: 0 store call(s)
+  ok   B pre-auth denial: status 429
+  ok   B pre-auth denial: 0 store call(s)
+  ok   B pre-auth denial: 0 upstream hit(s)
+  ok   B local route limit admits: status 200
+  ok   B local route limit admits: 1 store call(s)
+  ok   B local route limit admits: 1 upstream hit(s)
+  ok   B local route denial (FR-13): status 429
+  ok   B local route denial (FR-13): 0 store call(s)
+  ok   B local route denial (FR-13): 0 upstream hit(s)
+  ok   B unmatched host: status 404
+  ok   B unmatched host: 0 store call(s)
+  ok   B malformed path (escaped slash): status 400
+  ok   B malformed path (escaped slash): 0 store call(s)
+  ok   B malformed path (bad escape): status 400
+  ok   B malformed path (bad escape): 0 store call(s)
+  ok   B oversized header: status 431
+  ok   B oversized header: 0 store call(s)
+  ok   B CORS preflight: status 204
+  ok   B CORS preflight: 0 store call(s)
+  ok   B CORS preflight: 0 upstream hit(s)
+  ok   B CORS actual request: status 200
+  ok   B CORS actual request: 1 store call(s)
+  ok   B CORS actual request: 1 upstream hit(s)
+  ok   B redirect answered locally: status 302
+  ok   B redirect answered locally: 0 store call(s)
+  ok   B success: status 200
+  ok   B success: 1 store call(s)
+  ok   B success: 1 upstream hit(s)
+  ok   B POST with a body: status 200
+  ok   B POST with a body: 1 store call(s)
+  ok   B POST with a body: 1 upstream hit(s)
+  ok   B unbound route: status 200
+  ok   B unbound route: 0 store call(s)
+  ok   B unbound route: 1 upstream hit(s)
+  ok   B retry with several upstream attempts: status 500
+  ok   B retry with several upstream attempts: 1 store call(s)
+  ok   B retry with several upstream attempts: 4 upstream hit(s)
+  ok   B mirrored request: status 200
+  ok   B mirrored request: 1 store call(s)
+  ok   B mirrored request: 1 upstream hit(s)
+  ok   B SSE stream (5 events over 0.4 s): status 200
+  ok   B SSE stream (5 events over 0.4 s): 1 store call(s)
+  ok   B SSE stream (5 events over 0.4 s): 1 upstream hit(s)
+  ok   B SSE: every event delivered
+  ok   B WebSocket upgrade and 5 frames: status 101
+  ok   B WebSocket upgrade and 5 frames: 1 store call(s)
+  ok   B WebSocket upgrade and 5 frames: 1 upstream hit(s)
+  ok   B WebSocket: five frames echoed after the upgrade
+  ok   B no late store calls (mirror copies, stream frames, retries)
+  ok   B access log: unbound route has no distributed fields
+  ok   B access log: bound route logs outcome allowed, reason none
+PASS B
+CASE C: Isolation by owner, kind, Gateway and realm; grants follow route ownership.
+  ok   C unmatched host answers 404
+  ok   C admin API writes/reads and unmatched traffic make no store call
+  ok   C warm-up
+  ok   C granted upstream reached through globex's route
+  ok   C the grant's owner upstream hit
+  ok   C a granted reference debits the route owner's bucket (globex), not acme's
+  ok   C acme: only 200/429
+  ok   C acme: burst 3 within the real-time bound and its lower bound
+  ok   C forged tenant headers still spend acme's (exhausted) bucket
+  ok   C globex (same policy id, other owner) unaffected by acme's exhaustion
+  ok   C platform (same policy id, platform owner) unaffected
+  ok   C globex state is generation 1
+  ok   C initech: first request one store call
+  ok   C initech: local tenant rate denial makes no store call
+  ok   C four owners with policy id 'orders' hold four distinct buckets
+  ok   C c-gw-a warm-up
+  ok   C c-gw-b warm-up
+  ok   C c-gw-a-realm2 warm-up
+  ok   C gateway gw-a exhausted (bound and lower bound)
+  ok   C same route and policy id on Gateway gw-b keeps its own budget
+  ok   C same Gateway, route and policy id in another realm keeps its own budget
+  ok   C three distinct keys (gateway, realm) hold state
+  ok   C a tenant-owned kind:route entry naming a composed route id (initech/app) is accepted by the platform PUT in delegated mode (design 2.3)
+PASS C
+CASE D: Failure and recovery through the fault shim (design section 5).
+  ok   D warm-up through the shim
+  ok   D healthy allow: status 200
+  ok   D healthy allow: counted as allowed/none
+  ok   D healthy allow: 1 upstream hit(s)
+  ok   D healthy allow: 1 script execution(s) at Redis
+  ok   D allow before denial: status 200
+  ok   D allow before denial: counted as allowed/none
+  ok   D allow before denial: 1 upstream hit(s)
+  ok   D allow before denial: 1 script execution(s) at Redis
+  ok   D definitive denial: status 429
+  ok   D definitive denial: Retry-After 1
+  ok   D definitive denial: counted as denied/none
+  ok   D definitive denial: 0 upstream hit(s)
+  ok   D definitive denial: 1 script execution(s) at Redis
+  ok   D reply after the check budget, closed: status 503
+  ok   D reply after the check budget, closed: Retry-After 1
+  ok   D reply after the check budget, closed: counted as failed_closed/timeout
+  ok   D reply after the check budget, closed: 0 upstream hit(s)
+  ok   D reply after the check budget, closed: 1 script execution(s) at Redis
+  ok   D reply after the check budget, closed: answered within 700 ms
+  ok   D reply after the check budget, open: status 200
+  ok   D reply after the check budget, open: counted as failed_open/timeout
+  ok   D reply after the check budget, open: 1 upstream hit(s)
+  ok   D reply after the check budget, open: 1 script execution(s) at Redis
+  ok   D reply after the check budget, open: answered within 700 ms
+  ok   D timeout: breaker closed again
+  ok   D reply after the route deadline: status 504
+  ok   D reply after the route deadline: counted as deadline/deadline
+  ok   D reply after the route deadline: 0 upstream hit(s)
+  ok   D reply after the route deadline: 1 script execution(s) at Redis
+  ok   D reply after the route deadline: answered within 600 ms
+  ok   D deadline: breaker closed again
+  ok   D reply lost after commit: status 503
+  ok   D reply lost after commit: Retry-After 1
+  ok   D reply lost after commit: counted as failed_closed/io
+  ok   D reply lost after commit: 0 upstream hit(s)
+  ok   D reply lost after commit: 1 script execution(s) at Redis
+  ok   D no replay after a lost reply
+  ok   D drop_after_commit: breaker closed again
+  ok   D connection lost before write: status 503
+  ok   D connection lost before write: Retry-After 1
+  ok   D connection lost before write: counted as failed_closed/io
+  ok   D connection lost before write: 0 upstream hit(s)
+  ok   D connection lost before write: 0 script execution(s) at Redis
+  ok   D drop_before_write: breaker closed again
+  ok   D malformed state 1: status 503
+  ok   D malformed state 1: Retry-After 1
+  ok   D malformed state 1: counted as failed_closed/malformed
+  ok   D malformed state 1: 0 upstream hit(s)
+  ok   D malformed state 1: 1 script execution(s) at Redis
+  ok   D malformed state 2: status 503
+  ok   D malformed state 2: Retry-After 1
+  ok   D malformed state 2: counted as failed_closed/malformed
+  ok   D malformed state 2: 0 upstream hit(s)
+  ok   D malformed state 2: 1 script execution(s) at Redis
+  ok   D malformed state 3: status 503
+  ok   D malformed state 3: Retry-After 1
+  ok   D malformed state 3: counted as failed_closed/malformed
+  ok   D malformed state 3: 0 upstream hit(s)
+  ok   D malformed state 3: 1 script execution(s) at Redis
+  ok   D malformed state 4: status 503
+  ok   D malformed state 4: Retry-After 1
+  ok   D malformed state 4: counted as failed_closed/malformed
+  ok   D malformed state 4: 0 upstream hit(s)
+  ok   D malformed state 4: 1 script execution(s) at Redis
+  ok   D malformed replies neither trip nor reset the breaker (4 > failures 3)
+  ok   D conflicting state 1: status 503
+  ok   D conflicting state 1: Retry-After 1
+  ok   D conflicting state 1: counted as failed_closed/conflict
+  ok   D conflicting state 1: 0 upstream hit(s)
+  ok   D conflicting state 1: 1 script execution(s) at Redis
+  ok   D conflicting state 2: status 503
+  ok   D conflicting state 2: Retry-After 1
+  ok   D conflicting state 2: counted as failed_closed/conflict
+  ok   D conflicting state 2: 0 upstream hit(s)
+  ok   D conflicting state 2: 1 script execution(s) at Redis
+  ok   D conflicting state 3: status 503
+  ok   D conflicting state 3: Retry-After 1
+  ok   D conflicting state 3: counted as failed_closed/conflict
+  ok   D conflicting state 3: 0 upstream hit(s)
+  ok   D conflicting state 3: 1 script execution(s) at Redis
+  ok   D conflicting state 4: status 503
+  ok   D conflicting state 4: Retry-After 1
+  ok   D conflicting state 4: counted as failed_closed/conflict
+  ok   D conflicting state 4: 0 upstream hit(s)
+  ok   D conflicting state 4: 1 script execution(s) at Redis
+  ok   D a conflict writes nothing
+  ok   D conflict replies neither trip nor reset the breaker
+  ok   D malformed/conflict: breaker closed again
+  ok   D ACL revoked (EVALSHA), closed: status 503
+  ok   D ACL revoked (EVALSHA), closed: Retry-After 1
+  ok   D ACL revoked (EVALSHA), closed: counted as failed_closed/auth
+  ok   D ACL revoked (EVALSHA), closed: 0 upstream hit(s)
+  ok   D ACL revoked (EVALSHA), closed: 0 script execution(s) at Redis
+  ok   D ACL revoked (EVALSHA), open: status 200
+  ok   D ACL revoked (EVALSHA), open: counted as failed_open/auth
+  ok   D ACL revoked (EVALSHA), open: 1 upstream hit(s)
+  ok   D ACL revoked (EVALSHA), open: 0 script execution(s) at Redis
+  ok   D ACL restore (EVALSHA): breaker closed again
+  ok   D ACL revoked inside the script (SET): status 503
+  ok   D ACL revoked inside the script (SET): Retry-After 1
+  ok   D ACL revoked inside the script (SET): counted as failed_closed/auth
+  ok   D ACL revoked inside the script (SET): 0 upstream hit(s)
+  ok   D ACL revoked inside the script (SET): 1 script execution(s) at Redis
+  ok   D a script refused at its write leaves no partial state
+  ok   D ACL restore (SET): breaker closed again
+  ok   D SIGHUP to a backend with a wrong CA applies
+  ok   D wrong CA, closed: status 503
+  ok   D wrong CA, closed: Retry-After 1
+  ok   D wrong CA, closed: counted as failed_closed/tls
+  ok   D wrong CA, closed: 0 upstream hit(s)
+  ok   D wrong CA, closed: 0 script execution(s) at Redis
+  ok   D wrong CA, open: status 200
+  ok   D wrong CA, open: counted as failed_open/tls
+  ok   D wrong CA, open: 1 upstream hit(s)
+  ok   D wrong CA, open: 0 script execution(s) at Redis
+  ok   D wrong CA: connects_total{result=tls} counted
+  ok   D SIGHUP back to the healthy backend (wrong CA)
+  ok   D wrong CA restore: breaker closed again
+  ok   D SIGHUP to a backend with a wrong password applies
+  ok   D wrong password, closed: status 503
+  ok   D wrong password, closed: Retry-After 1
+  ok   D wrong password, closed: counted as failed_closed/auth
+  ok   D wrong password, closed: 0 upstream hit(s)
+  ok   D wrong password, closed: 0 script execution(s) at Redis
+  ok   D wrong password, open: status 200
+  ok   D wrong password, open: counted as failed_open/auth
+  ok   D wrong password, open: 1 upstream hit(s)
+  ok   D wrong password, open: 0 script execution(s) at Redis
+  ok   D wrong password: connects_total{result=auth} counted
+  ok   D SIGHUP back to the healthy backend (wrong password)
+  ok   D wrong password restore: breaker closed again
+  ok   D SIGHUP to a backend that answers with a bad reply applies
+  ok   D bad reply shape, closed: status 503
+  ok   D bad reply shape, closed: Retry-After 1
+  ok   D bad reply shape, closed: counted as failed_closed/reply
+  ok   D bad reply shape, closed: 0 upstream hit(s)
+  ok   D bad reply shape, closed: 0 script execution(s) at Redis
+  ok   D SIGHUP back to the healthy backend (bad reply)
+  ok   D bad reply restore: breaker closed again
+  ok   D pool saturation: every check fails closed with 503 and Retry-After
+  ok   D pool saturation: checks beyond the ticket cap answer busy
+  ok   D pool saturation: connections gauge never above maxConnections
+  ok   D pool saturation: each command that reached Redis belongs to a distinct timed-out check (no replay); no closed request reached the upstream
+  ok   D saturation: breaker closed again
+  ok   D outage 1: the closed route fails closed with 503
+  ok   D outage 1: the breaker opens
+  ok   D outage 1: the open breaker answers 503 breaker_open with Retry-After >= 1 without trying Redis
+  ok   D outage 1: fail-open and unbound routes keep serving
+  ok   D outage 1: no command reached Redis, no closed request the upstream
+  ok   D outage 1: breaker closed again
+  ok   D outage 1: no connection or in-flight growth after recovery
+  ok   D outage 2: the closed route fails closed with 503
+  ok   D outage 2: the breaker opens
+  ok   D outage 2: the open breaker answers 503 breaker_open with Retry-After >= 1 without trying Redis
+  ok   D outage 2: fail-open and unbound routes keep serving
+  ok   D outage 2: no command reached Redis, no closed request the upstream
+  ok   D outage 2: breaker closed again
+  ok   D outage 2: no connection or in-flight growth after recovery
+  ok   D outage 3: the closed route fails closed with 503
+  ok   D outage 3: the breaker opens
+  ok   D outage 3: the open breaker answers 503 breaker_open with Retry-After >= 1 without trying Redis
+  ok   D outage 3: fail-open and unbound routes keep serving
+  ok   D outage 3: no command reached Redis, no closed request the upstream
+  ok   D outage 3: breaker closed again
+  ok   D outage 3: no connection or in-flight growth after recovery
+  ok   D connections gauge never above maxConnections
+  ok   D bounded shutdown
+PASS D
+CASE E: Revisions: reload, apply, restart, generation bump, guard, stale writer, roll forward.
+  ok   E warm-up
+  ok   E exhaust: only 200 or 429 (25 requests)
+  ok   E exhaust: a full bucket admits at least its burst
+  ok   E exhaust: allows 20 <= bound 20
+  ok   E SIGHUP with an unrelated change
+  ok   E the unrelated change serves
+  ok   E after SIGHUP: only 200 or 429 (5 requests)
+  ok   E unrelated SIGHUP reuses the running client (no new connection)
+  ok   E after SIGHUP: allows 20 <= bound 20
+  ok   E admin PUT with an unrelated change
+  ok   E the applied change serves
+  ok   E after admin apply: only 200 or 429 (5 requests)
+  ok   E after admin apply: allows 20 <= bound 20
+  ok   E the persisted revision serves after restart
+  ok   E after restart: only 200 or 429 (8 requests)
+  ok   E after restart: allows 20 <= bound 20
+  ok   E restart grants no new burst
+  ok   E admin PUT changing the rate without a generation bump is rejected (422)
+  ok   E SIGHUP changing the rate without a generation bump is rejected
+  ok   E the rejected candidates left the stored parameters alone
+  ok   E admin PUT rate 2 with generation 2 applies
+  ok   E after generation bump: only 200 or 429 (10 requests)
+  ok   E Redis adopted generation 2 (rate 2)
+  ok   E a generation bump grants no fresh burst
+  ok   E after generation bump: allows 20 <= bound 20
+  ok   E stale writer warm-up
+  ok   E stale writer (generation 1): only 200 or 429 (4 requests)
+  ok   E the stale writer cannot overwrite generation 2
+  ok   E the stale writer's decisions are counted as stale
+  ok   E stale writer: allows 23 <= bound 23
+  ok   E rollback with a lower generation is rejected (422)
+  ok   E admin rollback to a revision with the older generation is rejected
+  ok   E a candidate naming a missing route is rejected (422)
+  ok   E the prior snapshot keeps serving its policies
+  ok   E after rejected candidates: only 200 or 429 (3 requests)
+  ok   E after rejected candidates the bucket still refills (lower bound)
+  ok   E after rejected candidates: allows 25 <= bound 25
+  ok   E roll forward: rate 1 with generation 3 applies
+  ok   E after roll forward: only 200 or 429 (2 requests)
+  ok   E Redis adopted generation 3 (rate 1)
+  ok   E after roll forward: allows 25 <= bound 25
+  ok   E interrupted: at most one store call each
+  ok   E interrupted: no in-flight check or connection leaked
+  ok   E after interrupted requests: only 200 or 429 (2 requests)
+  ok   E after interrupted requests the bucket refills (lower bound)
+  ok   E after interrupted requests: allows 27 <= bound 27
+PASS E
+PASS no credential or Redis key in output, evidence or gateway logs
+evidence: <scratch>/RL-12/rl09-head/run2.json
+ALL DISTRIBUTED RATE LIMIT CASES PASSED (5)

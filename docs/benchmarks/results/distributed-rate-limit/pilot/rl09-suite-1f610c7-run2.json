@@ -1,0 +1,2274 @@
+{
+ "binary": "/home/user/ferrum-gateway/target/debug/ferrum",
+ "cases": {
+  "A": {
+   "inconclusive": 0,
+   "perProcess": {
+    "a-p0": [
+     {
+      "ms": 13.6,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 7.1,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 3.8,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 6.9,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 5.8,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 3.9,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 12.8,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 7.2,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 30.0,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 31.0,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 31.9,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 24.9,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 27.6,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 16.1,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 27.7,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 24.6,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 21.5,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 15.7,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 16.2,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 23.8,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 24.5,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 25.1,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 25.7,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 26.8,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 27.0,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 27.7,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 15.3,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 16.2,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     }
+    ],
+    "a-p1": [
+     {
+      "ms": 8.9,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 9.5,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 12.3,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 11.0,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 12.3,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 12.6,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 7.0,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 9.4,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 16.9,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 18.7,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 6.4,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 14.4,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 3.0,
+      "path": "/a1",
+      "status": 200
+     }
+    ],
+    "a-p2": [
+     {
+      "ms": 9.9,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 15.3,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 13.4,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 14.5,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 14.5,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 6.1,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 14.0,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 13.4,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 15.5,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 5.6,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 14.2,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 13.1,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.5,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     }
+    ],
+    "a-p3": [
+     {
+      "ms": 9.6,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 10.5,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 8.3,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 10.7,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 12.7,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 4.8,
+      "path": "/a1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 14.7,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 17.9,
+      "path": "/a1",
+      "status": 200
+     },
+     {
+      "ms": 20.6,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 7.7,
+      "path": "/s1",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 15.5,
+      "path": "/s1",
+      "status": 200
+     },
+     {
+      "ms": 17.0,
+      "path": "/s1",
+      "status": 200
+     }
+    ]
+   },
+   "processes": [
+    {
+     "name": "a-p0",
+     "pid": 4302
+    },
+    {
+     "name": "a-p1",
+     "pid": 4312
+    },
+    {
+     "name": "a-p2",
+     "pid": 4323
+    },
+    {
+     "name": "a-p3",
+     "pid": 4333
+    }
+   ],
+   "realm": "fx-17e607f06696",
+   "refill": {
+    "allowsTotal": 9,
+    "bound": 9,
+    "elapsedUs": 1110890,
+    "first": {
+     "ms": 3.0,
+     "status": 200
+    },
+    "process": "a-p1",
+    "second": {
+     "ms": 1.5,
+     "retryAfter": "1",
+     "status": 429
+    }
+   },
+   "result": "pass",
+   "seconds": 2.41,
+   "startedAt": 1797804364.0643349,
+   "wave_balanced": [
+    {
+     "allowed": 8,
+     "attempt": 1,
+     "attempts": 32,
+     "bound": 8,
+     "denied": 24,
+     "elapsedUs": 33002,
+     "errors": [],
+     "evalshaExecutions": 32,
+     "identity": "a1",
+     "perProcess": [
+      {
+       "allowedMetric": 5.0,
+       "attempts": 8,
+       "deniedMetric": 3.0,
+       "process": "a-p0",
+       "statuses": {
+        "200": 5,
+        "429": 3
+       }
+      },
+      {
+       "allowedMetric": 0.0,
+       "attempts": 8,
+       "deniedMetric": 8.0,
+       "process": "a-p1",
+       "statuses": {
+        "429": 8
+       }
+      },
+      {
+       "allowedMetric": 1.0,
+       "attempts": 8,
+       "deniedMetric": 7.0,
+       "process": "a-p2",
+       "statuses": {
+        "200": 1,
+        "429": 7
+       }
+      },
+      {
+       "allowedMetric": 2.0,
+       "attempts": 8,
+       "deniedMetric": 6.0,
+       "process": "a-p3",
+       "statuses": {
+        "200": 2,
+        "429": 6
+       }
+      }
+     ],
+     "result": "pass",
+     "retryAfter": [
+      "1"
+     ],
+     "serverEndUs": 1797804365022056,
+     "serverStartUs": 1797804364989054,
+     "split": [
+      8,
+      8,
+      8,
+      8
+     ],
+     "upstreamHits": 8
+    }
+   ],
+   "wave_skewed": [
+    {
+     "allowed": 8,
+     "attempt": 1,
+     "attempts": 32,
+     "bound": 8,
+     "denied": 24,
+     "elapsedUs": 40842,
+     "errors": [],
+     "evalshaExecutions": 32,
+     "identity": "s1",
+     "perProcess": [
+      {
+       "allowedMetric": 0.0,
+       "attempts": 20,
+       "deniedMetric": 20.0,
+       "process": "a-p0",
+       "statuses": {
+        "429": 20
+       }
+      },
+      {
+       "allowedMetric": 3.0,
+       "attempts": 4,
+       "deniedMetric": 1.0,
+       "process": "a-p1",
+       "statuses": {
+        "200": 3,
+        "429": 1
+       }
+      },
+      {
+       "allowedMetric": 2.0,
+       "attempts": 4,
+       "deniedMetric": 2.0,
+       "process": "a-p2",
+       "statuses": {
+        "200": 2,
+        "429": 2
+       }
+      },
+      {
+       "allowedMetric": 3.0,
+       "attempts": 4,
+       "deniedMetric": 1.0,
+       "process": "a-p3",
+       "statuses": {
+        "200": 3,
+        "429": 1
+       }
+      }
+     ],
+     "result": "pass",
+     "retryAfter": [
+      "1"
+     ],
+     "serverEndUs": 1797804365077204,
+     "serverStartUs": 1797804365036362,
+     "split": [
+      20,
+      4,
+      4,
+      4
+     ],
+     "upstreamHits": 8
+    }
+   ]
+  },
+  "B": {
+   "notRun": [
+    {
+     "reason": "no HTTP/2 client or server in the Python standard library; one debit per call is covered by RL-05's counting-fake tests",
+     "step": "gRPC streaming"
+    },
+    {
+     "reason": "cannot be timed from outside the process; RL-05 unit tests",
+     "step": "route deadline elapsed before the check"
+    }
+   ],
+   "perProcess": {
+    "b-p0": [
+     {
+      "ms": 17.6,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 1.4,
+      "path": "/jwt",
+      "status": 401
+     },
+     {
+      "ms": 0.9,
+      "path": "/jwt",
+      "status": 401
+     },
+     {
+      "ms": 1.2,
+      "path": "/jwt",
+      "status": 401
+     },
+     {
+      "ms": 3.1,
+      "path": "/jwt",
+      "status": 200
+     },
+     {
+      "ms": 0.7,
+      "path": "/preauth",
+      "status": 401
+     },
+     {
+      "ms": 1.0,
+      "path": "/preauth",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.4,
+      "path": "/local",
+      "status": 200
+     },
+     {
+      "ms": 0.8,
+      "path": "/local",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 0.9,
+      "path": "/ok",
+      "status": 404
+     },
+     {
+      "ms": 0.6,
+      "path": "/ok/a%2Fb",
+      "status": 400
+     },
+     {
+      "ms": 0.9,
+      "path": "/ok/%zz",
+      "status": 400
+     },
+     {
+      "ms": 2.3,
+      "path": "/ok",
+      "status": 431
+     },
+     {
+      "ms": 1.1,
+      "path": "/cors",
+      "status": 204
+     },
+     {
+      "ms": 2.6,
+      "path": "/cors",
+      "status": 200
+     },
+     {
+      "ms": 0.9,
+      "path": "/redirect/x",
+      "status": 302
+     },
+     {
+      "ms": 2.3,
+      "path": "/ok",
+      "status": 200
+     },
+     {
+      "ms": 2.6,
+      "path": "/post",
+      "status": 200
+     },
+     {
+      "ms": 2.1,
+      "path": "/free",
+      "status": 200
+     },
+     {
+      "ms": 7.0,
+      "path": "/retry/fail",
+      "status": 500
+     },
+     {
+      "ms": 3.2,
+      "path": "/mirror/x",
+      "status": 200
+     },
+     {
+      "ms": 403.2,
+      "path": "/sse",
+      "status": 200
+     }
+    ]
+   },
+   "result": "pass",
+   "seconds": 2.58,
+   "shutdownSeconds": 0.015,
+   "startedAt": 1797804366.4694448,
+   "steps": [
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 1.4,
+     "status": 401,
+     "step": "invalid JWT",
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.9,
+     "status": 401,
+     "step": "missing JWT",
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 1.2,
+     "status": 401,
+     "step": "expired JWT",
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 3.1,
+     "status": 200,
+     "step": "valid JWT",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.7,
+     "status": 401,
+     "step": "pre-auth budget spent on a bad token"
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 1.0,
+     "retryAfter": "1",
+     "status": 429,
+     "step": "pre-auth denial",
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 2.4,
+     "status": 200,
+     "step": "local route limit admits",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.8,
+     "retryAfter": "1",
+     "status": 429,
+     "step": "local route denial (FR-13)",
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.9,
+     "status": 404,
+     "step": "unmatched host"
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.6,
+     "status": 400,
+     "step": "malformed path (escaped slash)"
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.9,
+     "status": 400,
+     "step": "malformed path (bad escape)"
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 2.3,
+     "status": 431,
+     "step": "oversized header"
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 1.1,
+     "status": 204,
+     "step": "CORS preflight",
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 2.6,
+     "status": 200,
+     "step": "CORS actual request",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 0.9,
+     "status": 302,
+     "step": "redirect answered locally"
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 2.3,
+     "status": 200,
+     "step": "success",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 2.6,
+     "status": 200,
+     "step": "POST with a body",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 0,
+     "expectedCalls": 0,
+     "ms": 2.1,
+     "status": 200,
+     "step": "unbound route",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 7.0,
+     "status": 500,
+     "step": "retry with several upstream attempts",
+     "upstreamHits": 4
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 3.2,
+     "status": 200,
+     "step": "mirrored request",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 403.2,
+     "status": 200,
+     "step": "SSE stream (5 events over 0.4 s)",
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "expectedCalls": 1,
+     "ms": 508.2,
+     "status": 101,
+     "step": "WebSocket upgrade and 5 frames",
+     "upstreamHits": 1
+    }
+   ]
+  },
+  "C": {
+   "gateways": {
+    "c-gw-a-realm2": {
+     "200": 3
+    },
+    "c-gw-b": {
+     "200": 3
+    },
+    "elapsedUs": 24172,
+    "gw-a": {
+     "200": 3,
+     "429": 2
+    }
+   },
+   "perProcess": {
+    "c-gw-a": [
+     {
+      "ms": 11.0,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 4.7,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 3.0,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 1.6,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 1.2,
+      "path": "/orders",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/orders",
+      "retryAfter": "1",
+      "status": 429
+     }
+    ],
+    "c-gw-a-realm2": [
+     {
+      "ms": 9.6,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 2.6,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 1.7,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 1.9,
+      "path": "/orders",
+      "status": 200
+     }
+    ],
+    "c-gw-b": [
+     {
+      "ms": 9.9,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 2.4,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 1.9,
+      "path": "/orders",
+      "status": 200
+     },
+     {
+      "ms": 1.6,
+      "path": "/orders",
+      "status": 200
+     }
+    ],
+    "c-tenancy": [
+     {
+      "ms": 1.2,
+      "path": "/app",
+      "status": 404
+     },
+     {
+      "ms": 5.3,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 3.5,
+      "path": "/borrowed",
+      "status": 200
+     },
+     {
+      "ms": 2.2,
+      "path": "/app",
+      "status": 200
+     },
+     {
+      "ms": 2.1,
+      "path": "/app",
+      "status": 200
+     },
+     {
+      "ms": 1.9,
+      "path": "/app",
+      "status": 200
+     },
+     {
+      "ms": 1.3,
+      "path": "/app",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/app",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.2,
+      "path": "/app",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.2,
+      "path": "/app",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/app",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.7,
+      "path": "/app",
+      "status": 200
+     },
+     {
+      "ms": 1.8,
+      "path": "/app",
+      "status": 200
+     },
+     {
+      "ms": 1.9,
+      "path": "/plat",
+      "status": 200
+     },
+     {
+      "ms": 1.9,
+      "path": "/plat",
+      "status": 200
+     },
+     {
+      "ms": 1.8,
+      "path": "/plat",
+      "status": 200
+     },
+     {
+      "ms": 2.2,
+      "path": "/app",
+      "status": 200
+     },
+     {
+      "ms": 0.7,
+      "path": "/app",
+      "retryAfter": "1",
+      "status": 429
+     }
+    ]
+   },
+   "result": "pass",
+   "seconds": 3.09,
+   "startedAt": 1797804369.0471292,
+   "tenancy": {
+    "acme": {
+     "200": 3,
+     "429": 5
+    },
+    "elapsedUs": 12665,
+    "globex": {
+     "200": 2
+    },
+    "initech": [
+     {
+      "ms": 2.2,
+      "status": 200
+     },
+     {
+      "ms": 0.7,
+      "retryAfter": "1",
+      "status": 429
+     }
+    ],
+    "platform": {
+     "200": 3
+    }
+   },
+   "tenantRouteEntry": {
+    "field": null,
+    "status": 200
+   }
+  },
+  "D": {
+   "notRun": [
+    {
+     "reason": "the fixture keeps one Redis per run; the shim outage stands in (no state is persisted, so a restart only adds key loss)",
+     "step": "stop and restart redis-server"
+    }
+   ],
+   "outageCycles": [
+    {
+     "attempts": [
+      {
+       "ms": 3.1,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 1.3,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 0.8,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 0.7,
+       "retryAfter": "1",
+       "status": 503
+      }
+     ],
+     "breakerOpenCounted": 38.0,
+     "connections": 1.0,
+     "cycle": 1,
+     "inFlight": 0.0,
+     "recoverySeconds": 1.045,
+     "sinceRestoreSeconds": 1.047
+    },
+    {
+     "attempts": [
+      {
+       "ms": 2.3,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 0.9,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 0.9,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 0.6,
+       "retryAfter": "1",
+       "status": 503
+      }
+     ],
+     "breakerOpenCounted": 59.0,
+     "connections": 1.0,
+     "cycle": 2,
+     "inFlight": 0.0,
+     "recoverySeconds": 1.04,
+     "sinceRestoreSeconds": 1.042
+    },
+    {
+     "attempts": [
+      {
+       "ms": 2.4,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 1.3,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 1.2,
+       "retryAfter": "1",
+       "status": 503
+      },
+      {
+       "ms": 0.8,
+       "retryAfter": "1",
+       "status": 503
+      }
+     ],
+     "breakerOpenCounted": 79.0,
+     "connections": 1.0,
+     "cycle": 3,
+     "inFlight": 0.0,
+     "recoverySeconds": 0.999,
+     "sinceRestoreSeconds": 1.001
+    }
+   ],
+   "perProcess": {
+    "d-p0": [
+     {
+      "ms": 18.9,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 3.9,
+      "path": "/closed",
+      "status": 200
+     },
+     {
+      "ms": 3.5,
+      "path": "/deny",
+      "status": 200
+     },
+     {
+      "ms": 2.4,
+      "path": "/deny",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 302.6,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 307.3,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 122.9,
+      "path": "/tight",
+      "status": 504
+     },
+     {
+      "ms": 2.0,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.0,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.1,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.9,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.1,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.4,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.1,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.3,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 4.7,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.7,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.2,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 5.7,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 1.9,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 4.9,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.2,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 5.6,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.7,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 46.3,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 3.1,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.3,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 0.8,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 0.7,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.7,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 2.2,
+      "path": "/free",
+      "status": 200
+     },
+     {
+      "ms": 2.3,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 0.9,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 0.9,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 0.6,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.8,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 1.3,
+      "path": "/free",
+      "status": 200
+     },
+     {
+      "ms": 2.4,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.3,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 1.2,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 0.8,
+      "path": "/closed",
+      "retryAfter": "1",
+      "status": 503
+     },
+     {
+      "ms": 2.0,
+      "path": "/open",
+      "status": 200
+     },
+     {
+      "ms": 1.7,
+      "path": "/free",
+      "status": 200
+     }
+    ]
+   },
+   "recoverySeconds": {
+    "acl_evalsha": 0.007,
+    "acl_set": 0.007,
+    "bad_reply": 0.007,
+    "deadline": 0.009,
+    "drop_after_commit": 0.01,
+    "drop_before_write": 0.008,
+    "saturation": 0.895,
+    "state": 0.004,
+    "timeout": 0.008,
+    "wrong CA": 0.006,
+    "wrong password": 0.006
+   },
+   "result": "pass",
+   "rows": [
+    {
+     "calls": 1,
+     "case": "healthy allow",
+     "metric": "allowed/none",
+     "metricDelta": 1.0,
+     "ms": 3.9,
+     "status": 200,
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "case": "allow before denial",
+     "metric": "allowed/none",
+     "metricDelta": 1.0,
+     "ms": 3.5,
+     "status": 200,
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "case": "definitive denial",
+     "metric": "denied/none",
+     "metricDelta": 1.0,
+     "ms": 2.4,
+     "retryAfter": "1",
+     "status": 429,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "reply after the check budget, closed",
+     "metric": "failed_closed/timeout",
+     "metricDelta": 1.0,
+     "ms": 302.6,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "reply after the check budget, open",
+     "metric": "failed_open/timeout",
+     "metricDelta": 1.0,
+     "ms": 307.3,
+     "status": 200,
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "case": "reply after the route deadline",
+     "metric": "deadline/deadline",
+     "metricDelta": 1.0,
+     "ms": 122.9,
+     "status": 504,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "reply lost after commit",
+     "metric": "failed_closed/io",
+     "metricDelta": 1.0,
+     "ms": 2.0,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "case": "connection lost before write",
+     "metric": "failed_closed/io",
+     "metricDelta": 1.0,
+     "ms": 2.0,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "malformed state 1",
+     "metric": "failed_closed/malformed",
+     "metricDelta": 1.0,
+     "ms": 2.1,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "malformed state 2",
+     "metric": "failed_closed/malformed",
+     "metricDelta": 1.0,
+     "ms": 1.9,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "malformed state 3",
+     "metric": "failed_closed/malformed",
+     "metricDelta": 1.0,
+     "ms": 2.1,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "malformed state 4",
+     "metric": "failed_closed/malformed",
+     "metricDelta": 1.0,
+     "ms": 2.4,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "conflicting state 1",
+     "metric": "failed_closed/conflict",
+     "metricDelta": 1.0,
+     "ms": 2.1,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "conflicting state 2",
+     "metric": "failed_closed/conflict",
+     "metricDelta": 1.0,
+     "ms": 2.3,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "conflicting state 3",
+     "metric": "failed_closed/conflict",
+     "metricDelta": 1.0,
+     "ms": 4.7,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 1,
+     "case": "conflicting state 4",
+     "metric": "failed_closed/conflict",
+     "metricDelta": 1.0,
+     "ms": 1.7,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "case": "ACL revoked (EVALSHA), closed",
+     "metric": "failed_closed/auth",
+     "metricDelta": 1.0,
+     "ms": 2.2,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "case": "ACL revoked (EVALSHA), open",
+     "metric": "failed_open/auth",
+     "metricDelta": 1.0,
+     "ms": 5.7,
+     "status": 200,
+     "upstreamHits": 1
+    },
+    {
+     "calls": 1,
+     "case": "ACL revoked inside the script (SET)",
+     "metric": "failed_closed/auth",
+     "metricDelta": 1.0,
+     "ms": 1.9,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "case": "wrong CA, closed",
+     "metric": "failed_closed/tls",
+     "metricDelta": 1.0,
+     "ms": 4.9,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "case": "wrong CA, open",
+     "metric": "failed_open/tls",
+     "metricDelta": 1.0,
+     "ms": 2.2,
+     "status": 200,
+     "upstreamHits": 1
+    },
+    {
+     "calls": 0,
+     "case": "wrong password, closed",
+     "metric": "failed_closed/auth",
+     "metricDelta": 1.0,
+     "ms": 5.6,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    },
+    {
+     "calls": 0,
+     "case": "wrong password, open",
+     "metric": "failed_open/auth",
+     "metricDelta": 1.0,
+     "ms": 2.7,
+     "status": 200,
+     "upstreamHits": 1
+    },
+    {
+     "calls": 0,
+     "case": "bad reply shape, closed",
+     "metric": "failed_closed/reply",
+     "metricDelta": 1.0,
+     "ms": 46.3,
+     "retryAfter": "1",
+     "status": 503,
+     "upstreamHits": 0
+    }
+   ],
+   "saturation": {
+    "breakerOpen": 0.0,
+    "busy": 24.0,
+    "executions": 6,
+    "peakConnections": 2.0,
+    "requests": 90,
+    "statuses": {
+     "503": 90
+    },
+    "timeout": 66.0,
+    "upstreamHits": 0
+   },
+   "seconds": 8.49,
+   "shimStats": {
+    "armed_after_commit": 1,
+    "commands": 66,
+    "connections": 25,
+    "delayed": 9,
+    "discarded_requests": 0,
+    "dropped_after_commit": 1,
+    "dropped_before_write": 1,
+    "endpoint": "127.0.0.1:41543",
+    "forwarded_commands": 65,
+    "index": 0,
+    "open": 1,
+    "outage": false,
+    "port": 41543,
+    "refused": 3,
+    "upstream_failed": 0
+   },
+   "shutdownSeconds": 0.008,
+   "startedAt": 1797804372.132998
+  },
+  "E": {
+   "allowsTotal": 27,
+   "interrupted": {
+    "allowed": 0.0,
+    "cancelled": 0.0,
+    "connections": 1.0,
+    "executions": 20,
+    "inFlight": 0.0,
+    "requests": 20,
+    "upstreamHits": 0
+   },
+   "perProcess": {
+    "e-p1": [
+     {
+      "ms": 20.4,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 3.7,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.7,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.3,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 5.0,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.1,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.8,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 4.3,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 4.4,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 5.0,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 5.8,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 5.4,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 4.2,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 4.5,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.5,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.4,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.6,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 2.4,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 2.2,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 1.7,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.3,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 1.6,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.3,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.4,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.9,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.7,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.5,
+      "path": "/extra1",
+      "status": 200
+     },
+     {
+      "ms": 1.5,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.3,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 0.9,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 0.9,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.8,
+      "path": "/extra2",
+      "status": 200
+     },
+     {
+      "ms": 1.1,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.1,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.2,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 9.5,
+      "path": "/extra2",
+      "status": 200
+     },
+     {
+      "ms": 8.4,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.5,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.6,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.8,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.6,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 3.7,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.8,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.5,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 2.3,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.7,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.8,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.6,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.3,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.5,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.0,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.6,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.1,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.4,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 3.6,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 2.2,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 1.1,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.7,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.6,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 1.4,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     },
+     {
+      "ms": 4.6,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 2.6,
+      "path": "/rev",
+      "status": 200
+     }
+    ],
+    "e-p2-stale": [
+     {
+      "ms": 15.9,
+      "path": "/warm",
+      "status": 200
+     },
+     {
+      "ms": 5.0,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 3.2,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 2.7,
+      "path": "/rev",
+      "status": 200
+     },
+     {
+      "ms": 1.5,
+      "path": "/rev",
+      "retryAfter": "1",
+      "status": 429
+     }
+    ]
+   },
+   "phases": [
+    {
+     "allowed": 20,
+     "attempts": 25,
+     "phase": "exhaust",
+     "process": "e-p1",
+     "serverUs": 1797804381143961,
+     "state": {
+      "burst": 20,
+      "generation": 1,
+      "microTokens": 74119,
+      "rate": 1
+     }
+    },
+    {
+     "allowed": 0,
+     "attempts": 5,
+     "phase": "after SIGHUP",
+     "process": "e-p1",
+     "serverUs": 1797804381212341,
+     "state": {
+      "burst": 20,
+      "generation": 1,
+      "microTokens": 74119,
+      "rate": 1
+     }
+    },
+    {
+     "allowed": 0,
+     "attempts": 5,
+     "phase": "after admin apply",
+     "process": "e-p1",
+     "serverUs": 1797804381242957,
+     "state": {
+      "burst": 20,
+      "generation": 1,
+      "microTokens": 74119,
+      "rate": 1
+     }
+    },
+    {
+     "allowed": 0,
+     "attempts": 8,
+     "phase": "after restart",
+     "process": "e-p1",
+     "serverUs": 1797804381499150,
+     "state": {
+      "burst": 20,
+      "generation": 1,
+      "microTokens": 74119,
+      "rate": 1
+     }
+    },
+    {
+     "allowed": 0,
+     "attempts": 10,
+     "phase": "after generation bump",
+     "process": "e-p1",
+     "serverUs": 1797804381596406,
+     "state": {
+      "burst": 20,
+      "generation": 2,
+      "microTokens": 524352,
+      "rate": 2
+     }
+    },
+    {
+     "allowed": 3,
+     "attempts": 4,
+     "phase": "stale writer (generation 1)",
+     "process": "e-p2-stale",
+     "serverUs": 1797804382931164,
+     "state": {
+      "burst": 20,
+      "generation": 2,
+      "microTokens": 216428,
+      "rate": 2
+     }
+    },
+    {
+     "allowed": 2,
+     "attempts": 3,
+     "phase": "after rejected candidates",
+     "process": "e-p1",
+     "serverUs": 1797804384066294,
+     "state": {
+      "burst": 20,
+      "generation": 2,
+      "microTokens": 487686,
+      "rate": 2
+     }
+    },
+    {
+     "allowed": 0,
+     "attempts": 2,
+     "phase": "after roll forward",
+     "process": "e-p1",
+     "serverUs": 1797804384085036,
+     "state": {
+      "burst": 20,
+      "generation": 3,
+      "microTokens": 522526,
+      "rate": 1
+     }
+    },
+    {
+     "allowed": 2,
+     "attempts": 2,
+     "phase": "after interrupted requests",
+     "process": "e-p1",
+     "serverUs": 1797804386198221,
+     "state": {
+      "burst": 20,
+      "generation": 3,
+      "microTokens": 638280,
+      "rate": 1
+     }
+    }
+   ],
+   "result": "pass",
+   "rollbackStatus": 422,
+   "seconds": 5.81,
+   "serverElapsedUs": 5143037,
+   "shutdownSeconds": {
+    "e-p1": 0.017,
+    "e-p2-stale": 0.016
+   },
+   "startedAt": 1797804380.6241655
+  }
+ },
+ "finishedAt": 1797804386.4349747,
+ "gatewayLogs": "removed",
+ "python": "3.13.18",
+ "redisVersion": "7.0.15",
+ "revision": "1f610c7316ea94238288c34453be682f7acae2d7",
+ "schema": "ferrum-rl09-evidence/1",
+ "startedAt": 1797804364.0643,
+ "summary": {
+  "executed": 5,
+  "failed": 0,
+  "inconclusiveWaves": 0,
+  "passed": 5
+ }
+}

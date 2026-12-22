@@ -107,6 +107,9 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         ..Extras::default()
     };
     let Some(admin) = config.admin.clone() else {
+        // Nothing is composed: the file is the served configuration, so no reference is
+        // deferred to a composition (FR-19, design section 2.3).
+        ferrum_config::validate_distributed(&config).map_err(|e| e.to_string())?;
         return Ok(Prepared {
             config,
             assets,
@@ -192,6 +195,10 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
         );
         let recovered = (*view.config).clone();
         let assets = collect_assets(&recovered)
+            .map_err(|e| format!("recovered configuration is not servable: {e}"))?;
+        // FR-19: the same capability check as `ferrum check` and every apply path; the data plane
+        // then reads the backend files and starts the client when it compiles this revision.
+        ferrum_proxy::check_distributed(&recovered)
             .map_err(|e| format!("recovered configuration is not servable: {e}"))?;
         service.remember_assets(view.revision, assets.clone());
         (recovered, assets)

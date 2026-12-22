@@ -583,7 +583,7 @@ fn validate_otel(otel: &OtelConfig, base: &str) -> Result<()> {
     range(otel.timeout_ms, 1, 60_000, &format!("{base}.timeoutMs"))
 }
 
-fn range(value: u64, min: u64, max: u64, field: &str) -> Result<()> {
+pub(crate) fn range(value: u64, min: u64, max: u64, field: &str) -> Result<()> {
     if (min..=max).contains(&value) {
         Ok(())
     } else {
@@ -591,7 +591,7 @@ fn range(value: u64, min: u64, max: u64, field: &str) -> Result<()> {
     }
 }
 
-fn validate_path(path: &Path, field: &str) -> Result<()> {
+pub(crate) fn validate_path(path: &Path, field: &str) -> Result<()> {
     if path.as_os_str().is_empty() || path.as_os_str().len() > 4096 {
         return err(field, "expected a non-empty file path");
     }
@@ -657,8 +657,9 @@ fn check_port(port: Option<&str>, absent_ok: bool, field: &str) -> Result<()> {
 }
 
 /// Check the files referenced by the v0.2 sections: JWKS files, HMAC secrets, admin token and
-/// mTLS material. Separate from [`crate::validate`] so a config can be linted without secrets;
-/// call it before serving or applying a config. Errors never echo file contents.
+/// mTLS material, plus the FR-19 `rateLimitBackend` CA and credential files. Separate from
+/// [`crate::validate`] so a config can be linted without secrets; call it before serving or
+/// applying a config. Errors never echo file contents.
 pub fn validate_assets(config: &Config) -> Result<()> {
     for (index, route) in config.routes.iter().enumerate() {
         let Some(jwt) = route.auth.as_ref().and_then(|a| a.jwt.as_ref()) else {
@@ -692,6 +693,9 @@ pub fn validate_assets(config: &Config) -> Result<()> {
         {
             return err("admin.persistenceDir", "expected a directory");
         }
+    }
+    if let Some(backend) = &config.rate_limit_backend {
+        crate::read_backend_files(backend)?;
     }
     crate::tenancy::validate_tenancy_assets(config)
 }

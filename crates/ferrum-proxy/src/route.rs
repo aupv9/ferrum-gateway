@@ -10,7 +10,10 @@ use std::{
 
 use ferrum_model::{PathModifier, RedirectScheme, Route, RouteRedirect, RouteRewrite};
 
-use crate::{SetupError, cors::Cors, mirror::MirrorRuntime, policy::Rules, tenant::TenantRuntime};
+use crate::{
+    SetupError, cors::Cors, distributed::DistributedBinding, mirror::MirrorRuntime, policy::Rules,
+    tenant::TenantRuntime,
+};
 
 /// Upper bound for the precomputed schedule length; larger weight sums are scaled down.
 const MAX_SCHEDULE: u64 = 4096;
@@ -41,12 +44,17 @@ pub(crate) struct RouteRuntime {
     pub cors: Option<Cors>,
     /// `route.backendTimeoutMs`: bound for each attempt to a backend.
     pub backend_timeout: Option<Duration>,
+    /// FR-19: the distributed rate limit covering this route (route or tenant kind). Kept here,
+    /// not in `RoutePolicy`, which is dropped when trivial: a route with only a distributed limit
+    /// must still be checked (design section 3).
+    pub distributed: Option<Arc<DistributedBinding>>,
 }
 
 impl RouteRuntime {
     pub(crate) fn compile_for(
         route: &Route,
         tenant: Option<Arc<TenantRuntime>>,
+        distributed: Option<Arc<DistributedBinding>>,
     ) -> Result<Self, SetupError> {
         let mut backends = Vec::new();
         let mut weights = Vec::new();
@@ -91,6 +99,7 @@ impl RouteRuntime {
                     .to_owned()
             }),
             tenant,
+            distributed,
         })
     }
 

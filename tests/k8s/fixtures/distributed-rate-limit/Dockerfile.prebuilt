@@ -1,0 +1,14 @@
+# FR-19 (RL-10) test image from binaries built on the runner (`cargo build --workspace --all-features`), for cluster
+# lanes that cannot afford a second in-Docker Rust build (deploy/docker/Dockerfile). Same layout, user, metrics address
+# and entrypoint as the release image; the base carries curl (the provisioned data-plane probes exec curl) and
+# libssl3t64. Build context: a directory holding `ferrum` and `ferrum-controller` (see distributed_rate_limit.sh
+# --image-from). Not a release artifact.
+FROM buildpack-deps:trixie-curl@sha256:913983eb93286eb9744814b63737c6015887fa8af1ecbb06bdc4affa47501dd9
+COPY ferrum /usr/local/bin/ferrum
+COPY ferrum-controller /usr/local/bin/ferrum-controller
+ENV FERRUM_METRICS_ADDR=127.0.0.1:9090
+USER 65532:65532
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/ferrum"]
+CMD ["run", "/etc/ferrum/ferrum.yaml"]

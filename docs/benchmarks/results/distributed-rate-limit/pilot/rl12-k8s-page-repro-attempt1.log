@@ -1,0 +1,340 @@
+
+##### 0. existing installation: chart with the feature off, data plane at 2 replicas
+$ helm upgrade ferrum /home/user/ferrum-gateway/deploy/helm/ferrum-gateway -n ferrum-system --reuse-values --set dataPlane.replicas=2 --wait --timeout 4m >/dev/null
+(helm upgrade took 3 s)
+$ podinfo
+fg-drl-gw-25948cb0-5c69756d88-6pc5p Running vols=run kube-api-access-9z868
+fg-drl-gw-25948cb0-5c69756d88-fcwn8 Running vols=run kube-api-access-92vjc
+$ leader_metrics
+pod/ferrum-controller-5d84cdb4b-c6nn4 leader=0
+ferrum_controller_ratelimit_policy_loaded 0
+pod/ferrum-controller-5d84cdb4b-lcxng leader=1
+ferrum_controller_ratelimit_policy_loaded 0
+$ acks
+desired=14 applied=14 result=applied reason=null message=""
+desired=14 applied=14 result=applied reason=null message=""
+$ codes a.drl.test /v1/x 8
+200 200 200 200 200 200 200 200 
+
+##### 2. prepare Redis and the backend Secret (password P1 added to the ACL file source and at runtime)
+$ acl_file '#<sha256>'
+Warning: resource secrets/drl-redis-server is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. kubectl apply should only be used on resources created declaratively by either kubectl create --save-config or kubectl apply. The missing annotation will be patched automatically.
+ACL file source updated
+$ kubectl -n drl-cache rollout restart deploy/redis >/dev/null && kubectl -n drl-cache rollout status deploy/redis --timeout=120s
+Waiting for deployment "redis" rollout to finish: 0 out of 1 new replicas have been updated...
+Waiting for deployment "redis" rollout to finish: 1 old replicas are pending termination...
+error: timed out waiting for the condition
+(exit 1)
+$ kubectl -n drl-test create secret generic ferrum-redis-drl-gw-v1 --from-file=ca.crt=./ca.crt --from-file=username=./username --from-file=password=./password
+secret/ferrum-redis-drl-gw-v1 created
+
+##### 3. stage the backend (no policies)
+$ cat ratelimit-values.yaml
+{
+ "distributedRateLimit": {
+  "enabled": true,
+  "policy": {
+   "backends": [
+    {
+     "gateway": "drl-test/drl-gw",
+     "realm": "drl-844a1c97",
+     "endpoint": "redis.drl-cache.svc.cluster.local:6380",
+     "serverName": "redis.drl-cache.svc.cluster.local",
+     "secretName": "ferrum-redis-drl-gw-v1"
+    }
+   ],
+   "policies": []
+  }
+ }
+}
+$ helm upgrade ferrum /home/user/ferrum-gateway/deploy/helm/ferrum-gateway -n ferrum-system --reuse-values -f ratelimit-values.yaml --wait --timeout 4m >/dev/null
+(helm upgrade took 3 s)
+controller pods before: pod/ferrum-controller-5d84cdb4b-c6nn4 pod/ferrum-controller-5d84cdb4b-lcxng 
+controller pods after:  pod/ferrum-controller-5f947c5c47-6v22b pod/ferrum-controller-5f947c5c47-pct2f 
+data-plane pods before: pod/fg-drl-gw-25948cb0-5c69756d88-6pc5p pod/fg-drl-gw-25948cb0-5c69756d88-fcwn8 
+data-plane pods after:  pod/fg-drl-gw-25948cb0-59ffbbcffd-rlm5w pod/fg-drl-gw-25948cb0-59ffbbcffd-zfrcr 
+$ podinfo
+fg-drl-gw-25948cb0-59ffbbcffd-rlm5w Running vols=run ratelimit-backend kube-api-access-5zzkm
+fg-drl-gw-25948cb0-59ffbbcffd-zfrcr Running vols=run ratelimit-backend kube-api-access-9zdq7
+$ kubectl -n drl-test get pod -l gateway.networking.k8s.io/gateway-name=drl-gw -o jsonpath='{.items[0].spec.volumes}' | python3 -m json.tool | grep -A4 ratelimit-backend
+        "name": "ratelimit-backend",
+        "secret": {
+            "defaultMode": 288,
+            "secretName": "ferrum-redis-drl-gw-v1"
+        }
+$ kubectl -n drl-test exec $(pods | head -1) -c ferrum -- ls -ln /etc/ferrum/ratelimit-backend/
+total 0
+lrwxrwxrwx 1 0 65532 13 Dec 20 22:19 ca.crt -> ..data/ca.crt
+lrwxrwxrwx 1 0 65532 15 Dec 20 22:19 password -> ..data/password
+lrwxrwxrwx 1 0 65532 15 Dec 20 22:19 username -> ..data/username
+$ leader_metrics
+pod/ferrum-controller-5f947c5c47-6v22b leader=1
+ferrum_controller_ratelimit_policy_loaded 1
+ferrum_controller_ratelimit_targets{state="active"} 0
+ferrum_controller_ratelimit_targets{state="pending"} 0
+ferrum_controller_ratelimit_targets{state="unmatched"} 0
+ferrum_controller_ratelimit_targets{state="no_backend"} 0
+ferrum_controller_ratelimit_targets{state="invalid"} 0
+pod/ferrum-controller-5f947c5c47-pct2f leader=0
+ferrum_controller_ratelimit_policy_loaded 1
+ferrum_controller_ratelimit_targets{state="active"} 0
+ferrum_controller_ratelimit_targets{state="pending"} 0
+ferrum_controller_ratelimit_targets{state="unmatched"} 0
+ferrum_controller_ratelimit_targets{state="no_backend"} 0
+ferrum_controller_ratelimit_targets{state="invalid"} 0
+$ acks
+desired=14 applied=14 result=applied reason=null message=""
+desired=14 applied=14 result=applied reason=null message=""
+
+##### 4. add the policy (orders: HTTPRoute drl-test/orders, 1/s burst 5, generation 1, closed)
+$ helm upgrade ferrum /home/user/ferrum-gateway/deploy/helm/ferrum-gateway -n ferrum-system --reuse-values -f ratelimit-values.yaml --wait --timeout 4m >/dev/null
+(helm upgrade took 3 s)
+data-plane pods before: pod/fg-drl-gw-25948cb0-59ffbbcffd-rlm5w pod/fg-drl-gw-25948cb0-59ffbbcffd-zfrcr 
+data-plane pods after:  pod/fg-drl-gw-25948cb0-59ffbbcffd-rlm5w pod/fg-drl-gw-25948cb0-59ffbbcffd-zfrcr 
+
+##### 5. verify every pod (page commands)
+$ acks
+desired=15 applied=15 result=applied reason=null message=""
+desired=15 applied=15 result=applied reason=null message=""
+$ dpmetrics '^distributed_rate_limit_(policies|breaker_state)'
+pod/fg-drl-gw-25948cb0-59ffbbcffd-rlm5w
+distributed_rate_limit_breaker_state 0
+distributed_rate_limit_policies 1
+pod/fg-drl-gw-25948cb0-59ffbbcffd-zfrcr
+distributed_rate_limit_breaker_state 0
+distributed_rate_limit_policies 1
+$ kubectl -n ferrum-system exec deploy/ferrum-controller -- curl -s http://127.0.0.1:8081/metrics | grep -E '^ferrum_controller_(leader|ratelimit)'
+ferrum_controller_leader 0
+ferrum_controller_ratelimit_policy_loaded 1
+ferrum_controller_ratelimit_targets{state="active"} 0
+ferrum_controller_ratelimit_targets{state="pending"} 0
+ferrum_controller_ratelimit_targets{state="unmatched"} 1
+ferrum_controller_ratelimit_targets{state="no_backend"} 0
+ferrum_controller_ratelimit_targets{state="invalid"} 0
+$ leader_metrics
+pod/ferrum-controller-77975749db-dl6g8 leader=0
+ferrum_controller_ratelimit_policy_loaded 1
+ferrum_controller_ratelimit_targets{state="active"} 0
+ferrum_controller_ratelimit_targets{state="pending"} 0
+ferrum_controller_ratelimit_targets{state="unmatched"} 1
+ferrum_controller_ratelimit_targets{state="no_backend"} 0
+ferrum_controller_ratelimit_targets{state="invalid"} 0
+pod/ferrum-controller-77975749db-m6xf2 leader=1
+ferrum_controller_ratelimit_policy_loaded 1
+ferrum_controller_ratelimit_targets{state="active"} 1
+ferrum_controller_ratelimit_targets{state="pending"} 0
+ferrum_controller_ratelimit_targets{state="unmatched"} 0
+ferrum_controller_ratelimit_targets{state="no_backend"} 0
+ferrum_controller_ratelimit_targets{state="invalid"} 0
+$ kubectl -n drl-test get httproute orders -o jsonpath='{range .status.parents[*].conditions[*]}{.type}={.status}/{.reason} {end}'; echo
+Accepted=True/Accepted ResolvedRefs=True/ResolvedRefs 
+
+##### 5b. traffic: one shared budget over both pods (burst 5), then a 429 with Retry-After
+$ codes a.drl.test /v1/x 8
+503 503 503 503 503 503 503 503 
+$ kubectl -n drl-test exec client -- curl -s -i --max-time 3 -H 'Host: b.drl.test' http://$(GWIP)/v2/y | grep -iE '^(HTTP|retry-after)'
+HTTP/1.1 503 Service Unavailable
+retry-after: 1
+$ codes inv.drl.test / 3
+200 200 200 
+$ dpmetrics '^distributed_rate_limit_checks_total'
+pod/fg-drl-gw-25948cb0-59ffbbcffd-rlm5w
+distributed_rate_limit_checks_total{kind="route",outcome="allowed",reason="none"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="denied",reason="none"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="auth"} 5
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="deadline",reason="deadline"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="cancelled",reason="none"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="allowed",reason="none"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="denied",reason="none"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="deadline",reason="deadline"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="cancelled",reason="none"} 0
+pod/fg-drl-gw-25948cb0-59ffbbcffd-zfrcr
+distributed_rate_limit_checks_total{kind="route",outcome="allowed",reason="none"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="denied",reason="none"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="auth"} 4
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="deadline",reason="deadline"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="cancelled",reason="none"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="allowed",reason="none"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="denied",reason="none"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="deadline",reason="deadline"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="cancelled",reason="none"} 0
+
+##### outage: Redis scaled to 0
+$ kubectl -n drl-cache scale deploy/redis --replicas=0 >/dev/null && kubectl -n drl-cache wait --for=delete pod -l app=redis --timeout=60s
+pod/redis-5f8c679fdd-f62xj condition met
+pod/redis-b84745df-m9zn7 condition met
+$ codes a.drl.test /v1/x 6
+503 503 503 503 503 503 
+$ kubectl -n drl-test exec client -- curl -s -i --max-time 3 -H 'Host: a.drl.test' http://$(GWIP)/v1/x | grep -iE '^(HTTP|retry-after)'
+HTTP/1.1 503 Service Unavailable
+retry-after: 2
+$ codes inv.drl.test / 3
+200 200 200 
+$ dpmetrics '^distributed_rate_limit_(breaker_state|checks_total.*failed)'
+pod/fg-drl-gw-25948cb0-59ffbbcffd-rlm5w
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="auth"} 5
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="breaker_open"} 5
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_breaker_state 2
+pod/fg-drl-gw-25948cb0-59ffbbcffd-zfrcr
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="connect"} 1
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="auth"} 4
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="breaker_open"} 1
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_open",reason="malformed"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="timeout"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="busy"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="connect"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="tls"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="auth"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="reply"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="io"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="breaker_open"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="conflict"} 0
+distributed_rate_limit_checks_total{kind="tenant",outcome="failed_closed",reason="malformed"} 0
+distributed_rate_limit_breaker_state 2
+
+##### recovery: Redis back (no persistence: state lost, full bucket)
+$ kubectl -n drl-cache scale deploy/redis --replicas=1 >/dev/null && kubectl -n drl-cache rollout status deploy/redis --timeout=120s
+Waiting for deployment "redis" rollout to finish: 0 of 1 updated replicas are available...
+exit 143

@@ -166,7 +166,7 @@ Choosing a key:
 - `jwtClaim`: one bucket per verified claim value, for example `sub`. The value comes from the verified token, so a client cannot choose it. Requests without the claim share one bucket.
 - `header`: one bucket per header value. The client chooses the header, so a client can rotate values to evade the limit unless the gateway sits behind a trusted proxy that sets the header. Treat it as a convenience, not a security control.
 
-Limits are local to one gateway process. Running several replicas multiplies the effective rate, because buckets are not shared. A limiter's state survives a reload when its settings are unchanged. The metric `rate_limited_total{route}` counts rejections.
+Limits are local to one gateway process. Running several replicas multiplies the effective rate, because buckets are not shared. For one budget across every replica, add a [distributed rate limit](distributed-rate-limiting.md) (Redis-backed, pilot status); local limits still run first. A limiter's state survives a reload when its settings are unchanged. The metric `rate_limited_total{route}` counts rejections.
 
 `jwt.preAuthRateLimit` has the same fields minus `key` (it is always per client IP) and runs before signature verification, bounding the CPU an unauthenticated client can spend on token checks.
 
@@ -235,6 +235,7 @@ A preflight is an `OPTIONS` request with `Origin` and `Access-Control-Request-Me
 
 ## Next steps
 
+- [Distributed rate limiting](distributed-rate-limiting.md)
 - [Health checks, retries and circuit breaking](resilience.md)
 - [WebSocket and gRPC](websocket-grpc.md)
 - [Security hardening](../operations/security.md)

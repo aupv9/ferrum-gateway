@@ -17,6 +17,7 @@
 - [Upstreams and load balancing](guide/upstreams.md)
 - [Health checks, retries and circuit breaking](guide/resilience.md)
 - [Authentication, rate limits and transforms](guide/policies.md)
+- [Distributed rate limiting](guide/distributed-rate-limiting.md)
 - [WebSocket and gRPC](guide/websocket-grpc.md)
 - [Reload, drain and lifecycle](guide/lifecycle.md)
 - [Admin API](guide/admin-api.md)
@@ -31,6 +32,7 @@
 - [Conformance and supported features](kubernetes/conformance.md)
 - [Data-plane provisioning](kubernetes/data-plane.md)
 - [Multi-tenancy on Kubernetes](kubernetes/multi-tenancy.md)
+- [Distributed rate limiting on Kubernetes](kubernetes/distributed-rate-limiting.md)
 - [Troubleshooting](kubernetes/troubleshooting.md)
 
 # Operations
@@ -38,6 +40,7 @@
 - [Production checklist](operations/production.md)
 - [Security hardening](operations/security.md)
 - [Performance and limits](operations/performance.md)
+- [Runbook: distributed rate limits](operations/distributed-rate-limiting.md)
 - [Building and releasing](operations/release.md)
 
 # Reference

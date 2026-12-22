@@ -44,7 +44,7 @@ Validates a configuration file and exits. It binds no sockets and does not start
 | Form | What it checks |
 |---|---|
 | `ferrum check <config>` | Schema, limits and cross-references (listener, upstream and route ids). It reads listener TLS certificates, keys and upstream CA files, because their validity is part of the config. It does not read secrets. |
-| `ferrum check --deep <config>` | Everything above, plus what `run` verifies before it serves: JWKS files, HMAC secret files, admin and tenant token files (size, owner-only mode) and admin mTLS material. |
+| `ferrum check --deep <config>` | Everything above, plus what `run` verifies before it serves: JWKS files, HMAC secret files, admin and tenant token files (size, owner-only mode), admin mTLS material, and the CA, username and password files of a [distributed rate limit backend](configuration.md#ratelimitbackend). It never connects to Redis. |
 
 `--deep` must come before the path. On success `check` prints `Configuration is valid.` to standard output and exits 0. On failure it prints one line to standard error with the file name, the field path and the reason, and exits 1:
 

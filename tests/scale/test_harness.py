@@ -17,6 +17,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import common  # noqa: E402
+import distributed_rate_limit as drl  # noqa: E402
 import loadgen  # noqa: E402
 import scale  # noqa: E402
 
@@ -204,6 +205,36 @@ class H2Loopback(unittest.TestCase):
         self.assertEqual(len(q["per_path_ok"]), 5)
         self.assertTrue(all(x > 0 for x in q["per_path_ok"]))
         self.assertTrue(common.verify_protocol(out, "h2", False)[0])
+
+
+class DistributedRateLimitVerdicts(unittest.TestCase):
+    """RL-11 report rules (docs/benchmarks/distributed-rate-limit.md, Method)."""
+
+    def test_fr19_relative_gate_needs_three_runs_and_low_spread(self):
+        self.assertEqual(drl.gate_relative([1.0, 1.0], [1.0, 1.0])[0], "inconclusive")
+        self.assertEqual(drl.gate_relative([100, 101, 99, 100], [102, 103, 101, 102])[0], "pass")
+        # median +2% but a 30% spread on one side: noise, not a verdict
+        self.assertEqual(drl.gate_relative([100, 70, 130, 100, 100], [102, 102, 102, 102, 102])[0], "pass")
+        self.assertEqual(drl.gate_relative([100, 60, 140, 80, 120], [102, 102, 102, 102, 102])[0], "inconclusive")
+        # every candidate run more than 5% above every base run
+        self.assertEqual(drl.gate_relative([100, 101, 99], [120, 121, 119])[0], "fail")
+
+    def test_fr19_spread_uses_iqr_from_four_runs(self):
+        self.assertAlmostEqual(drl.spread([1, 2, 3]), 1.0)                 # range / median
+        self.assertLess(drl.spread([100, 100, 100, 100, 200]), 0.01)      # one outlier out of five
+
+    def test_fr19_added_latency_gate(self):
+        self.assertEqual(drl.gate_added([2.0, 2.1, 2.2], [3.0, 3.1, 3.2])[0], "pass")
+        self.assertEqual(drl.gate_added([2.0, 2.1, 2.2], [7.5, 7.6, 7.7])[0], "fail")
+        self.assertEqual(drl.gate_added([2.0, 2.1, 2.2], [3.0, 3.1, 7.2])[0], "inconclusive")
+
+    def test_fr19_bootstrap_interval_is_deterministic_and_brackets_the_ratio(self):
+        b, c = [100, 102, 98, 101, 99, 100], [110, 112, 108, 111, 109, 110]
+        lo, hi = drl.bootstrap_ratio_ci(b, c)
+        self.assertEqual((lo, hi), drl.bootstrap_ratio_ci(b, c))
+        self.assertLessEqual(lo, 0.10)
+        self.assertGreaterEqual(hi, 0.10)
+        self.assertIsNone(drl.bootstrap_ratio_ci(b[:4], c[:4]))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,2118 @@
+{
+ "mode": "hot",
+ "shape": "balanced",
+ "rate": 6000,
+ "rep": 3,
+ "routes": 1000,
+ "gateways": 3,
+ "binary": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+ "loadavg_before": [
+  "1.84",
+  "2.55",
+  "2.16"
+ ],
+ "utc": "2026-12-20T20:31:52+00:00",
+ "config_example": {
+  "apiVersion": "ferrum.io/v1alpha1",
+  "listeners": [
+   {
+    "name": "l0",
+    "bind": "127.0.0.1:58691",
+    "protocol": "http"
+   }
+  ],
+  "routes": [
+   {
+    "id": "r00000",
+    "listener": "l0",
+    "host": "localhost",
+    "pathPrefix": "/svc00000",
+    "upstream": "u"
+   },
+   {
+    "id": "r00001",
+    "listener": "l0",
+    "host": "localhost",
+    "pathPrefix": "/svc00001",
+    "upstream": "u"
+   }
+  ],
+  "upstreams": [
+   {
+    "id": "u",
+    "endpoints": [
+     {
+      "address": "127.0.0.1:50009",
+      "weight": 1
+     }
+    ]
+   }
+  ],
+  "limits": {
+   "maxConnections": 10000,
+   "maxInFlight": 10000
+  },
+  "rateLimitBackend": {
+   "realm": "<per-run>",
+   "endpoint": "<fixture>"
+  },
+  "distributedRateLimits": [
+   {
+    "id": "hot",
+    "routes": [
+     "r00000",
+     "r00001"
+    ],
+    "requestsPerSecond": 1000000,
+    "burst": 1000000,
+    "generation": 1,
+    "failureMode": "closed"
+   }
+  ]
+ },
+ "cost": {
+  "window_s": 18.04,
+  "samples": 19,
+  "gateway_cpu_s": 19.22,
+  "gateway_requests": 108373,
+  "gateway_rps": 6006.6,
+  "gateway_cpu_us_per_request": 177.35,
+  "gateway_cpu_cores": 1.065,
+  "per_gateway": [
+   {
+    "cpu_s": 6.86
+   },
+   {
+    "cpu_s": 6.45
+   },
+   {
+    "cpu_s": 5.91
+   }
+  ],
+  "host_busy_fraction": 0.483,
+  "host_steal_fraction": 0.0096,
+  "redis_cpu_s": 4.97,
+  "redis_cpu_utilisation": 0.275,
+  "redis_cpu_us_per_request": 45.86
+ },
+ "cost_window": [
+  6.07,
+  25.07
+ ],
+ "samples": [
+  {
+   "t": -0.0,
+   "gw": [
+    {
+     "cpu": 18,
+     "rss_kib": 29956
+    },
+    {
+     "cpu": 19,
+     "rss_kib": 29912
+    },
+    {
+     "cpu": 15,
+     "rss_kib": 28760
+    }
+   ],
+   "host": [
+    1311247,
+    87334,
+    7703668
+   ],
+   "hits": 0,
+   "redis_cpu": 0
+  },
+  {
+   "t": 1.002,
+   "gw": [
+    {
+     "cpu": 49,
+     "rss_kib": 32588
+    },
+    {
+     "cpu": 52,
+     "rss_kib": 32564
+    },
+    {
+     "cpu": 45,
+     "rss_kib": 32312
+    }
+   ],
+   "host": [
+    1311413,
+    87337,
+    7704052
+   ],
+   "hits": 5193,
+   "redis_cpu": 25
+  },
+  {
+   "t": 2.004,
+   "gw": [
+    {
+     "cpu": 85,
+     "rss_kib": 32636
+    },
+    {
+     "cpu": 91,
+     "rss_kib": 32604
+    },
+    {
+     "cpu": 74,
+     "rss_kib": 32356
+    }
+   ],
+   "host": [
+    1311610,
+    87343,
+    7704456
+   ],
+   "hits": 11205,
+   "redis_cpu": 52
+  },
+  {
+   "t": 3.006,
+   "gw": [
+    {
+     "cpu": 119,
+     "rss_kib": 32632
+    },
+    {
+     "cpu": 129,
+     "rss_kib": 32588
+    },
+    {
+     "cpu": 105,
+     "rss_kib": 32348
+    }
+   ],
+   "host": [
+    1311796,
+    87348,
+    7704848
+   ],
+   "hits": 17220,
+   "redis_cpu": 79
+  },
+  {
+   "t": 4.008,
+   "gw": [
+    {
+     "cpu": 155,
+     "rss_kib": 32600
+    },
+    {
+     "cpu": 168,
+     "rss_kib": 32592
+    },
+    {
+     "cpu": 134,
+     "rss_kib": 32376
+    }
+   ],
+   "host": [
+    1311972,
+    87350,
+    7705230
+   ],
+   "hits": 23231,
+   "redis_cpu": 107
+  },
+  {
+   "t": 5.01,
+   "gw": [
+    {
+     "cpu": 191,
+     "rss_kib": 32584
+    },
+    {
+     "cpu": 208,
+     "rss_kib": 32600
+    },
+    {
+     "cpu": 165,
+     "rss_kib": 32400
+    }
+   ],
+   "host": [
+    1312163,
+    87353,
+    7705623
+   ],
+   "hits": 29244,
+   "redis_cpu": 135
+  },
+  {
+   "t": 6.014,
+   "gw": [
+    {
+     "cpu": 227,
+     "rss_kib": 32644
+    },
+    {
+     "cpu": 247,
+     "rss_kib": 32616
+    },
+    {
+     "cpu": 195,
+     "rss_kib": 32408
+    }
+   ],
+   "host": [
+    1312354,
+    87357,
+    7706019
+   ],
+   "hits": 35265,
+   "redis_cpu": 163
+  },
+  {
+   "t": 7.017,
+   "gw": [
+    {
+     "cpu": 262,
+     "rss_kib": 32668
+    },
+    {
+     "cpu": 286,
+     "rss_kib": 32624
+    },
+    {
+     "cpu": 224,
+     "rss_kib": 32408
+    }
+   ],
+   "host": [
+    1312543,
+    87360,
+    7706409
+   ],
+   "hits": 41286,
+   "redis_cpu": 191
+  },
+  {
+   "t": 8.019,
+   "gw": [
+    {
+     "cpu": 300,
+     "rss_kib": 32656
+    },
+    {
+     "cpu": 327,
+     "rss_kib": 32568
+    },
+    {
+     "cpu": 256,
+     "rss_kib": 32416
+    }
+   ],
+   "host": [
+    1312745,
+    87364,
+    7706799
+   ],
+   "hits": 47298,
+   "redis_cpu": 219
+  },
+  {
+   "t": 9.021,
+   "gw": [
+    {
+     "cpu": 337,
+     "rss_kib": 32668
+    },
+    {
+     "cpu": 367,
+     "rss_kib": 32616
+    },
+    {
+     "cpu": 288,
+     "rss_kib": 32412
+    }
+   ],
+   "host": [
+    1312944,
+    87368,
+    7707195
+   ],
+   "hits": 53314,
+   "redis_cpu": 247
+  },
+  {
+   "t": 10.023,
+   "gw": [
+    {
+     "cpu": 374,
+     "rss_kib": 32676
+    },
+    {
+     "cpu": 406,
+     "rss_kib": 32636
+    },
+    {
+     "cpu": 319,
+     "rss_kib": 32452
+    }
+   ],
+   "host": [
+    1313132,
+    87376,
+    7707581
+   ],
+   "hits": 59327,
+   "redis_cpu": 274
+  },
+  {
+   "t": 11.026,
+   "gw": [
+    {
+     "cpu": 416,
+     "rss_kib": 32896
+    },
+    {
+     "cpu": 437,
+     "rss_kib": 32648
+    },
+    {
+     "cpu": 351,
+     "rss_kib": 32824
+    }
+   ],
+   "host": [
+    1313317,
+    87380,
+    7707968
+   ],
+   "hits": 65403,
+   "redis_cpu": 302
+  },
+  {
+   "t": 12.028,
+   "gw": [
+    {
+     "cpu": 459,
+     "rss_kib": 32948
+    },
+    {
+     "cpu": 466,
+     "rss_kib": 32632
+    },
+    {
+     "cpu": 385,
+     "rss_kib": 32812
+    }
+   ],
+   "host": [
+    1313499,
+    87383,
+    7708355
+   ],
+   "hits": 71415,
+   "redis_cpu": 329
+  },
+  {
+   "t": 13.031,
+   "gw": [
+    {
+     "cpu": 503,
+     "rss_kib": 32992
+    },
+    {
+     "cpu": 496,
+     "rss_kib": 32624
+    },
+    {
+     "cpu": 419,
+     "rss_kib": 32776
+    }
+   ],
+   "host": [
+    1313688,
+    87388,
+    7708740
+   ],
+   "hits": 77431,
+   "redis_cpu": 357
+  },
+  {
+   "t": 14.034,
+   "gw": [
+    {
+     "cpu": 548,
+     "rss_kib": 33004
+    },
+    {
+     "cpu": 526,
+     "rss_kib": 32596
+    },
+    {
+     "cpu": 454,
+     "rss_kib": 32728
+    }
+   ],
+   "host": [
+    1313885,
+    87394,
+    7709131
+   ],
+   "hits": 83448,
+   "redis_cpu": 386
+  },
+  {
+   "t": 15.036,
+   "gw": [
+    {
+     "cpu": 593,
+     "rss_kib": 33020
+    },
+    {
+     "cpu": 557,
+     "rss_kib": 32592
+    },
+    {
+     "cpu": 485,
+     "rss_kib": 32736
+    }
+   ],
+   "host": [
+    1314078,
+    87398,
+    7709526
+   ],
+   "hits": 89459,
+   "redis_cpu": 414
+  },
+  {
+   "t": 16.038,
+   "gw": [
+    {
+     "cpu": 636,
+     "rss_kib": 33008
+    },
+    {
+     "cpu": 586,
+     "rss_kib": 32588
+    },
+    {
+     "cpu": 518,
+     "rss_kib": 32672
+    }
+   ],
+   "host": [
+    1314268,
+    87401,
+    7709921
+   ],
+   "hits": 95473,
+   "redis_cpu": 441
+  },
+  {
+   "t": 17.04,
+   "gw": [
+    {
+     "cpu": 679,
+     "rss_kib": 32992
+    },
+    {
+     "cpu": 616,
+     "rss_kib": 32568
+    },
+    {
+     "cpu": 552,
+     "rss_kib": 32632
+    }
+   ],
+   "host": [
+    1314451,
+    87403,
+    7710309
+   ],
+   "hits": 101484,
+   "redis_cpu": 469
+  },
+  {
+   "t": 18.042,
+   "gw": [
+    {
+     "cpu": 722,
+     "rss_kib": 32988
+    },
+    {
+     "cpu": 645,
+     "rss_kib": 32604
+    },
+    {
+     "cpu": 585,
+     "rss_kib": 32616
+    }
+   ],
+   "host": [
+    1314632,
+    87406,
+    7710693
+   ],
+   "hits": 107498,
+   "redis_cpu": 497
+  },
+  {
+   "t": 19.044,
+   "gw": [
+    {
+     "cpu": 765,
+     "rss_kib": 33024
+    },
+    {
+     "cpu": 675,
+     "rss_kib": 32604
+    },
+    {
+     "cpu": 616,
+     "rss_kib": 32672
+    }
+   ],
+   "host": [
+    1314822,
+    87409,
+    7711079
+   ],
+   "hits": 113510,
+   "redis_cpu": 525
+  },
+  {
+   "t": 20.047,
+   "gw": [
+    {
+     "cpu": 809,
+     "rss_kib": 33028
+    },
+    {
+     "cpu": 706,
+     "rss_kib": 32628
+    },
+    {
+     "cpu": 650,
+     "rss_kib": 32680
+    }
+   ],
+   "host": [
+    1315016,
+    87416,
+    7711470
+   ],
+   "hits": 119528,
+   "redis_cpu": 552
+  },
+  {
+   "t": 21.05,
+   "gw": [
+    {
+     "cpu": 839,
+     "rss_kib": 32996
+    },
+    {
+     "cpu": 750,
+     "rss_kib": 32992
+    },
+    {
+     "cpu": 683,
+     "rss_kib": 32692
+    }
+   ],
+   "host": [
+    1315206,
+    87417,
+    7711865
+   ],
+   "hits": 125601,
+   "redis_cpu": 580
+  },
+  {
+   "t": 22.052,
+   "gw": [
+    {
+     "cpu": 867,
+     "rss_kib": 32968
+    },
+    {
+     "cpu": 796,
+     "rss_kib": 33016
+    },
+    {
+     "cpu": 716,
+     "rss_kib": 32700
+    }
+   ],
+   "host": [
+    1315388,
+    87421,
+    7712250
+   ],
+   "hits": 131615,
+   "redis_cpu": 607
+  },
+  {
+   "t": 23.054,
+   "gw": [
+    {
+     "cpu": 894,
+     "rss_kib": 32956
+    },
+    {
+     "cpu": 841,
+     "rss_kib": 33028
+    },
+    {
+     "cpu": 748,
+     "rss_kib": 32708
+    }
+   ],
+   "host": [
+    1315570,
+    87425,
+    7712642
+   ],
+   "hits": 137624,
+   "redis_cpu": 634
+  },
+  {
+   "t": 24.056,
+   "gw": [
+    {
+     "cpu": 921,
+     "rss_kib": 32936
+    },
+    {
+     "cpu": 885,
+     "rss_kib": 33032
+    },
+    {
+     "cpu": 782,
+     "rss_kib": 32692
+    }
+   ],
+   "host": [
+    1315751,
+    87426,
+    7713032
+   ],
+   "hits": 143641,
+   "redis_cpu": 661
+  },
+  {
+   "t": 25.059,
+   "gw": [
+    {
+     "cpu": 948,
+     "rss_kib": 32912
+    },
+    {
+     "cpu": 931,
+     "rss_kib": 33036
+    },
+    {
+     "cpu": 815,
+     "rss_kib": 32676
+    }
+   ],
+   "host": [
+    1315929,
+    87427,
+    7713419
+   ],
+   "hits": 149659,
+   "redis_cpu": 688
+  }
+ ],
+ "gateway_status_end": [
+  {
+   "VmHWM": 33000,
+   "VmRSS": 33000,
+   "Threads": 10,
+   "fds": 56
+  },
+  {
+   "VmHWM": 33120,
+   "VmRSS": 33120,
+   "Threads": 10,
+   "fds": 54
+  },
+  {
+   "VmHWM": 32784,
+   "VmRSS": 32784,
+   "Threads": 10,
+   "fds": 57
+  }
+ ],
+ "gateway_rss_peak_kib": 33036,
+ "fr19": {
+  "per_gateway_checks": [
+   {
+    "allowed/none": 53049
+   },
+   {
+    "allowed/none": 53071
+   },
+   {
+    "allowed/none": 44059
+   }
+  ],
+  "checks": {
+   "allowed/none": 150179
+  },
+  "after": [
+   {
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"allowed\",reason=\"none\"}": 53049.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"denied\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"deadline\",reason=\"deadline\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"cancelled\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"allowed\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"denied\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"deadline\",reason=\"deadline\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"cancelled\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_stale_generation_total": 0.0,
+    "distributed_rate_limit_check_duration_seconds_count": 53049.0,
+    "distributed_rate_limit_check_duration_seconds_sum": 12.565765327,
+    "distributed_rate_limit_in_flight": 0.0,
+    "distributed_rate_limit_connections{state=\"idle\"}": 8.0,
+    "distributed_rate_limit_connections{state=\"busy\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"ok\"}": 8.0,
+    "distributed_rate_limit_connects_total{result=\"connect\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"tls\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"auth\"}": 0.0,
+    "distributed_rate_limit_breaker_state": 0.0,
+    "distributed_rate_limit_policies": 1.0
+   },
+   {
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"allowed\",reason=\"none\"}": 53071.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"denied\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"deadline\",reason=\"deadline\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"cancelled\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"allowed\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"denied\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"deadline\",reason=\"deadline\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"cancelled\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_stale_generation_total": 0.0,
+    "distributed_rate_limit_check_duration_seconds_count": 53071.0,
+    "distributed_rate_limit_check_duration_seconds_sum": 12.4779961,
+    "distributed_rate_limit_in_flight": 0.0,
+    "distributed_rate_limit_connections{state=\"idle\"}": 8.0,
+    "distributed_rate_limit_connections{state=\"busy\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"ok\"}": 8.0,
+    "distributed_rate_limit_connects_total{result=\"connect\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"tls\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"auth\"}": 0.0,
+    "distributed_rate_limit_breaker_state": 0.0,
+    "distributed_rate_limit_policies": 1.0
+   },
+   {
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"allowed\",reason=\"none\"}": 44059.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"denied\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_open\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"failed_closed\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"deadline\",reason=\"deadline\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"route\",outcome=\"cancelled\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"allowed\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"denied\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_open\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"timeout\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"busy\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"connect\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"tls\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"auth\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"reply\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"io\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"breaker_open\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"conflict\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"failed_closed\",reason=\"malformed\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"deadline\",reason=\"deadline\"}": 0.0,
+    "distributed_rate_limit_checks_total{kind=\"tenant\",outcome=\"cancelled\",reason=\"none\"}": 0.0,
+    "distributed_rate_limit_stale_generation_total": 0.0,
+    "distributed_rate_limit_check_duration_seconds_count": 44059.0,
+    "distributed_rate_limit_check_duration_seconds_sum": 10.311822155,
+    "distributed_rate_limit_in_flight": 0.0,
+    "distributed_rate_limit_connections{state=\"idle\"}": 8.0,
+    "distributed_rate_limit_connections{state=\"busy\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"ok\"}": 8.0,
+    "distributed_rate_limit_connects_total{result=\"connect\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"tls\"}": 0.0,
+    "distributed_rate_limit_connects_total{result=\"auth\"}": 0.0,
+    "distributed_rate_limit_breaker_state": 0.0,
+    "distributed_rate_limit_policies": 1.0
+   }
+  ]
+ },
+ "requests_total_delta": [
+  53049.0,
+  53071.0,
+  44059.0
+ ],
+ "upstream_hits": 150179,
+ "redis": {
+  "version": "7.0.15",
+  "pid_cpu_s": 6.91,
+  "info_cpu_s": 6.908,
+  "span_s": 25.27,
+  "evalsha_calls": 150183,
+  "evalsha_usec_per_call": 25.1,
+  "evalsha_failed": 4,
+  "evalsha_rejected": 0,
+  "connected_clients_end": 25,
+  "rss_kib_end": 16028,
+  "info_cpu_utilisation": 0.273
+ },
+ "loadgen": {
+  "params": {
+   "target": "127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:58691,127.0.0.1:58691,127.0.0.1:35557,127.0.0.1:38825,127.0.0.1:58691,127.0.0.1:38825",
+   "paths": "/",
+   "conns": 60,
+   "rate": 6000.0,
+   "duration": 25.0,
+   "warmup": 5.0,
+   "procs": 2,
+   "tls": false,
+   "reconnect": true,
+   "hold_after": 0,
+   "host_header": "localhost",
+   "touch_idle": 0,
+   "h2": false,
+   "streams": 10,
+   "h2_window": 1048576,
+   "route_paths": 1000,
+   "path_suffix": ""
+  },
+  "requests": {
+   "offered_rps": 6000.0,
+   "window_s": 20.0,
+   "sent_total": 150179,
+   "ok": 119999,
+   "errors": 0,
+   "error_rate": 0.0,
+   "achieved_ok_rps": 5999.9,
+   "ok_response_body_bytes": 122878976,
+   "achieved_ok_body_MBps": 6.14,
+   "client_connections_opened": 180,
+   "client_reconnects": 120,
+   "requests_per_client_connection": 834.3,
+   "per_path_ok": [
+    120,
+    120,
+    119,
+    119,
+    120,
+    119,
+    120,
+    120,
+    118,
+    119,
+    119,
+    119,
+    118,
+    120,
+    120,
+    120,
+    118,
+    120,
+    117,
+    120,
+    120,
+    120,
+    119,
+    118,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    119,
+    120,
+    119,
+    121,
+    120,
+    120,
+    120,
+    121,
+    119,
+    121,
+    121,
+    121,
+    121,
+    120,
+    121,
+    120,
+    121,
+    119,
+    120,
+    120,
+    119,
+    120,
+    121,
+    121,
+    121,
+    120,
+    121,
+    121,
+    118,
+    121,
+    121,
+    122,
+    121,
+    121,
+    121,
+    122,
+    120,
+    122,
+    121,
+    122,
+    120,
+    122,
+    122,
+    122,
+    122,
+    122,
+    122,
+    122,
+    121,
+    122,
+    120,
+    122,
+    120,
+    122,
+    122,
+    122,
+    122,
+    121,
+    122,
+    121,
+    120,
+    121,
+    121,
+    118,
+    120,
+    120,
+    121,
+    120,
+    121,
+    121,
+    120,
+    121,
+    120,
+    121,
+    121,
+    121,
+    121,
+    119,
+    120,
+    121,
+    120,
+    120,
+    120,
+    120,
+    120,
+    121,
+    120,
+    121,
+    121,
+    120,
+    121,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    119,
+    120,
+    120,
+    120,
+    119,
+    119,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    117,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    120,
+    119,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    120,
+    120,
+    119,
+    120,
+    120,
+    119,
+    119,
+    119,
+    120,
+    120,
+    119,
+    119,
+    118,
+    119,
+    120,
+    119,
+    120,
+    119,
+    119,
+    120,
+    119
+   ],
+   "error_status": {},
+   "error_kinds": {
+    "conn_dropped_idle": 120
+   },
+   "skipped_generator_queue_full": 0,
+   "unserved_at_end": 0
+  },
+  "latency_ms": {
+   "n": 119999,
+   "p50": 0.654,
+   "p90": 1.107,
+   "p95": 1.478,
+   "p99": 3.058,
+   "p999": 5.72,
+   "max": 12.278,
+   "mean": 0.768
+  },
+  "generator": {
+   "dispatch_lag_ms": {
+    "n": 149999,
+    "p50": 0.198,
+    "p90": 0.438,
+    "p95": 0.571,
+    "p99": 1.094,
+    "p999": 2.933,
+    "max": 6.703,
+    "mean": 0.242
+   },
+   "event_loop_stalls_over_50ms": {
+    "count": 0,
+    "max_ms": 0,
+    "total_s": 0
+   },
+   "cpu_seconds_total": 9.54,
+   "cores_available": 1,
+   "wall_s": 25.14,
+   "cpu_utilisation_of_cores": 0.379,
+   "note": "dispatch_lag p99 above a few ms or high cpu_utilisation means the generator, not the gateway, is limiting"
+  },
+  "connections": {
+   "target": 60,
+   "established": 60,
+   "alive_at_end": 60,
+   "connect_failures": {},
+   "dropped_while_open": 120,
+   "keepalive_touches": 0,
+   "touch_gap_max_s": 0.0,
+   "touches_later_than_touch_idle_plus_0.5s": 0,
+   "connect_wall_s_max": 0.07,
+   "connect_ms": {
+    "n": 180,
+    "p50": 0.207,
+    "p90": 2.079,
+    "p95": 2.554,
+    "p99": 2.786,
+    "p999": 5.857,
+    "max": 5.857,
+    "mean": 0.763
+   },
+   "prime_latency_ms": {
+    "n": 180,
+    "p50": 0.729,
+    "p90": 27.347,
+    "p95": 33.218,
+    "p99": 33.876,
+    "p999": 35.449,
+    "max": 35.449,
+    "mean": 8.44
+   }
+  },
+  "split_connections": {
+   "gw0": 60,
+   "gw1": 60,
+   "gw2": 60
+  }
+ },
+ "flags": [],
+ "gateway_stop": [
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797798712701,\"request_id\":1,\"route\":\"r00002\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":13.858834,\"upstream_ms\":0.57451,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797798712703,\"request_id\":5,\"route\":\"r00008\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":15.53364,\"upstream_ms\":0.28132500000000005,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797798712703,\"request_id\":4,\"route\":\"r00005\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":15.606677,\"upstream_ms\":0.24813100000000002,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 53049
+  },
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797798712712,\"request_id\":5,\"route\":\"r00012\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":23.813247999999998,\"upstream_ms\":0.477159,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797798712712,\"request_id\":4,\"route\":\"r00010\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":23.904192000000002,\"upstream_ms\":0.518316,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797798712712,\"request_id\":1,\"route\":\"r00001\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":25.158025000000002,\"upstream_ms\":0.530541,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 53071
+  },
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797798712701,\"request_id\":3,\"route\":\"r00011\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":11.916167999999999,\"upstream_ms\":0.459719,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797798712701,\"request_id\":2,\"route\":\"r00007\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":12.441202,\"upstream_ms\":0.5195310000000001,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797798712704,\"request_id\":6,\"route\":\"r00018\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":14.738728,\"upstream_ms\":0.265732,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 44059
+  }
+ ],
+ "loadavg_after": [
+  "2.29",
+  "2.61",
+  "2.19"
+ ]
+}

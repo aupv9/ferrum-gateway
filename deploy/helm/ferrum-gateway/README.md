@@ -20,6 +20,7 @@ helm install ferrum deploy/helm/ferrum-gateway -n ferrum-system --create-namespa
 | `controller.debounceMs`, `leaderElection`, `logLevel`, `extraArgs` | 100, true, info | Controller flags |
 | `gatewayClass.create`, `name`, `controllerName` | true, `ferrum`, `ferrum.io/gateway-controller` | |
 | `serviceMonitor.enabled` | false | Needs prometheus-operator CRDs |
+| `distributedRateLimit.enabled`, `configMapName`, `policy` | false, `ferrum-ratelimit`, `{backends: [], policies: []}` | FR-19 distributed rate limiting, see below |
 
 ## Gateway API CRDs
 
@@ -41,7 +42,7 @@ helm template ferrum deploy/helm/ferrum-gateway -n ferrum-system | kubectl apply
 The data plane runs with `ferrum run --kubernetes-secret` (features `kubernetes`) in the same image. The controller flags used by the
 chart are `--controller-name --class-name --namespace --leader-election --lease-name --data-plane-image --default-replicas
 --metrics-addr --debounce-ms`, plus `--supported-features` and `--data-plane-resources` (both set by the default values) and
-`--tenancy-configmap` (when `tenancy.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
+`--tenancy-configmap` (when `tenancy.enabled`) and `--rate-limit-policy` (when `distributedRateLimit.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
 controller's own default is 0.0.0.0:8080), for kubelet httpGet probes. All flags and values: `docs/book/src/reference/controller.md`.
 
 ## Hardening notes (RBAC, ACK trust, fencing)
@@ -95,3 +96,56 @@ grants:                                                 # cross-tenant Service u
 - Shared Gateways give logical isolation only (one process, shared CPU and memory). A tenant that needs hard isolation owns a Gateway
   (its own data plane, Service, config Secret and ports); the policy still applies to it.
 - Gateway API conformance is run with tenancy off (the default).
+
+## Distributed rate limiting (FR-19; off by default)
+
+Design: `docs/distributed-rate-limiting-design.md` section 7. `distributedRateLimit.enabled=true` renders
+`distributedRateLimit.policy` (a `DistributedRateLimitPolicy` map; `apiVersion` and `kind` are added) into the ConfigMap
+`distributedRateLimit.configMapName` (key `ratelimit.yaml`), mounts it read-only into the controller at `/etc/ferrum/ratelimit/`,
+passes `--rate-limit-policy=/etc/ferrum/ratelimit/ratelimit.yaml` and annotates the controller pod template with
+`checksum/ratelimit-policy`. The controller reads the file once at start (a missing, blank or invalid document, or tenant
+budgets without `tenancy.enabled`, exits 1; the render already fails for the last case), so any policy change rolls the
+controller. Disabled (the default) the rendered chart is byte-identical to the previous release; enabled with the default
+empty policy only the ConfigMap, the flag, the mount and the annotation are added, and the controller's output stays
+byte-identical until a policy binds a route. The controller RBAC is unchanged.
+
+```sh
+kubectl -n infra create secret generic ferrum-redis-public-v1 \
+  --from-file=ca.crt=ca.pem --from-file=username=user.txt --from-file=password=pass.txt   # per Gateway, by the operator
+helm upgrade --install ferrum deploy/helm/ferrum-gateway -n ferrum-system \
+  --set distributedRateLimit.enabled=true -f ratelimit-values.yaml
+```
+
+```yaml
+# ratelimit-values.yaml
+distributedRateLimit:
+  policy:
+    backends:
+      - gateway: infra/public                     # one entry per Gateway (<namespace>/<name>)
+        realm: prod-eu1
+        endpoint: redis-primary.cache.svc.cluster.local:6380
+        serverName: redis-primary.cache.svc.cluster.local
+        secretName: ferrum-redis-public-v1        # versioned; in the Gateway's namespace
+    policies:
+      - name: orders
+        targetRefs: [{kind: HTTPRoute, namespace: shop, name: orders}]
+        requestsPerSecond: 100
+        burst: 200
+        generation: 1                             # raise whenever requestsPerSecond or burst changes
+        failureMode: closed                       # required: open | closed
+```
+
+- **Backend Secret** (keys `ca.crt`, `username`, `password`): created by the operator, never by the chart. The controller only
+  watches its metadata; when a Gateway has a `backends` entry and the Secret exists, its data plane mounts it read-only at
+  `/etc/ferrum/ratelimit-backend/` (`defaultMode: 0440`, pod `fsGroup: 65532`). The data-plane Role is not widened. A
+  `backends` entry without policies (staging) already mounts it. Without the Secret, routes bound to a policy on that Gateway
+  are `Accepted=False/UnsupportedValue` and not served (never served without their limit).
+- **Rotation**: create `...-v2`, change `secretName`, upgrade. The controller rolls, the new name changes the data-plane pod
+  template and the pods roll; enforcement continues during the rollout. Delete `...-v1` after the rollout.
+- **Upgrade order**: upgrade with `enabled=false` first (every data plane rolls to the capable image), create the Secrets, then
+  enable. The controller publishes a Gateway's entries only once all of its pods run the configured data-plane image with the
+  current backend Secret mounted and `replicas` of them are Ready; until then the targets are `pending`
+  (`ferrum_controller_ratelimit_targets{state="pending"}`) and the config is published without them.
+- **Downgrade**: disable or empty the policy and wait for every ACK before rolling the data-plane image back.
+- Secret contents never appear in controller arguments, annotations, the ConfigMap or the config Secret (only file paths).
+

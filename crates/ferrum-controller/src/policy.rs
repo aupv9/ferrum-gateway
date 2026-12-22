@@ -50,7 +50,7 @@ pub fn parse_policy(text: &str) -> Result<TenancyConfig, String> {
     Ok(policy)
 }
 
-fn short(e: &serde_saphyr::Error) -> String {
+pub(crate) fn short(e: &serde_saphyr::Error) -> String {
     // Single line, bounded: the YAML error text names a field or a position, not a secret.
     e.to_string()
         .lines()
@@ -103,6 +103,8 @@ pub fn validate_policy(policy: &TenancyConfig) -> Result<(), String> {
         admin: None,
         telemetry: None,
         tenancy: Some(policy.clone()),
+        rate_limit_backend: None,
+        distributed_rate_limits: Vec::new(),
     };
     ferrum_config::tenancy::validate_tenancy(&stand_in)
         .map_err(|e| format!("invalid tenancy policy: {e}"))?;

@@ -356,9 +356,19 @@ impl TenantService {
             Some(r) => (r.state, r.from_backup),
             None => {
                 // No sidecar: start from the recovered composed configuration when it already
-                // is a tenancy configuration, otherwise from the file.
+                // is a tenancy configuration, otherwise from the file. The file also wins when
+                // it composes to exactly that configuration (a first start): composing prunes
+                // FR-19 references to tenant routes that are not served yet, so a base split
+                // back out of the composition would lose them (design section 2.3).
                 let current = manager.current();
-                let source = if current.config.tenancy.is_some() {
+                let from_file = || {
+                    initial_state(&initial)
+                        .and_then(|state| compose_state(&state, &asset_root, &options.reserved))
+                        .is_ok_and(|composed| {
+                            config_digest(&composed.config) == config_digest(&current.config)
+                        })
+                };
+                let source = if current.config.tenancy.is_some() && !from_file() {
                     (*current.config).clone()
                 } else {
                     initial

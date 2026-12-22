@@ -1,0 +1,4 @@
+# FR-19 (RL-10) --nested-sandbox only: containerd may not lower oom_score_adj below its own value (runners without
+# CAP_SYS_RESOURCE, where runc fails with "failed to update /proc/self/oom_score_adj: Permission denied").
+[plugins.'io.containerd.cri.v1.runtime']
+  restrict_oom_score_adj = true

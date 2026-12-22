@@ -1,0 +1,69 @@
+===== block 1 =====
+===== block 2 =====
+===== block 3 =====
+Configuration is valid.
+Configuration is valid.
+shared limit
+shared limit
+===== block 4 =====
+===== block 5 =====
+===== block 6 =====
+commands
+-@all +evalsha +set +script|load +get +time
+keys
+~ferrum:rl:v1:demo:*
+===== block 7 =====
+total 12
+-rw-r--r-- 1 root root 595 Dec 20 21:56 ca.crt
+-rw------- 1 root root  65 Dec 20 21:56 password
+-rw-r--r-- 1 root root  10 Dec 20 21:56 username
+===== block 8 =====
+Configuration is valid.
+Configuration is valid.
+distributed_rate_limit_policies 2
+distributed_rate_limit_policies 2
+===== block 9 =====
+200 200 200 200 200 200 200 200 
+429 429 429 
+HTTP/1.1 429 Too Many Requests
+retry-after: 1
+200 200 
+distributed_rate_limit_checks_total{kind="route",outcome="allowed",reason="none"} 8
+distributed_rate_limit_checks_total{kind="route",outcome="allowed",reason="none"} 2
+distributed_rate_limit_checks_total{kind="route",outcome="denied",reason="none"} 4
+===== block 10 =====
+1
+503 503 503 503 503 503 
+200 200 200 
+HTTP/1.1 503 Service Unavailable
+retry-after: 5
+distributed_rate_limit_checks_total{kind="route",outcome="failed_open",reason="breaker_open"} 3
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="connect"} 5
+distributed_rate_limit_checks_total{kind="route",outcome="failed_closed",reason="breaker_open"} 2
+distributed_rate_limit_breaker_state 2
+===== block 11 =====
+0
+200 200 200 
+200 200 200 200 200 429 429 429 429 
+===== block 12 =====
+OK
+Configuration is valid.
+200 200 
+200 200 
+OK
+OK
+distributed_rate_limit_connects_total{result="ok"} 3
+distributed_rate_limit_connects_total{result="connect"} 1
+distributed_rate_limit_connects_total{result="tls"} 0
+distributed_rate_limit_connects_total{result="auth"} 0
+===== block 13 =====
+Configuration is valid.
+Configuration reload rejected: distributedRateLimits[0].generation: requestsPerSecond or burst changed: generation must be higher than 1
+reload_total{result="success"} 3
+reload_total{result="failure"} 1
+===== block 14 =====
+reload_total{result="success"} 4
+reload_total{result="failure"} 1
+===== block 15 =====
+distributed_rate_limit_breaker_state 0
+distributed_rate_limit_policies 0

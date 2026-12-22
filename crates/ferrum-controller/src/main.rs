@@ -89,6 +89,20 @@ async fn wait_for_signal() {
 }
 
 async fn run(cfg: Config) -> Result<(), String> {
+    // FR-19 distributed rate limit policy: read once, before anything touches the cluster. A
+    // missing, unreadable or invalid file (or tenant budgets without tenancy) exits 1; the view is
+    // immutable for the life of the process (a change rolls the controller, Helm checksum).
+    let rate_limits = cfg
+        .load_rate_limit_policy()
+        .map_err(|e| format!("--rate-limit-policy: {e}"))?;
+    if let Some(p) = &rate_limits {
+        tracing::info!(
+            backends = p.backends.len(),
+            policies = p.policies.len(),
+            targets = p.target_count(),
+            "distributed rate limit policy loaded"
+        );
+    }
     tracing::info!(
         controller = %cfg.controller_name,
         class = %cfg.class_name,
@@ -112,6 +126,9 @@ async fn run(cfg: Config) -> Result<(), String> {
     let api: Arc<dyn KubeApi> = Arc::new(FencedApi::new(raw_api.clone(), fence.clone()));
     let clock = Arc::new(SystemClock);
     let metrics = Arc::new(Metrics::default());
+    if let Some(p) = &rate_limits {
+        metrics.set_ratelimit_policy(Some(p.target_count()));
+    }
 
     let listener = health::bind(cfg.metrics_addr)
         .await
@@ -206,6 +223,9 @@ async fn run(cfg: Config) -> Result<(), String> {
     .with_fence(fence.clone());
     if let Some(p) = &policy {
         rec = rec.with_policy(p.clone());
+    }
+    if let Some(p) = &rate_limits {
+        rec = rec.with_rate_limits(p.clone());
     }
     let rec = Arc::new(rec);
 

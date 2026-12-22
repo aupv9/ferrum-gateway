@@ -13,7 +13,10 @@ use ferrum_config::tenancy::{
     slice_canonical_bytes, split_tenant_objects, strip_tenant_objects, validate_tenancy,
     verify_composed,
 };
-use ferrum_config::{parse, validate, validate_assets, validate_upstream_fragment};
+use ferrum_config::{
+    collect_assets, load, load_with_assets, load_with_assets_limited, parse, validate,
+    validate_assets, validate_distributed, validate_platform, validate_upstream_fragment,
+};
 use ferrum_model::{Config, Grant, GrantKind, PortRange, TenantSlice, Upstream};
 use ferrum_tenancy::{Exclusion, ExclusionReason as R, ObjectKind};
 use openssl::{
@@ -2094,5 +2097,265 @@ fn fr17_tenant_cors_wildcard_origin_with_credentials_is_refused() {
     assert_eq!(
         route_ids(&c),
         ["platform-health", "acme/anon", "acme/named"]
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// FR-19 (RL-05): platform distributed limits that name tenant routes (design section 8)
+// ---------------------------------------------------------------------------------------------
+
+fn with_distributed(fx: &mut Fx, routes: &[&str]) {
+    fx.base.rate_limit_backend = Some(
+        serde_json::from_value(serde_json::json!({
+            "realm": "prod-eu1",
+            "endpoint": "redis.internal.example:6380",
+            "caFile": "/etc/ferrum/redis/ca.crt",
+            "usernameFile": "/etc/ferrum/redis/username",
+            "passwordFile": "/etc/ferrum/redis/password",
+        }))
+        .unwrap(),
+    );
+    fx.base.distributed_rate_limits = serde_json::from_value(serde_json::json!([
+        {"id": "acme-orders", "owner": "acme", "routes": routes,
+         "requestsPerSecond": 1, "burst": 8, "generation": 1, "failureMode": "closed"},
+        {"id": "acme-total", "kind": "tenant", "owner": "globex",
+         "requestsPerSecond": 10, "burst": 20, "generation": 1, "failureMode": "open"},
+    ]))
+    .unwrap();
+}
+
+#[test]
+fn fr19_compose_drops_references_to_routes_the_tenant_no_longer_serves() {
+    let mut fx = Fx::new();
+    with_distributed(&mut fx, &["acme/orders", "acme/carts"]);
+    let both = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n  - {id: carts, listener: web, host: acme.example.com, pathPrefix: /carts, upstream: api}\n";
+    let composed = fx.compose(&acme_basic(both));
+    validate(&composed.config).unwrap();
+    assert_eq!(
+        composed.config.distributed_rate_limits[0].routes,
+        ["acme/orders", "acme/carts"]
+    );
+    // The tenant deletes one route: its reference goes, the other route stays bound. Strict
+    // (the tenant's own PUT) and lenient composition both succeed.
+    let one_route = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n";
+    for strict in [None, Some("acme")] {
+        let composed = fx.try_compose(&acme_basic(one_route), strict).unwrap();
+        validate(&composed.config).unwrap();
+        assert_eq!(
+            composed.config.distributed_rate_limits[0].routes,
+            ["acme/orders"]
+        );
+        assert_eq!(composed.config.distributed_rate_limits.len(), 2);
+    }
+    // An excluded route (here: a host the tenant does not own) is not served either.
+    let excluded_route = "  - {id: orders, listener: web, host: globex.example.com, pathPrefix: /orders, upstream: api}\n";
+    let composed = fx.compose(&acme_basic(excluded_route));
+    validate(&composed.config).unwrap();
+    assert_eq!(composed.config.distributed_rate_limits.len(), 1);
+    // No route left: the route entry is dropped; the tenant-kind entry is untouched.
+    let composed = fx.compose(&acme_basic(""));
+    validate(&composed.config).unwrap();
+    assert_eq!(composed.config.distributed_rate_limits.len(), 1);
+    assert_eq!(composed.config.distributed_rate_limits[0].id, "acme-total");
+}
+
+#[test]
+fn fr19_compose_keeps_platform_mistakes_and_forged_owners_invalid() {
+    let mut fx = Fx::new();
+    let orders = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n";
+    // A reference outside the owner's namespace is never pruned: owner mismatch or a missing
+    // route stays a platform error.
+    for routes in [
+        &["acme/orders", "platform-health"][..],
+        &["acme/orders", "globex/ghost"],
+    ] {
+        with_distributed(&mut fx, routes);
+        let error = match fx.try_compose(&acme_basic(orders), None) {
+            Err(ComposeError::Platform(error)) => error,
+            other => panic!("expected a platform error, got {other:?}"),
+        };
+        assert_eq!(
+            error.field(),
+            "distributedRateLimits[0].routes[1]",
+            "{error}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FR-19 (RL-09 case C): the platform base of delegated mode names tenant routes it does not
+// contain (design sections 2.2 and 2.3)
+// ---------------------------------------------------------------------------------------------
+
+fn entry(id: &str, owner: Option<&str>, routes: &[&str]) -> ferrum_model::DistributedRateLimit {
+    let mut value = serde_json::json!({
+        "id": id, "routes": routes, "requestsPerSecond": 1, "burst": 8, "generation": 1,
+        "failureMode": "closed",
+    });
+    if let Some(owner) = owner {
+        value["owner"] = owner.into();
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+fn tenant_kind(id: &str, owner: &str) -> ferrum_model::DistributedRateLimit {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "kind": "tenant", "owner": owner, "requestsPerSecond": 1, "burst": 8,
+        "generation": 1, "failureMode": "open",
+    }))
+    .unwrap()
+}
+
+#[test]
+fn fr19_platform_base_defers_references_to_tenant_routes_to_the_composition() {
+    let mut fx = Fx::new();
+    with_distributed(&mut fx, &["acme/orders"]);
+    let base = fx.base.clone();
+    let json = serde_json::to_vec(&base).unwrap();
+    let path = fx.dir.path().join("platform.json");
+    fs::write(&path, &json).unwrap();
+    // The operator's document (file, admin API body, sidecar platform base) is a platform base:
+    // the tenant route is not part of it yet.
+    validate_platform(&base).unwrap();
+    parse(&json).unwrap();
+    load(&path).unwrap();
+    load_with_assets(&path).unwrap();
+    // As a served configuration (composed, recovered, Kubernetes) the route must exist.
+    for (name, result) in [
+        ("validate", validate(&base)),
+        ("validate_distributed", validate_distributed(&base)),
+        ("collect_assets", collect_assets(&base).map(drop)),
+        (
+            "load_with_assets_limited",
+            load_with_assets_limited(&path, 8 * 1024 * 1024).map(drop),
+        ),
+    ] {
+        let error = result.expect_err(name);
+        assert_eq!(
+            error.field(),
+            "distributedRateLimits[0].routes[0]",
+            "{name}"
+        );
+        assert!(
+            error.message().contains("route does not exist"),
+            "{name}: {error}"
+        );
+    }
+
+    let orders = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, upstream: api}\n";
+    // The tenant serves the route: the composed configuration binds it under every rule.
+    let composed = fx.compose(&acme_basic(orders));
+    validate(&composed.config).unwrap();
+    assert_eq!(
+        composed.config.distributed_rate_limits[0].routes,
+        ["acme/orders"]
+    );
+    // It does not (yet): the composition prunes the reference and the entry, so the served
+    // configuration never names a missing route. Publishing the route later binds it.
+    let composed = fx.compose(&acme_basic(""));
+    validate(&composed.config).unwrap();
+    assert_eq!(composed.config.distributed_rate_limits.len(), 1);
+    assert_eq!(composed.config.distributed_rate_limits[0].id, "acme-total");
+    // A route that exists is never skipped: a tenant redirect route is refused when composed.
+    let redirect = "  - {id: orders, listener: web, host: acme.example.com, pathPrefix: /orders, redirect: {scheme: https}}\n";
+    match fx.try_compose(&acme_basic(redirect), Some("acme")) {
+        Err(ComposeError::Platform(error)) => {
+            assert_eq!(error.field(), "distributedRateLimits[0].routes[0]");
+            assert!(error.message().contains("redirect routes"), "{error}");
+        }
+        other => panic!("expected a platform error, got {other:?}"),
+    }
+}
+
+#[test]
+fn fr19_platform_base_still_checks_owner_shape_and_coverage() {
+    let mut fx = Fx::new();
+    with_distributed(&mut fx, &["acme/orders"]);
+    let cases: Vec<(Vec<ferrum_model::DistributedRateLimit>, &str, &str)> = vec![
+        // Forged ownership: the composed ID names another tenant, or the platform.
+        (
+            vec![entry("o", Some("acme"), &["globex/orders"])],
+            "distributedRateLimits[0].routes[0]",
+            "owner mismatch",
+        ),
+        (
+            vec![entry("o", None, &["acme/orders"])],
+            "distributedRateLimits[0].routes[0]",
+            "owner mismatch",
+        ),
+        (
+            vec![entry("o", Some("acme"), &["platform-health"])],
+            "distributedRateLimits[0].routes[0]",
+            "owner mismatch",
+        ),
+        // A platform entry on a missing platform route.
+        (
+            vec![entry("o", None, &["missing"])],
+            "distributedRateLimits[0].routes[0]",
+            "route does not exist",
+        ),
+        // Not the composed ID of a declared tenant's route.
+        (
+            vec![entry("o", Some("acme"), &["acme/a/b"])],
+            "distributedRateLimits[0].routes[0]",
+            "route does not exist",
+        ),
+        (
+            vec![entry("o", Some("acme"), &["umbrella/orders"])],
+            "distributedRateLimits[0].routes[0]",
+            "route does not exist",
+        ),
+        (
+            vec![entry("o", Some("umbrella"), &["umbrella/orders"])],
+            "distributedRateLimits[0].owner",
+            "not a declared tenant",
+        ),
+        // At most one entry per route, deferred or not.
+        (
+            vec![entry("o", Some("acme"), &["acme/orders", "acme/orders"])],
+            "distributedRateLimits[0].routes[1]",
+            "duplicate route",
+        ),
+        (
+            vec![
+                entry("a", Some("acme"), &["acme/orders"]),
+                entry("b", Some("acme"), &["acme/orders"]),
+            ],
+            "distributedRateLimits[1].routes[0]",
+            "covered by more than one",
+        ),
+        (
+            vec![
+                tenant_kind("t", "acme"),
+                entry("o", Some("acme"), &["acme/orders"]),
+            ],
+            "distributedRateLimits[1].routes[0]",
+            "covered by more than one",
+        ),
+    ];
+    for (limits, field, message) in cases {
+        let mut config = fx.base.clone();
+        config.distributed_rate_limits = limits;
+        for (name, result) in [
+            ("validate_platform", validate_platform(&config)),
+            (
+                "parse",
+                parse(&serde_json::to_vec(&config).unwrap()).map(drop),
+            ),
+        ] {
+            let error = result.expect_err(name);
+            assert_eq!(error.field(), field, "{name}: {error}");
+            assert!(error.message().contains(message), "{name}: {error}");
+        }
+        // The served-configuration pass refuses it too (possibly earlier, at a missing route).
+        validate(&config).expect_err("validate");
+    }
+    // Without tenancy nothing is deferred: the platform pass is the full one.
+    let mut config = fx.base.clone();
+    config.tenancy = None;
+    config.distributed_rate_limits = vec![entry("o", None, &["missing"])];
+    assert_eq!(
+        validate_platform(&config).unwrap_err().field(),
+        validate(&config).unwrap_err().field()
     );
 }

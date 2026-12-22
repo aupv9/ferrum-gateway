@@ -76,6 +76,15 @@ class BackendHandler(socketserver.BaseRequestHandler):
                     if not chunk:
                         return
                     body += chunk
+            # The same for a chunked body. An answer sent first commits a 200 at the gateway before it can see
+            # that the body exceeds maxBodyBytes; /echo/sink covers that early response on purpose.
+            if (line.lower().startswith("transfer-encoding:") and head.startswith("POST")
+                    and not head.split(" ")[1].startswith(("/echo/sink", "/early"))):
+                while not body.endswith(b"0\r\n\r\n"):
+                    chunk = self.request.recv(65536)
+                    if not chunk:
+                        return
+                    body += chunk
         with self.server.lock:
             self.server.requests.append(head)
         path = head.split(" ", 2)[1]

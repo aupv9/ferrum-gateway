@@ -1,0 +1,1492 @@
+{
+ "scenario": "outage",
+ "meta": {
+  "label": "INDICATIVE, NON-AUTHORITATIVE: one 4-vCPU Linux VM; the generator, the gateways, the upstream and Redis (TLS, loopback) share the host (pinned CPU sets), so Redis is 'in the same zone' only in the sense of the same host. Not a capacity claim for separate hosts.",
+  "utc": "2026-12-20T20:12:41+00:00",
+  "host": {
+   "kernel": "6.18.44-fc-v3140",
+   "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "cpus": 4,
+   "python": "3.13.18"
+  },
+  "harness_head": "9628a170733f",
+  "harness_dirty": true,
+  "cpusets": {
+   "loadgen": "0",
+   "upstream": "1",
+   "gateways": "2,3",
+   "redis": "2,3"
+  },
+  "binaries": {
+   "cand": {
+    "path": "/tmp/claude-0/s/238244565509/scratchpad/RL-11/bin/ferrum-cand",
+    "sha256": "bc838832c1f0a6cff513e6b0e7dce9d05493dc86fa7eb0d2be4196789b6c73c7"
+   }
+  },
+  "redis_server": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=d064f9f48c901a92"
+ },
+ "cycles": [
+  {
+   "cycle": 1,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27188,
+     27336,
+     27600
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 992,
+      "failed_closed/breaker_open": 148,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 2,
+      "failed_open/breaker_open": 148,
+      "failed_open/tls": 2
+     },
+     {
+      "allowed/none": 992,
+      "failed_closed/breaker_open": 148,
+      "failed_closed/tls": 2,
+      "failed_open/breaker_open": 148,
+      "failed_open/io": 1,
+      "failed_open/tls": 2
+     },
+     {
+      "allowed/none": 992,
+      "failed_closed/breaker_open": 148,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 2,
+      "failed_open/breaker_open": 148,
+      "failed_open/tls": 2
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27276,
+     27400,
+     27688
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 1218,
+      "failed_closed/breaker_open": 250,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 2,
+      "failed_open/breaker_open": 250,
+      "failed_open/tls": 2
+     },
+     {
+      "allowed/none": 1218,
+      "failed_closed/breaker_open": 250,
+      "failed_closed/tls": 2,
+      "failed_open/breaker_open": 250,
+      "failed_open/io": 1,
+      "failed_open/tls": 2
+     },
+     {
+      "allowed/none": 1219,
+      "failed_closed/breaker_open": 249,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 2,
+      "failed_open/breaker_open": 250,
+      "failed_open/tls": 2
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.31
+  },
+  {
+   "cycle": 2,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27304,
+     27416,
+     27724
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 1219,
+      "failed_closed/breaker_open": 398,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 4,
+      "failed_open/breaker_open": 398,
+      "failed_open/tls": 4
+     },
+     {
+      "allowed/none": 1218,
+      "failed_closed/breaker_open": 398,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 4,
+      "failed_open/breaker_open": 398,
+      "failed_open/io": 1,
+      "failed_open/tls": 4
+     },
+     {
+      "allowed/none": 1219,
+      "failed_closed/breaker_open": 397,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 4,
+      "failed_open/breaker_open": 398,
+      "failed_open/io": 1,
+      "failed_open/tls": 4
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27356,
+     27480,
+     27768
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 1445,
+      "failed_closed/breaker_open": 500,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 4,
+      "failed_open/breaker_open": 500,
+      "failed_open/tls": 4
+     },
+     {
+      "allowed/none": 1446,
+      "failed_closed/breaker_open": 499,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 4,
+      "failed_open/breaker_open": 500,
+      "failed_open/io": 1,
+      "failed_open/tls": 4
+     },
+     {
+      "allowed/none": 1445,
+      "failed_closed/breaker_open": 499,
+      "failed_closed/io": 1,
+      "failed_closed/tls": 4,
+      "failed_open/breaker_open": 500,
+      "failed_open/io": 1,
+      "failed_open/tls": 4
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.31
+  },
+  {
+   "cycle": 3,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27376,
+     27516,
+     27816
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 1445,
+      "failed_closed/breaker_open": 648,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 6,
+      "failed_open/breaker_open": 648,
+      "failed_open/io": 1,
+      "failed_open/tls": 6
+     },
+     {
+      "allowed/none": 1446,
+      "failed_closed/breaker_open": 647,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 6,
+      "failed_open/breaker_open": 648,
+      "failed_open/io": 1,
+      "failed_open/tls": 6
+     },
+     {
+      "allowed/none": 1445,
+      "failed_closed/breaker_open": 647,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 6,
+      "failed_open/breaker_open": 648,
+      "failed_open/io": 1,
+      "failed_open/tls": 6
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27436,
+     27560,
+     27868
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 1672,
+      "failed_closed/breaker_open": 750,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 6,
+      "failed_open/breaker_open": 749,
+      "failed_open/io": 1,
+      "failed_open/tls": 6
+     },
+     {
+      "allowed/none": 1673,
+      "failed_closed/breaker_open": 748,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 6,
+      "failed_open/breaker_open": 750,
+      "failed_open/io": 1,
+      "failed_open/tls": 6
+     },
+     {
+      "allowed/none": 1672,
+      "failed_closed/breaker_open": 748,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 6,
+      "failed_open/breaker_open": 750,
+      "failed_open/io": 1,
+      "failed_open/tls": 6
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.31
+  },
+  {
+   "cycle": 4,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27444,
+     27576,
+     27872
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 1672,
+      "failed_closed/breaker_open": 898,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 8,
+      "failed_open/breaker_open": 897,
+      "failed_open/io": 1,
+      "failed_open/tls": 8
+     },
+     {
+      "allowed/none": 1673,
+      "failed_closed/breaker_open": 896,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 8,
+      "failed_open/breaker_open": 898,
+      "failed_open/io": 2,
+      "failed_open/tls": 8
+     },
+     {
+      "allowed/none": 1672,
+      "failed_closed/breaker_open": 896,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 8,
+      "failed_open/breaker_open": 898,
+      "failed_open/io": 2,
+      "failed_open/tls": 8
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     1.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27436,
+     27572,
+     27872
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 1899,
+      "failed_closed/breaker_open": 999,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 8,
+      "failed_open/breaker_open": 999,
+      "failed_open/io": 1,
+      "failed_open/tls": 8
+     },
+     {
+      "allowed/none": 1899,
+      "failed_closed/breaker_open": 998,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 8,
+      "failed_open/breaker_open": 999,
+      "failed_open/io": 2,
+      "failed_open/tls": 8
+     },
+     {
+      "allowed/none": 1899,
+      "failed_closed/breaker_open": 998,
+      "failed_closed/io": 2,
+      "failed_closed/tls": 8,
+      "failed_open/breaker_open": 999,
+      "failed_open/io": 2,
+      "failed_open/tls": 8
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.31
+  },
+  {
+   "cycle": 5,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27436,
+     27568,
+     27856
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 1899,
+      "failed_closed/breaker_open": 1147,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 10,
+      "failed_open/breaker_open": 1147,
+      "failed_open/io": 2,
+      "failed_open/tls": 10
+     },
+     {
+      "allowed/none": 1900,
+      "failed_closed/breaker_open": 1146,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 10,
+      "failed_open/breaker_open": 1147,
+      "failed_open/io": 2,
+      "failed_open/tls": 10
+     },
+     {
+      "allowed/none": 1899,
+      "failed_closed/breaker_open": 1146,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 10,
+      "failed_open/breaker_open": 1147,
+      "failed_open/io": 2,
+      "failed_open/tls": 10
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27388,
+     27568,
+     27872
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 2126,
+      "failed_closed/breaker_open": 1249,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 10,
+      "failed_open/breaker_open": 1248,
+      "failed_open/io": 2,
+      "failed_open/tls": 10
+     },
+     {
+      "allowed/none": 2127,
+      "failed_closed/breaker_open": 1247,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 10,
+      "failed_open/breaker_open": 1249,
+      "failed_open/io": 2,
+      "failed_open/tls": 10
+     },
+     {
+      "allowed/none": 2127,
+      "failed_closed/breaker_open": 1247,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 10,
+      "failed_open/breaker_open": 1249,
+      "failed_open/io": 2,
+      "failed_open/tls": 10
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.32
+  },
+  {
+   "cycle": 6,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27384,
+     27564,
+     27872
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 2126,
+      "failed_closed/breaker_open": 1397,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 12,
+      "failed_open/breaker_open": 1396,
+      "failed_open/io": 2,
+      "failed_open/tls": 12
+     },
+     {
+      "allowed/none": 2127,
+      "failed_closed/breaker_open": 1395,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 12,
+      "failed_open/breaker_open": 1397,
+      "failed_open/io": 3,
+      "failed_open/tls": 12
+     },
+     {
+      "allowed/none": 2127,
+      "failed_closed/breaker_open": 1395,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 12,
+      "failed_open/breaker_open": 1397,
+      "failed_open/io": 2,
+      "failed_open/tls": 12
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27388,
+     27572,
+     27832
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 2353,
+      "failed_closed/breaker_open": 1498,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 12,
+      "failed_open/breaker_open": 1498,
+      "failed_open/io": 2,
+      "failed_open/tls": 12
+     },
+     {
+      "allowed/none": 2353,
+      "failed_closed/breaker_open": 1497,
+      "failed_closed/io": 3,
+      "failed_closed/tls": 12,
+      "failed_open/breaker_open": 1499,
+      "failed_open/io": 3,
+      "failed_open/tls": 12
+     },
+     {
+      "allowed/none": 2352,
+      "failed_closed/breaker_open": 1497,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 12,
+      "failed_open/breaker_open": 1499,
+      "failed_open/io": 2,
+      "failed_open/tls": 12
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.31
+  },
+  {
+   "cycle": 7,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27392,
+     27584,
+     27820
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 2353,
+      "failed_closed/breaker_open": 1646,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 14,
+      "failed_open/breaker_open": 1646,
+      "failed_open/io": 3,
+      "failed_open/tls": 14
+     },
+     {
+      "allowed/none": 2353,
+      "failed_closed/breaker_open": 1645,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 14,
+      "failed_open/breaker_open": 1647,
+      "failed_open/io": 3,
+      "failed_open/tls": 14
+     },
+     {
+      "allowed/none": 2352,
+      "failed_closed/breaker_open": 1645,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 14,
+      "failed_open/breaker_open": 1647,
+      "failed_open/io": 2,
+      "failed_open/tls": 14
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27404,
+     27548,
+     27832
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 2578,
+      "failed_closed/breaker_open": 1748,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 14,
+      "failed_open/breaker_open": 1748,
+      "failed_open/io": 3,
+      "failed_open/tls": 14
+     },
+     {
+      "allowed/none": 2579,
+      "failed_closed/breaker_open": 1746,
+      "failed_closed/io": 4,
+      "failed_closed/tls": 14,
+      "failed_open/breaker_open": 1749,
+      "failed_open/io": 3,
+      "failed_open/tls": 14
+     },
+     {
+      "allowed/none": 2578,
+      "failed_closed/breaker_open": 1747,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 14,
+      "failed_open/breaker_open": 1749,
+      "failed_open/io": 2,
+      "failed_open/tls": 14
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.27,
+   "cycle_s": 7.31
+  },
+  {
+   "cycle": 8,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27400,
+     27544,
+     27828
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 2579,
+      "failed_closed/breaker_open": 1896,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 16,
+      "failed_open/breaker_open": 1896,
+      "failed_open/io": 3,
+      "failed_open/tls": 16
+     },
+     {
+      "allowed/none": 2579,
+      "failed_closed/breaker_open": 1894,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 16,
+      "failed_open/breaker_open": 1897,
+      "failed_open/io": 3,
+      "failed_open/tls": 16
+     },
+     {
+      "allowed/none": 2578,
+      "failed_closed/breaker_open": 1895,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 16,
+      "failed_open/breaker_open": 1897,
+      "failed_open/io": 3,
+      "failed_open/tls": 16
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27400,
+     27560,
+     27844
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 2805,
+      "failed_closed/breaker_open": 1998,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 16,
+      "failed_open/breaker_open": 1998,
+      "failed_open/io": 3,
+      "failed_open/tls": 16
+     },
+     {
+      "allowed/none": 2806,
+      "failed_closed/breaker_open": 1996,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 16,
+      "failed_open/breaker_open": 1999,
+      "failed_open/io": 3,
+      "failed_open/tls": 16
+     },
+     {
+      "allowed/none": 2805,
+      "failed_closed/breaker_open": 1997,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 16,
+      "failed_open/breaker_open": 1999,
+      "failed_open/io": 3,
+      "failed_open/tls": 16
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.32
+  },
+  {
+   "cycle": 9,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27412,
+     27552,
+     27836
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 2806,
+      "failed_closed/breaker_open": 2146,
+      "failed_closed/io": 6,
+      "failed_closed/tls": 18,
+      "failed_open/breaker_open": 2146,
+      "failed_open/io": 3,
+      "failed_open/tls": 18
+     },
+     {
+      "allowed/none": 2806,
+      "failed_closed/breaker_open": 2144,
+      "failed_closed/io": 6,
+      "failed_closed/tls": 18,
+      "failed_open/breaker_open": 2147,
+      "failed_open/io": 3,
+      "failed_open/tls": 18
+     },
+     {
+      "allowed/none": 2805,
+      "failed_closed/breaker_open": 2145,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 18,
+      "failed_open/breaker_open": 2147,
+      "failed_open/io": 4,
+      "failed_open/tls": 18
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     37,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27408,
+     27560,
+     27840
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 3032,
+      "failed_closed/breaker_open": 2248,
+      "failed_closed/io": 6,
+      "failed_closed/tls": 18,
+      "failed_open/breaker_open": 2248,
+      "failed_open/io": 3,
+      "failed_open/tls": 18
+     },
+     {
+      "allowed/none": 3033,
+      "failed_closed/breaker_open": 2246,
+      "failed_closed/io": 6,
+      "failed_closed/tls": 18,
+      "failed_open/breaker_open": 2249,
+      "failed_open/io": 3,
+      "failed_open/tls": 18
+     },
+     {
+      "allowed/none": 3033,
+      "failed_closed/breaker_open": 2247,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 18,
+      "failed_open/breaker_open": 2248,
+      "failed_open/io": 4,
+      "failed_open/tls": 18
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.32
+  },
+  {
+   "cycle": 10,
+   "during": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "breaker": [
+     2.0,
+     2.0,
+     2.0
+    ],
+    "fds": [
+     36,
+     36,
+     36
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27416,
+     27556,
+     27832
+    ],
+    "redis_clients": 1,
+    "shim_open": 0,
+    "checks": [
+     {
+      "allowed/none": 3033,
+      "failed_closed/breaker_open": 2396,
+      "failed_closed/io": 7,
+      "failed_closed/tls": 20,
+      "failed_open/breaker_open": 2396,
+      "failed_open/io": 3,
+      "failed_open/tls": 20
+     },
+     {
+      "allowed/none": 3033,
+      "failed_closed/breaker_open": 2394,
+      "failed_closed/io": 7,
+      "failed_closed/tls": 20,
+      "failed_open/breaker_open": 2397,
+      "failed_open/io": 3,
+      "failed_open/tls": 20
+     },
+     {
+      "allowed/none": 3033,
+      "failed_closed/breaker_open": 2395,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 20,
+      "failed_open/breaker_open": 2396,
+      "failed_open/io": 5,
+      "failed_open/tls": 20
+     }
+    ]
+   },
+   "after": {
+    "in_flight": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "connections": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "breaker": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fds": [
+     38,
+     37,
+     37
+    ],
+    "threads": [
+     10,
+     10,
+     10
+    ],
+    "rss_kib": [
+     27416,
+     27564,
+     27836
+    ],
+    "redis_clients": 4,
+    "shim_open": 3,
+    "checks": [
+     {
+      "allowed/none": 3260,
+      "failed_closed/breaker_open": 2498,
+      "failed_closed/io": 7,
+      "failed_closed/tls": 20,
+      "failed_open/breaker_open": 2498,
+      "failed_open/io": 3,
+      "failed_open/tls": 20
+     },
+     {
+      "allowed/none": 3262,
+      "failed_closed/breaker_open": 2495,
+      "failed_closed/io": 7,
+      "failed_closed/tls": 20,
+      "failed_open/breaker_open": 2499,
+      "failed_open/io": 3,
+      "failed_open/tls": 20
+     },
+     {
+      "allowed/none": 3261,
+      "failed_closed/breaker_open": 2497,
+      "failed_closed/io": 5,
+      "failed_closed/tls": 20,
+      "failed_open/breaker_open": 2498,
+      "failed_open/io": 5,
+      "failed_open/tls": 20
+     }
+    ]
+   },
+   "breaker_closed_after_restore_s": 2.28,
+   "cycle_s": 7.33
+  }
+ ],
+ "offered_rps": 300,
+ "outage_s": 3,
+ "baseline": {
+  "in_flight": [
+   0.0,
+   0.0,
+   1.0
+  ],
+  "connections": [
+   1.0,
+   1.0,
+   1.0
+  ],
+  "breaker": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "fds": [
+   37,
+   37,
+   37
+  ],
+  "threads": [
+   10,
+   10,
+   10
+  ],
+  "rss_kib": [
+   27164,
+   27296,
+   27572
+  ],
+  "redis_clients": 4,
+  "shim_open": 3,
+  "checks": [
+   {
+    "allowed/none": 992
+   },
+   {
+    "allowed/none": 992
+   },
+   {
+    "allowed/none": 991
+   }
+  ]
+ },
+ "end": {
+  "in_flight": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "connections": [
+   1.0,
+   1.0,
+   1.0
+  ],
+  "breaker": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "fds": [
+   37,
+   37,
+   37
+  ],
+  "threads": [
+   10,
+   10,
+   10
+  ],
+  "rss_kib": [
+   27552,
+   27716,
+   28008
+  ],
+  "redis_clients": 4,
+  "shim_open": 3,
+  "checks": [
+   {
+    "allowed/none": 12954,
+    "failed_closed/breaker_open": 2498,
+    "failed_closed/io": 7,
+    "failed_closed/tls": 20,
+    "failed_open/breaker_open": 2498,
+    "failed_open/io": 3,
+    "failed_open/tls": 20
+   },
+   {
+    "allowed/none": 12956,
+    "failed_closed/breaker_open": 2495,
+    "failed_closed/io": 7,
+    "failed_closed/tls": 20,
+    "failed_open/breaker_open": 2499,
+    "failed_open/io": 3,
+    "failed_open/tls": 20
+   },
+   {
+    "allowed/none": 12955,
+    "failed_closed/breaker_open": 2497,
+    "failed_closed/io": 5,
+    "failed_closed/tls": 20,
+    "failed_open/breaker_open": 2498,
+    "failed_open/io": 5,
+    "failed_open/tls": 20
+   }
+  ]
+ },
+ "client": {
+  "status": {
+   "200": 46431,
+   "503": 7569
+  },
+  "latency_ms": {
+   "n": 54000,
+   "p50": 1.485,
+   "p99": 4.147,
+   "max": 9.524
+  }
+ },
+ "pass": {
+  "every_cycle_recovered": true,
+  "in_flight_zero_after_each_recovery": true,
+  "connections_within_max_connections": true,
+  "no_fd_growth": true,
+  "no_thread_growth": true,
+  "redis_clients_not_growing": true
+ },
+ "passed": true,
+ "gateway_stop": [
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797797562240,\"request_id\":1,\"route\":\"r00000\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":7.295338999999999,\"upstream_ms\":1.3031659999999998,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797562243,\"request_id\":2,\"route\":\"r00001\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.65822,\"upstream_ms\":0.234121,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797562253,\"request_id\":3,\"route\":\"r00000\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.553508,\"upstream_ms\":0.18894,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 18000
+  },
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797797562241,\"request_id\":1,\"route\":\"r00001\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":5.090936,\"upstream_ms\":0.618435,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797562247,\"request_id\":2,\"route\":\"r00000\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.595396,\"upstream_ms\":0.203278,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797562257,\"request_id\":3,\"route\":\"r00001\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.541571,\"upstream_ms\":0.188142,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 18000
+  },
+  {
+   "exit": 0,
+   "log_head": [
+    "{\"timestamp\":1797797562243,\"request_id\":1,\"route\":\"r00000\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":3.3525400000000003,\"upstream_ms\":0.48411,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797562250,\"request_id\":2,\"route\":\"r00001\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.547029,\"upstream_ms\":0.172728,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}",
+    "{\"timestamp\":1797797562260,\"request_id\":3,\"route\":\"r00000\",\"revision\":1,\"upstream\":\"u\",\"status\":200,\"total_ms\":0.588228,\"upstream_ms\":0.164253,\"bytes\":1024,\"error_class\":null,\"rate_limit_distributed\":\"allowed\",\"rate_limit_distributed_reason\":\"none\"}"
+   ],
+   "log_lines": 18000
+  }
+ ]
+}

@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferrum_gwapi::{
-    ClassOutcome, ClusterView, Condition, GatewayClass, GatewayOutcome, ObjectKey, Options,
+    ClassOutcome, ClusterView, Condition, GatewayClass, GatewayLimits, GatewayOutcome, ObjectKey,
+    Options, RateLimitBindings, RateLimitInput, RateLimitPolicy, Readiness, TargetState,
 };
 use ferrum_k8s_contract::{
     ContractError, FORMAT, ResourceNames, SecretMeta, decode_secret, digest, encode_secret,
@@ -33,6 +34,17 @@ use crate::validate;
 pub type GatewayTranslator =
     Arc<dyn Fn(&dyn ClusterView, &ObjectKey, &Options) -> GatewayOutcome + Send + Sync>;
 pub type ClassTranslator = Arc<dyn Fn(&GatewayClass, &Options) -> ClassOutcome + Send + Sync>;
+/// FR-19 seam: [`ferrum_gwapi::translate_gateway_with_rate_limits`] (used only with a policy).
+pub type RateLimitTranslator = Arc<
+    dyn Fn(
+            &dyn ClusterView,
+            &ObjectKey,
+            &Options,
+            &RateLimitInput<'_>,
+        ) -> (GatewayOutcome, RateLimitBindings)
+        + Send
+        + Sync,
+>;
 
 /// Maximum translate/fetch-secrets rounds per reconcile.
 const MAX_TRANSLATE_ROUNDS: usize = 3;
@@ -108,6 +120,35 @@ struct GwState {
     /// the route objects in the last published config: the in-memory half of the sticky
     /// admission set (the other half is the routes' own status, which survives a restart).
     admitted: HashSet<u64>,
+    /// FR-19: the last publication left distributed rate limit targets `pending` (data plane not
+    /// rolled out). The unchanged-config fast path is skipped so that the rollout publishes them.
+    ratelimit_pending: bool,
+}
+
+/// FR-19: the immutable distributed rate limit view of one Gateway reconcile (design
+/// `docs/distributed-rate-limiting-design.md` sections 7.3 to 7.6). The policy is the one loaded at
+/// boot (never re-read: a change rolls the controller); the Secret presence is sampled once from
+/// the metadata-only Secret watch, so translation, provisioning and publication agree.
+struct RateLimitView {
+    policy: Arc<RateLimitPolicy>,
+    /// The Gateway's backend Secret per the policy (`None`: no `backends` entry for the Gateway).
+    secret: Option<ObjectKey>,
+    /// The Secret exists (metadata watch). Its contents are never read by the controller.
+    secret_present: bool,
+    /// Filled in by the translation of this reconcile.
+    bindings: RateLimitBindings,
+}
+
+impl RateLimitView {
+    /// Name of the backend Secret to mount: a backend entry whose Secret exists. A backend entry
+    /// without targets (staging) is mounted too, so the data plane has rolled out with the
+    /// credentials before a policy needs them; a missing entry or Secret mounts nothing.
+    fn mounted_secret(&self) -> Option<&str> {
+        self.secret
+            .as_ref()
+            .filter(|_| self.secret_present)
+            .map(|s| s.name.as_str())
+    }
 }
 
 enum SecretSync {
@@ -254,6 +295,11 @@ pub struct Reconciler {
     fence: Option<Arc<Fence>>,
     /// Multi-tenancy policy (`None` = tenancy off, the v0.3 translation).
     policy: Option<Arc<PolicyHandle>>,
+    /// FR-19 translation seam (used only when `rate_limits` is set).
+    pub translate_gateway_with_rate_limits: RateLimitTranslator,
+    /// FR-19 distributed rate limit policy loaded at boot (`None` = feature off: the v0.4
+    /// translation, byte for byte).
+    rate_limits: Option<Arc<RateLimitPolicy>>,
     state: Mutex<HashMap<ObjectKey, GwState>>,
     /// Gateway -> route objects currently left out because of the route/size limit (F-032).
     overflow: Mutex<BTreeMap<String, usize>>,
@@ -285,6 +331,10 @@ impl Reconciler {
             translate_class: Arc::new(ferrum_gwapi::translate_class),
             fence: None,
             policy: None,
+            translate_gateway_with_rate_limits: Arc::new(|v, k, o, rl| {
+                ferrum_gwapi::translate_gateway_with_rate_limits(v, k, o, rl)
+            }),
+            rate_limits: None,
             state: Mutex::new(HashMap::new()),
             overflow: Mutex::new(BTreeMap::new()),
         }
@@ -298,6 +348,27 @@ impl Reconciler {
 
     pub fn set_policy(&mut self, policy: Arc<PolicyHandle>) {
         self.policy = Some(policy);
+    }
+
+    /// FR-19: enforces the distributed rate limit policy loaded at boot (`--rate-limit-policy`).
+    pub fn with_rate_limits(mut self, policy: Arc<RateLimitPolicy>) -> Self {
+        self.rate_limits = Some(policy);
+        self
+    }
+
+    /// The FR-19 view of one reconcile of `gw` (`None` = feature off).
+    fn rate_limit_view(&self, gw: &ObjectKey) -> Option<RateLimitView> {
+        let policy = self.rate_limits.clone()?;
+        let secret = policy.backend_secret(gw);
+        let secret_present = secret
+            .as_ref()
+            .is_some_and(|s| self.stores.secret_meta(s).is_some());
+        Some(RateLimitView {
+            policy,
+            secret,
+            secret_present,
+            bindings: RateLimitBindings::default(),
+        })
     }
 
     /// Translator options with the current policy applied.
@@ -545,29 +616,7 @@ impl Reconciler {
         assets: &[ferrum_k8s_contract::Asset],
     ) -> Result<Result<(ferrum_model::Config, BTreeMap<ObjectKey, Excl>), String>, ReconcileError>
     {
-        let assets_len: usize = assets.iter().map(|a| a.bytes.len() + a.id.len() + 16).sum();
-        let fits = |cfg: &ferrum_model::Config| -> Result<bool, ReconcileError> {
-            let json = serde_json::to_vec(cfg)
-                .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
-            // gzip never makes a config bigger than this margin: skip the probe for small configs.
-            if json.len() + assets_len + 4096 <= ferrum_k8s_contract::MAX_SECRET_BYTES {
-                return Ok(true);
-            }
-            let meta = SecretMeta {
-                format: FORMAT,
-                revision: u64::MAX,
-                digest: digest(&json, assets),
-                listener_hash: String::new(),
-                generation: i64::MAX,
-            };
-            match encode_secret(&meta, cfg, assets) {
-                Ok(_) => Ok(true),
-                Err(ContractError::TooLarge { .. }) => Ok(false),
-                Err(e) => Err(ReconcileError::Internal(format!(
-                    "encoding config Secret: {e}"
-                ))),
-            }
-        };
+        let fits = |cfg: &ferrum_model::Config| secret_fits(cfg, assets);
         if fits(&config)? {
             return Ok(Ok((config, BTreeMap::new())));
         }
@@ -719,13 +768,33 @@ impl Reconciler {
     ///
     /// A failed Secret fetch is an error: treating the Secret as missing would drop the listener
     /// (and restart the data plane) because of a transient API failure.
-    async fn translate(&self, gw: &ObjectKey) -> Result<GatewayOutcome, ReconcileError> {
+    async fn translate(
+        &self,
+        gw: &ObjectKey,
+        mut rl: Option<&mut RateLimitView>,
+    ) -> Result<GatewayOutcome, ReconcileError> {
         let mut round = 0;
         loop {
             round += 1;
             let (outcome, misses) = {
                 let view = StoreView::new(self.stores.clone(), self.secret_cache.clone());
-                let o = (self.translate_gateway)(&view, gw, &self.current_opts());
+                let o = match rl.as_deref_mut() {
+                    None => (self.translate_gateway)(&view, gw, &self.current_opts()),
+                    Some(v) => {
+                        let input = RateLimitInput {
+                            policy: &v.policy,
+                            backend_secret_present: v.secret_present,
+                        };
+                        let (o, bindings) = (self.translate_gateway_with_rate_limits)(
+                            &view,
+                            gw,
+                            &self.current_opts(),
+                            &input,
+                        );
+                        v.bindings = bindings;
+                        o
+                    }
+                };
                 (o, view.take_misses())
             };
             if misses.is_empty() || round >= MAX_TRANSLATE_ROUNDS {
@@ -775,11 +844,18 @@ impl Reconciler {
         }
         let uid = gw_obj.metadata.uid.clone().unwrap_or_default();
 
-        let outcome = self.translate(gw).await?;
+        let mut rl = self.rate_limit_view(gw);
+        let outcome = self.translate(gw, rl.as_mut()).await?;
         if !outcome.owned {
             return self.release(gw).await;
         }
-        self.index.set_deps(gw, outcome.deps.clone());
+        let mut deps = outcome.deps.clone();
+        if let Some(secret) = rl.as_ref().and_then(|v| v.secret.clone()) {
+            // FR-19: the backend Secret appearing, disappearing or changing (metadata-only watch)
+            // re-reconciles the Gateway. Its data is never fetched.
+            deps.secrets.insert(secret);
+        }
+        self.index.set_deps(gw, deps);
         self.metrics.set_tenant_excluded(
             &format!("{}/{}", gw.namespace, gw.name),
             &outcome.tenant_excluded,
@@ -790,7 +866,7 @@ impl Reconciler {
             mut programmed,
             address,
             invalid_routes,
-        } = self.provision(gw, &uid, &outcome).await?;
+        } = self.provision(gw, &uid, &outcome, rl.as_ref()).await?;
         let overflow = invalid_routes
             .values()
             .filter(|e| e.reason == REASON_ROUTE_LIMIT)
@@ -863,6 +939,7 @@ impl Reconciler {
         gw: &ObjectKey,
         uid: &str,
         outcome: &GatewayOutcome,
+        rl: Option<&RateLimitView>,
     ) -> Result<Provisioned, ReconcileError> {
         let programmed = |status: bool, reason: &str, message: String| Condition {
             type_: "Programmed".into(),
@@ -908,6 +985,7 @@ impl Reconciler {
                 listener_hash: &outcome.listener_hash,
                 ports: &outcome.service_ports,
                 infra: &outcome.infrastructure,
+                ratelimit_secret: rl.and_then(RateLimitView::mounted_secret),
             },
             &resources,
         );
@@ -957,7 +1035,7 @@ impl Reconciler {
         }
 
         let excluded_routes: BTreeMap<ObjectKey, Excl>;
-        let revision = match self.sync_secret(gw, uid, names, outcome, &acks).await? {
+        let revision = match self.sync_secret(gw, uid, names, outcome, &acks, rl).await? {
             SecretSync::Ready { revision, excluded } => {
                 excluded_routes = excluded;
                 revision
@@ -1121,6 +1199,7 @@ impl Reconciler {
         names: &ResourceNames,
         outcome: &GatewayOutcome,
         acks: &[PodAck],
+        rl: Option<&RateLimitView>,
     ) -> Result<SecretSync, ReconcileError> {
         let raw_json = serde_json::to_vec(&outcome.config)
             .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
@@ -1135,7 +1214,8 @@ impl Reconciler {
             (s.raw_digest == raw_dig
                 && s.revision > 0
                 && s.secret_rv.is_some()
-                && s.secret_rv == store_rv)
+                && s.secret_rv == store_rv
+                && !s.ratelimit_pending)
                 .then(|| (s.revision, s.excluded.clone()))
         });
         if let Some((revision, excluded)) = fast {
@@ -1176,6 +1256,35 @@ impl Reconciler {
                 "left routes out of the published configuration (invalid rules or route/size limit)"
             );
         }
+        // FR-19: the distributed rate limit fields, from the routes actually selected (after
+        // admission, invalid-route filtering and both caps). An invalid or oversized candidate
+        // goes through the established rejection path: nothing is written, the last good revision
+        // keeps serving, `Programmed=False/Invalid`.
+        let (config, ratelimit_pending) = match rl {
+            None => (config, false),
+            Some(v) => {
+                let published = existing.as_ref();
+                match rate_limited_config(&self.metrics, gw, v, config, &outcome.assets, || {
+                    self.rate_limit_readiness(gw, v, published)
+                })? {
+                    Ok(applied) => applied,
+                    Err(message) => {
+                        tracing::warn!(
+                            gateway = %format!("{}/{}", gw.namespace, gw.name),
+                            error = %message,
+                            "distributed rate limit candidate refused; keeping the last good Secret"
+                        );
+                        return Ok(SecretSync::Invalid {
+                            message: format!(
+                                "compiled configuration is invalid and was not published (the last good revision keeps serving): {message}"
+                            ),
+                            routes: BTreeSet::new(),
+                            unpublished: unpublished_routes(outcome, existing.as_ref()),
+                        });
+                    }
+                }
+            }
+        };
         let config_json = serde_json::to_vec(&config)
             .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
         let dig = digest(&config_json, &outcome.assets);
@@ -1198,6 +1307,7 @@ impl Reconciler {
                             s.excluded = excluded.clone();
                             s.admitted = admitted.clone();
                             s.secret_rv = cur_rv.clone();
+                            s.ratelimit_pending = ratelimit_pending;
                         });
                         return Ok(SecretSync::Ready {
                             revision: d.meta.revision,
@@ -1281,8 +1391,71 @@ impl Reconciler {
             s.excluded = excluded.clone();
             s.admitted = admitted;
             s.secret_rv = new_rv;
+            s.ratelimit_pending = ratelimit_pending;
         });
         Ok(SecretSync::Ready { revision, excluded })
+    }
+
+    /// FR-19 publication gate (design section 9): distributed entries reach a Gateway only once
+    /// every pod of its data plane can enforce them, or when the published config already carries
+    /// entries (a backend Secret rotation then never drops enforcement mid-rollout).
+    ///
+    /// "Rolled out to the current template" is read from the pods the API server reports for the
+    /// Gateway (the controller already watches them in full; its ClusterRole has no `get` on
+    /// Deployments and is not widened for this): every pod, terminating ones included, runs the
+    /// configured data-plane image and mounts the backend Secret under its current (versioned)
+    /// name, and at least `replicas` of them are Ready. A pod of an older template therefore keeps
+    /// the targets `pending`.
+    fn rate_limit_readiness(
+        &self,
+        gw: &ObjectKey,
+        view: &RateLimitView,
+        published: Option<&Value>,
+    ) -> Readiness {
+        if published_has_limits(published) {
+            return Readiness::Ready;
+        }
+        let Some(secret) = view.mounted_secret() else {
+            return Readiness::Pending;
+        };
+        let hash = ferrum_k8s_contract::gateway_hash(&gw.namespace, &gw.name);
+        let pods = self.stores.pods.state_filter(|p| {
+            p.metadata.namespace.as_deref() == Some(gw.namespace.as_str())
+                && p.metadata
+                    .labels
+                    .as_ref()
+                    .and_then(|l| l.get(ferrum_k8s_contract::LABEL_GATEWAY_HASH))
+                    .is_some_and(|h| *h == hash)
+        });
+        let capable = |p: &k8s_openapi::api::core::v1::Pod| {
+            let Some(spec) = &p.spec else {
+                return false;
+            };
+            let image_ok = spec
+                .containers
+                .iter()
+                .find(|c| c.name == "ferrum")
+                .is_some_and(|c| c.image.as_deref() == Some(self.settings.image.as_str()));
+            let mount_ok = spec.volumes.iter().flatten().any(|v| {
+                v.name == ferrum_gwapi::ratelimit::BACKEND_VOLUME
+                    && v.secret.as_ref().and_then(|s| s.secret_name.as_deref()) == Some(secret)
+            });
+            image_ok && mount_ok
+        };
+        let ready = |p: &k8s_openapi::api::core::v1::Pod| {
+            p.metadata.deletion_timestamp.is_none()
+                && p.status
+                    .as_ref()
+                    .and_then(|s| s.conditions.as_ref())
+                    .is_some_and(|c| c.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
+        };
+        let all_capable = pods.iter().all(|p| capable(p));
+        let ready_capable = pods.iter().filter(|p| ready(p) && capable(p)).count();
+        if all_capable && ready_capable >= usize::try_from(self.settings.replicas).unwrap_or(0) {
+            Readiness::Ready
+        } else {
+            Readiness::Pending
+        }
     }
 
     async fn write_route_statuses(
@@ -1411,6 +1584,112 @@ impl Reconciler {
         );
         found
     }
+}
+
+/// Whether `config` and `assets` encode under the Secret size cap.
+fn secret_fits(
+    cfg: &ferrum_model::Config,
+    assets: &[ferrum_k8s_contract::Asset],
+) -> Result<bool, ReconcileError> {
+    let assets_len: usize = assets.iter().map(|a| a.bytes.len() + a.id.len() + 16).sum();
+    let json = serde_json::to_vec(cfg)
+        .map_err(|e| ReconcileError::Internal(format!("serializing config: {e}")))?;
+    // gzip never makes a config bigger than this margin: skip the probe for small configs.
+    if json.len() + assets_len + 4096 <= ferrum_k8s_contract::MAX_SECRET_BYTES {
+        return Ok(true);
+    }
+    let meta = SecretMeta {
+        format: FORMAT,
+        revision: u64::MAX,
+        digest: digest(&json, assets),
+        listener_hash: String::new(),
+        generation: i64::MAX,
+    };
+    match encode_secret(&meta, cfg, assets) {
+        Ok(_) => Ok(true),
+        Err(ContractError::TooLarge { .. }) => Ok(false),
+        Err(e) => Err(ReconcileError::Internal(format!(
+            "encoding config Secret: {e}"
+        ))),
+    }
+}
+
+/// FR-19: applies the distributed rate limit fields of one Gateway to the selected `config`
+/// (design section 7.6) and records its targets in `ferrum_controller_ratelimit_targets`.
+///
+/// `readiness` is asked only when something would be emitted (it may read the pods); `Pending`
+/// publishes the config without the entries. Inner `Err`: the candidate is invalid
+/// (`validate::validate_config`) or no longer fits the Secret once the entries are added; every
+/// target present on the Gateway is then `invalid` and the caller keeps the last good revision.
+/// The second value is true when targets are `pending`.
+fn rate_limited_config(
+    metrics: &Metrics,
+    gw: &ObjectKey,
+    view: &RateLimitView,
+    mut config: ferrum_model::Config,
+    assets: &[ferrum_k8s_contract::Asset],
+    readiness: impl FnOnce() -> Readiness,
+) -> Result<Result<(ferrum_model::Config, bool), String>, ReconcileError> {
+    let gateway_limits =
+        |r| ferrum_gwapi::gateway_limits(&view.policy, gw, &view.bindings, &config, r);
+    let mut limits = gateway_limits(Readiness::Ready);
+    if !limits.limits.is_empty() && readiness() == Readiness::Pending {
+        limits = gateway_limits(Readiness::Pending);
+    }
+    let pending = limits.count(TargetState::Pending) > 0;
+    let refuse = |limits: &mut GatewayLimits, message: String| {
+        for t in limits
+            .targets
+            .iter_mut()
+            .filter(|t| t.state == TargetState::Active)
+        {
+            t.state = TargetState::Invalid;
+            t.message = message.clone();
+        }
+        limits.limits.clear();
+        limits.backend = None;
+        crate::ratelimit_policy::record_gateway(metrics, gw, limits);
+        Ok(Err(message))
+    };
+    if let Err(e) = limits.apply(&mut config) {
+        crate::ratelimit_policy::record_gateway(metrics, gw, &limits);
+        return Ok(Err(format!("distributed rate limits: {e}")));
+    }
+    if !config.distributed_rate_limits.is_empty() {
+        // Route selection above was validated without the entries; the applied candidate gets
+        // the full check the pods run (`ferrum_config::validate`, which includes
+        // `validate_distributed`; RL-05 removed the RL-01 activation guard).
+        if let Err(inv) = validate::validate_config(&config) {
+            return refuse(
+                &mut limits,
+                format!("distributed rate limits: {}", inv.message),
+            );
+        }
+        // The caps ran without the entries (they list every bound route ID again).
+        if !secret_fits(&config, assets)? {
+            return refuse(
+                &mut limits,
+                format!(
+                    "the configuration with its distributed rate limits is too large to distribute (limit {} bytes)",
+                    ferrum_k8s_contract::MAX_SECRET_BYTES
+                ),
+            );
+        }
+    }
+    crate::ratelimit_policy::record_gateway(metrics, gw, &limits);
+    Ok(Ok((config, pending)))
+}
+
+/// Whether the published config Secret already carries distributed rate limit entries.
+fn published_has_limits(secret: Option<&Value>) -> bool {
+    let Some(v) = secret else {
+        return false;
+    };
+    let Ok(d) = decode_secret(&raw_data(v)) else {
+        return false;
+    };
+    serde_json::from_slice::<ferrum_model::Config>(&d.config_json)
+        .is_ok_and(|c| !c.distributed_rate_limits.is_empty())
 }
 
 /// The route objects present in the config of a published config Secret (`None` or an
@@ -1589,6 +1868,11 @@ mod tests {
         infra: ferrum_gwapi::Infrastructure,
         /// Last octet of the single upstream endpoint (an endpoint change).
         ep: u8,
+        /// FR-19: an extra asset (size-cap tests).
+        asset: Option<Vec<u8>>,
+        /// FR-19: the fake rate-limit translator binds every compiled route to target 0 (a
+        /// translator bug that the full validation of the candidate must catch).
+        rl_misbind: bool,
     }
 
     struct H {
@@ -1623,6 +1907,8 @@ mod tests {
             admin: None,
             telemetry: None,
             tenancy: None,
+            rate_limit_backend: None,
+            distributed_rate_limits: Vec::new(),
         }
     }
 
@@ -1657,6 +1943,9 @@ mod tests {
             && let SecretLookup::Found(t) = view.tls_secret(k)
         {
             assets.push(Asset::new(t.cert_pem));
+        }
+        if let Some(a) = &plan.asset {
+            assets.push(Asset::new(a.clone()));
         }
         GatewayOutcome {
             infrastructure: plan.infra.clone(),
@@ -1763,6 +2052,13 @@ mod tests {
             let p = p2.lock().unwrap_or_else(|e| e.into_inner()).clone();
             outcome_for(&p, view)
         });
+        let p3 = plan.clone();
+        rec.translate_gateway_with_rate_limits = Arc::new(move |view, gw, _o, input| {
+            let p = p3.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut out = outcome_for(&p, view);
+            let bindings = fake_bindings(&mut out, gw, input, p.rl_misbind);
+            (out, bindings)
+        });
         rec.translate_class = Arc::new(|c, _o| ClassOutcome {
             owned: c.spec.controller_name == CONTROLLER,
             accepted: cond("Accepted", true, "Accepted"),
@@ -1790,6 +2086,8 @@ mod tests {
                 dup_listener: false,
                 infra: Default::default(),
                 ep: 1,
+                asset: None,
+                rl_misbind: false,
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -2673,6 +2971,8 @@ mod tests {
                 dup_listener: false,
                 infra: Default::default(),
                 ep: 1,
+                asset: None,
+                rl_misbind: false,
             },
             Arc::new(FakeApi::new()),
             Arc::new(stores),
@@ -3792,5 +4092,693 @@ mod tests {
             vec!["ua", "idle"],
             "ub is gone, ua is still used, idle was never used"
         );
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // FR-19 (RL-07): distributed rate limits through the reconciler
+    // ---------------------------------------------------------------------------------------------
+
+    use ferrum_gwapi::ratelimit::{Refusal, Target};
+
+    const RL_SECRET: &str = "ferrum-redis-web-v1";
+    const CANARY: &str = "CANARY-7f3c-hunter2-do-not-publish";
+
+    /// A backend for apps/web and one route policy on HTTPRoute apps/orders.
+    const RL_POLICY: &str = "\
+backends:
+  - gateway: apps/web
+    realm: prod-eu1
+    endpoint: redis-primary.cache.svc.cluster.local:6380
+    secretName: ferrum-redis-web-v1
+policies:
+  - name: orders
+    targetRefs:
+      - {kind: HTTPRoute, namespace: apps, name: orders}
+    requestsPerSecond: 100
+    burst: 200
+    generation: 1
+    failureMode: closed
+";
+
+    /// The translator's view of the policy, in the controller's tests: routes of a bound HTTPRoute
+    /// are recorded, or refused (`no_backend`) when the backend is not usable.
+    fn fake_bindings(
+        out: &mut GatewayOutcome,
+        gw: &ObjectKey,
+        input: &RateLimitInput<'_>,
+        misbind: bool,
+    ) -> RateLimitBindings {
+        let usable = input.policy.backend_for(gw).is_some() && input.backend_secret_present;
+        let targets = input.policy.targets();
+        let mut b = RateLimitBindings {
+            backend_usable: usable,
+            ..Default::default()
+        };
+        let mut refused = BTreeSet::new();
+        for r in &out.config.routes {
+            let Some(k) = validate::route_key(r) else {
+                continue;
+            };
+            let hit = targets.iter().find(|t| {
+                misbind
+                    || matches!(t.target, Target::Route(tr)
+                        if tr.kind == ferrum_config::TargetKind::HttpRoute && tr.key == k)
+            });
+            let Some(t) = hit else { continue };
+            if usable {
+                b.routes.insert(r.id.clone(), t.index);
+            } else {
+                b.blocked.insert(
+                    t.index,
+                    Refusal {
+                        state: TargetState::NoBackend,
+                        owner: None,
+                        message: "no backend".into(),
+                    },
+                );
+                refused.insert(k);
+            }
+        }
+        out.config
+            .routes
+            .retain(|r| validate::route_key(r).is_none_or(|k| !refused.contains(&k)));
+        b
+    }
+
+    fn rl_policy(doc: &str) -> Arc<RateLimitPolicy> {
+        Arc::new(crate::ratelimit_policy::parse_policy(doc).expect("policy"))
+    }
+
+    /// `start()` with a policy and two routes: apps/orders (bound) and apps/web (free).
+    fn rl_start(doc: &str) -> H {
+        let mut h = start();
+        let policy = rl_policy(doc);
+        h.rec
+            .metrics
+            .set_ratelimit_policy(Some(policy.target_count()));
+        h.rec.rate_limits = Some(policy);
+        set_plan(&h, |p| {
+            p.cfg_routes = vec![
+                cfg_route(NS, "orders", "x.example.com", "/orders"),
+                cfg_route(NS, "web", "x.example.com", "/"),
+            ];
+        });
+        h
+    }
+
+    /// The backend Secret as the operator creates it: data in the API, metadata in the store.
+    fn seed_backend_secret(h: &mut H, name: &str) {
+        let b64 = |v: &str| {
+            serde_json::to_value(k8s_openapi::ByteString(v.as_bytes().to_vec())).unwrap_or_default()
+        };
+        h.api.put(
+            Kind::Secret,
+            Some(NS),
+            name,
+            json!({"metadata": {"namespace": NS},
+                   "data": {"ca.crt": b64(CANARY), "username": b64("ferrum-web"), "password": b64(CANARY)}}),
+        );
+        put(
+            &mut h.w.secrets,
+            obj(json!({"metadata": {"namespace": NS, "name": name, "resourceVersion": "1"}})),
+        );
+    }
+
+    /// A data-plane pod of `apps/web` with `image` and the backend Secret `secret` mounted.
+    fn seed_rl_pod(h: &mut H, name: &str, ready: bool, image: &str, secret: Option<&str>) {
+        let mut volumes = vec![json!({"name": "run", "emptyDir": {}})];
+        if let Some(s) = secret {
+            volumes.push(json!({"name": "ratelimit-backend", "secret": {"secretName": s}}));
+        }
+        put(
+            &mut h.w.pods,
+            obj(json!({
+                "metadata": {"namespace": NS, "name": name, "uid": format!("uid-{name}"),
+                    "labels": {"ferrum.io/gateway-hash": gateway_hash(NS, GW)},
+                    "annotations": {"ferrum.io/listener-hash": current_hash()}},
+                "spec": {"containers": [{"name": "ferrum", "image": image}], "volumes": volumes},
+                "status": {"conditions": [{"type": "Ready", "status": if ready {"True"} else {"False"}}]}
+            })),
+        );
+    }
+
+    fn published_rl(h: &H) -> (ferrum_k8s_contract::SecretMeta, ferrum_model::Config) {
+        let v = h
+            .api
+            .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+            .expect("config Secret");
+        let d = decode_secret(&raw_data(&v)).expect("decode");
+        let cfg = serde_json::from_slice(&d.config_json).expect("config");
+        (d.meta, cfg)
+    }
+
+    /// One reconcile, then the informers' view of the Gateway (its status resourceVersion moved).
+    async fn rl_reconcile(h: &mut H, what: &str) {
+        h.rec.reconcile_gateway(&gw_key()).await.expect(what);
+        sync_gateway(h);
+    }
+
+    fn j<T: serde::Serialize>(v: &T) -> Value {
+        serde_json::to_value(v).unwrap_or_default()
+    }
+
+    fn deployment(h: &H) -> Value {
+        h.api
+            .peek(Kind::Deployment, Some(NS), &h.names.deployment)
+            .unwrap_or_default()
+    }
+
+    fn mounted_secret(h: &H) -> Option<String> {
+        deployment(h)["spec"]["template"]["spec"]["volumes"]
+            .as_array()?
+            .iter()
+            .find(|v| v["name"] == "ratelimit-backend")
+            .and_then(|v| v["secret"]["secretName"].as_str().map(str::to_owned))
+    }
+
+    /// Restarts the controller (fresh in-memory state, same API and stores) with another policy.
+    fn restart_with(h: H, doc: Option<&str>) -> H {
+        let plan = h.plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let stores = h.rec.stores.clone();
+        let mut n = harness_with(plan, h.api.clone(), stores, h.w, None);
+        if let Some(doc) = doc {
+            let policy = rl_policy(doc);
+            n.rec
+                .metrics
+                .set_ratelimit_policy(Some(policy.target_count()));
+            n.rec.rate_limits = Some(policy);
+        }
+        n
+    }
+
+    #[tokio::test]
+    async fn fr19_without_bound_targets_the_published_objects_are_byte_identical() {
+        let routes = vec![
+            cfg_route(NS, "orders", "x.example.com", "/orders"),
+            cfg_route(NS, "web", "x.example.com", "/"),
+        ];
+        let run = |doc: Option<&'static str>, secret: bool| {
+            let routes = routes.clone();
+            async move {
+                let mut h = start();
+                if let Some(doc) = doc {
+                    h.rec.rate_limits = Some(rl_policy(doc));
+                }
+                if secret {
+                    seed_backend_secret(&mut h, RL_SECRET);
+                }
+                set_plan(&h, |p| p.cfg_routes = routes);
+                rl_reconcile(&mut h, "reconcile").await;
+                let secret = h
+                    .api
+                    .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+                    .expect("secret");
+                let mut status = gw_status(&h);
+                // the fake API allocates cluster IPs from its write counter
+                status["addresses"] = Value::Null;
+                (
+                    secret["data"].clone(),
+                    deployment(&h)["spec"].clone(),
+                    status,
+                )
+            }
+        };
+        let base = run(None, false).await;
+        // the Helm default document: loaded, nothing bound
+        assert_eq!(
+            run(Some(crate::ratelimit_policy::fixtures::EMPTY), false).await,
+            base
+        );
+        // a policy for other Gateways and routes that are not on this one
+        let other = "\
+backends:
+  - {gateway: infra/public, realm: prod-eu1, endpoint: 'redis.example:6380', secretName: ferrum-redis-public-v1}
+policies:
+  - name: ghost
+    targetRefs: [{kind: HTTPRoute, namespace: apps, name: ghost}]
+    requestsPerSecond: 5
+    burst: 5
+    generation: 1
+    failureMode: open
+";
+        assert_eq!(run(Some(other), true).await, base);
+    }
+
+    #[tokio::test]
+    async fn fr19_staging_backend_entry_mounts_the_secret_and_a_missing_entry_or_secret_does_not() {
+        let staging = "\
+backends:
+  - {gateway: apps/web, realm: prod-eu1, endpoint: 'redis.example:6380', secretName: ferrum-redis-web-v1}
+policies: []
+";
+        // backend entry, Secret present, no policy yet: the pods roll out with the credentials,
+        // the config carries nothing (byte-identical to no policy)
+        let mut h = start();
+        let plain = {
+            rl_reconcile(&mut h, "plain").await;
+            published_rl(&h)
+        };
+        let mut h2 = restart_with(h, Some(staging));
+        seed_backend_secret(&mut h2, RL_SECRET);
+        rl_reconcile(&mut h2, "staging").await;
+        assert_eq!(mounted_secret(&h2).as_deref(), Some(RL_SECRET));
+        let (meta, cfg) = published_rl(&h2);
+        assert_eq!(j(&cfg), j(&plain.1));
+        assert_eq!(meta.digest, plain.0.digest);
+        assert!(cfg.rate_limit_backend.is_none());
+        assert_eq!(
+            deployment(&h2)["spec"]["template"]["spec"]["securityContext"]["fsGroup"],
+            65532
+        );
+        assert_eq!(h2.rec.metrics.ratelimit_target_counts(), Some([0; 5]));
+        // the Secret is a dependency: its deletion re-reconciles the Gateway
+        assert_eq!(
+            h2.rec
+                .index
+                .gateways_for_secret(&object_key(Some(NS), RL_SECRET)),
+            vec![gw_key()]
+        );
+        // entry present but Secret missing: nothing is mounted (a pod could not start)
+        let mut h3 = restart_with(h2, Some(staging));
+        h3.w.secrets
+            .apply_watcher_event(&kube::runtime::watcher::Event::Delete(obj(
+                json!({"metadata": {"namespace": NS, "name": RL_SECRET}}),
+            )));
+        rl_reconcile(&mut h3, "missing secret").await;
+        assert_eq!(mounted_secret(&h3), None);
+        // no entry for this Gateway: nothing either
+        let mut h4 = restart_with(h3, Some(crate::ratelimit_policy::fixtures::EMPTY));
+        seed_backend_secret(&mut h4, RL_SECRET);
+        rl_reconcile(&mut h4, "no entry").await;
+        assert_eq!(mounted_secret(&h4), None);
+        assert!(
+            h4.rec
+                .index
+                .gateways_for_secret(&object_key(Some(NS), RL_SECRET))
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn fr19_targets_stay_pending_until_the_data_plane_rolled_out_then_publish() {
+        let mut h = rl_start(RL_POLICY);
+        seed_backend_secret(&mut h, RL_SECRET);
+        rl_reconcile(&mut h, "first").await;
+        echo(&mut h);
+        // no capable pod yet: published without the entries, target pending
+        let (meta1, cfg1) = published_rl(&h);
+        assert_eq!(meta1.revision, 1);
+        assert!(cfg1.distributed_rate_limits.is_empty());
+        assert!(cfg1.rate_limit_backend.is_none());
+        assert_eq!(mounted_secret(&h).as_deref(), Some(RL_SECRET));
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([0, 1, 0, 0, 0])
+        );
+        // pods of an older template (image, or no mount) and a half-ready rollout keep it pending
+        for (image, mount, ready2) in [
+            ("ferrum:old", Some(RL_SECRET), true),
+            ("ferrum:test", None, true),
+            ("ferrum:test", Some("ferrum-redis-web-v0"), true),
+            ("ferrum:test", Some(RL_SECRET), false),
+        ] {
+            seed_rl_pod(&mut h, "p1", true, "ferrum:test", Some(RL_SECRET));
+            seed_rl_pod(&mut h, "p2", ready2, image, mount);
+            h.api.clear_calls();
+            rl_reconcile(&mut h, "pending").await;
+            assert_eq!(h.api.count("replace", Kind::Secret), 0, "{image} {mount:?}");
+            assert_eq!(secret_rev(&h), Some(1));
+            assert_eq!(
+                h.rec.metrics.ratelimit_target_counts(),
+                Some([0, 1, 0, 0, 0])
+            );
+        }
+        // fully rolled out: the entries are published in a new revision; the listener hash and
+        // the Deployment do not move (no policy value enters the listener hash)
+        seed_rl_pod(&mut h, "p2", true, "ferrum:test", Some(RL_SECRET));
+        let dep_before = deployment(&h);
+        h.api.clear_calls();
+        rl_reconcile(&mut h, "ready").await;
+        echo(&mut h);
+        let (meta2, cfg2) = published_rl(&h);
+        assert_eq!(meta2.revision, 2);
+        assert_eq!(meta2.listener_hash, meta1.listener_hash);
+        assert_eq!(meta2.listener_hash, listener_hash(&cfg2));
+        assert_eq!(deployment(&h)["spec"], dep_before["spec"]);
+        assert_eq!(h.api.count("apply", Kind::Deployment), 0);
+        let backend = cfg2.rate_limit_backend.clone().expect("backend");
+        assert_eq!(backend.gateway.as_deref(), Some("apps/web"));
+        assert_eq!(
+            backend.password_file,
+            std::path::Path::new("/etc/ferrum/ratelimit-backend/password")
+        );
+        let ids: Vec<(&str, Vec<&str>)> = cfg2
+            .distributed_rate_limits
+            .iter()
+            .map(|l| (l.id.as_str(), l.routes.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![(
+                "orders/httproute/apps/orders",
+                vec!["apps/orders/r0m0/p80/x.example.com"]
+            )]
+        );
+        assert_eq!(j(&cfg2.routes), j(&cfg1.routes));
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([1, 0, 0, 0, 0])
+        );
+        // unchanged: a complete no-op
+        h.api.clear_calls();
+        rl_reconcile(&mut h, "noop").await;
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        // once published, an older pod (a later rollout) no longer withdraws the entries
+        seed_rl_pod(&mut h, "p3", false, "ferrum:old", None);
+        set_plan(&h, |p| p.ep = 2);
+        rl_reconcile(&mut h, "endpoint change").await;
+        let (meta3, cfg3) = published_rl(&h);
+        assert_eq!(meta3.revision, 3);
+        assert_eq!(
+            j(&cfg3.distributed_rate_limits),
+            j(&cfg2.distributed_rate_limits)
+        );
+        // the controller never read the backend Secret, and its contents are nowhere
+        assert!(
+            !h.api
+                .calls()
+                .iter()
+                .any(|(_, k, n)| *k == Kind::Secret && n == RL_SECRET)
+        );
+        let mut seen = vec![
+            deployment(&h).to_string(),
+            serde_json::to_string(&cfg3).unwrap_or_default(),
+            serde_json::to_string(&meta3).unwrap_or_default(),
+            h.api
+                .peek(Kind::Secret, Some(NS), &h.names.config_secret)
+                .unwrap_or_default()
+                .to_string(),
+            gw_status(&h).to_string(),
+            h.rec.metrics.render(),
+        ];
+        for kind in [
+            Kind::Service,
+            Kind::Role,
+            Kind::ConfigMap,
+            Kind::ServiceAccount,
+        ] {
+            let name = match kind {
+                Kind::Service => &h.names.service,
+                Kind::Role => &h.names.role,
+                Kind::ConfigMap => &h.names.status_configmap,
+                _ => &h.names.service_account,
+            };
+            seen.push(
+                h.api
+                    .peek(kind, Some(NS), name)
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+        let b64 = serde_json::to_string(&k8s_openapi::ByteString(CANARY.as_bytes().to_vec()))
+            .unwrap_or_default();
+        for text in seen {
+            assert!(!text.contains(CANARY), "{text}");
+            assert!(!text.contains(b64.trim_matches('"')), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fr19_policy_only_change_publishes_a_new_revision_and_rotation_rolls_the_pods() {
+        let mut h = rl_start(RL_POLICY);
+        seed_backend_secret(&mut h, RL_SECRET);
+        seed_rl_pod(&mut h, "p1", true, "ferrum:test", Some(RL_SECRET));
+        seed_rl_pod(&mut h, "p2", true, "ferrum:test", Some(RL_SECRET));
+        rl_reconcile(&mut h, "first").await;
+        echo(&mut h);
+        let (meta1, cfg1) = published_rl(&h);
+        assert_eq!(cfg1.distributed_rate_limits[0].requests_per_second, 100);
+        let dep1 = deployment(&h);
+        // a policy change rolls the controller (checksum): fresh state, same cluster
+        let changed = RL_POLICY
+            .replace("requestsPerSecond: 100", "requestsPerSecond: 150")
+            .replace("generation: 1", "generation: 2");
+        let changed: &'static str = Box::leak(changed.into_boxed_str());
+        let mut h = restart_with(h, Some(changed));
+        rl_reconcile(&mut h, "policy change").await;
+        echo(&mut h);
+        let (meta2, cfg2) = published_rl(&h);
+        assert_eq!(meta2.revision, meta1.revision + 1);
+        assert_ne!(meta2.digest, meta1.digest);
+        assert_eq!(meta2.listener_hash, meta1.listener_hash);
+        assert_eq!(cfg2.distributed_rate_limits[0].requests_per_second, 150);
+        assert_eq!(cfg2.distributed_rate_limits[0].generation, 2);
+        assert_eq!(j(&cfg2.routes), j(&cfg1.routes));
+        assert_eq!(
+            deployment(&h)["spec"],
+            dep1["spec"],
+            "no pod roll for a policy value"
+        );
+        // rotation: a new versioned Secret name changes the pod template; enforcement continues
+        // while the pods roll (the published config already carries the entries)
+        let rotated = RL_POLICY.replace(RL_SECRET, "ferrum-redis-web-v2");
+        let rotated: &'static str = Box::leak(rotated.into_boxed_str());
+        let mut h = restart_with(h, Some(rotated));
+        seed_backend_secret(&mut h, "ferrum-redis-web-v2");
+        rl_reconcile(&mut h, "rotation").await;
+        assert_eq!(mounted_secret(&h).as_deref(), Some("ferrum-redis-web-v2"));
+        assert_ne!(deployment(&h)["spec"]["template"], dep1["spec"]["template"]);
+        let (meta3, cfg3) = published_rl(&h);
+        assert_eq!(
+            j(&cfg3.distributed_rate_limits),
+            j(&cfg1.distributed_rate_limits)
+        );
+        assert_eq!(meta3.listener_hash, meta1.listener_hash);
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([1, 0, 0, 0, 0])
+        );
+    }
+
+    #[tokio::test]
+    async fn fr19_missing_backend_secret_refuses_bound_routes_and_never_publishes_unenforced() {
+        let mut h = rl_start(RL_POLICY);
+        rl_reconcile(&mut h, "no secret").await;
+        let (_, cfg) = published_rl(&h);
+        // the bound route is not programmed; the free route is
+        let ids: Vec<&str> = cfg.routes.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["apps/web/r0m0/p80/x.example.com"]);
+        assert!(cfg.distributed_rate_limits.is_empty());
+        assert_eq!(mounted_secret(&h), None);
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([0, 0, 0, 1, 0])
+        );
+        // the Secret appears: watched, so the Gateway is re-reconciled and the mount added
+        assert_eq!(
+            h.rec
+                .index
+                .gateways_for_secret(&object_key(Some(NS), RL_SECRET)),
+            vec![gw_key()]
+        );
+        seed_backend_secret(&mut h, RL_SECRET);
+        rl_reconcile(&mut h, "secret").await;
+        assert_eq!(mounted_secret(&h).as_deref(), Some(RL_SECRET));
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([0, 1, 0, 0, 0])
+        );
+    }
+
+    #[tokio::test]
+    async fn fr19_invalid_candidate_is_refused_and_the_last_good_revision_kept() {
+        let mut h = rl_start(RL_POLICY);
+        seed_backend_secret(&mut h, RL_SECRET);
+        seed_rl_pod(&mut h, "p1", true, "ferrum:test", Some(RL_SECRET));
+        seed_rl_pod(&mut h, "p2", true, "ferrum:test", Some(RL_SECRET));
+        rl_reconcile(&mut h, "good").await;
+        echo(&mut h);
+        assert_eq!(secret_rev(&h), Some(1));
+        let good = published_rl(&h);
+        // a translator bug binds a route of another object to the target: the full validation
+        // of the candidate refuses it, nothing is written
+        set_plan(&h, |p| {
+            p.rl_misbind = true;
+            p.ep = 9;
+        });
+        h.api.clear_calls();
+        rl_reconcile(&mut h, "refused").await;
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        assert_eq!(j(&published_rl(&h)), j(&good));
+        let p = programmed(&h);
+        assert_eq!(
+            (p["status"].clone(), p["reason"].clone()),
+            (json!("False"), json!("Invalid"))
+        );
+        assert!(
+            p["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("distributed rate limits")),
+            "{p}"
+        );
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([0, 0, 0, 0, 1])
+        );
+        // fixed: published again
+        set_plan(&h, |p| p.rl_misbind = false);
+        rl_reconcile(&mut h, "fixed").await;
+        assert_eq!(secret_rev(&h), Some(2));
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([1, 0, 0, 0, 0])
+        );
+    }
+
+    #[tokio::test]
+    async fn fr19_entries_that_overflow_the_secret_are_refused_not_truncated() {
+        // 120 compiled routes of the bound HTTPRoute: the entry lists every one of them again
+        let routes: Vec<ferrum_model::Route> = (0..120)
+            .map(|i| {
+                let host = format!(
+                    "h{i:03}-{:08x}.example.com",
+                    (i as u32).wrapping_mul(2_654_435_761)
+                );
+                ferrum_model::Route {
+                    id: format!("{NS}/orders/r{i}m0/p80/{host}"),
+                    listener: "p80".into(),
+                    host,
+                    path: Some("/".into()),
+                    upstream: "u".into(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        // Calibrate an asset so the Secret fits without the entries and not with them.
+        let mut probe = rl_start(RL_POLICY);
+        seed_backend_secret(&mut probe, RL_SECRET);
+        set_plan(&probe, |p| p.cfg_routes = routes.clone());
+        let plan = probe.plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let view = StoreView::new(probe.rec.stores.clone(), probe.rec.secret_cache.clone());
+        let policy = probe.rec.rate_limits.clone().expect("policy");
+        let mut out = outcome_for(&plan, &view);
+        let input = RateLimitInput {
+            policy: &policy,
+            backend_secret_present: true,
+        };
+        let bindings = fake_bindings(&mut out, &gw_key(), &input, false);
+        let mut with = out.config.clone();
+        ferrum_gwapi::gateway_limits(
+            &policy,
+            &gw_key(),
+            &bindings,
+            &with.clone(),
+            Readiness::Ready,
+        )
+        .apply(&mut with)
+        .expect("apply");
+        let size = |cfg: &ferrum_model::Config| {
+            let json = serde_json::to_vec(cfg).unwrap_or_default();
+            let meta = SecretMeta {
+                format: FORMAT,
+                revision: 2,
+                digest: digest(&json, &[]),
+                listener_hash: listener_hash(cfg),
+                generation: 1,
+            };
+            encode_secret(&meta, cfg, &[])
+                .expect("encode")
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>()
+        };
+        let (without, with_len) = (size(&out.config), size(&with));
+        assert!(with_len > without + 200, "{without} {with_len}");
+        let key = ferrum_k8s_contract::KEY_ASSET_PREFIX.len() + Asset::new(vec![0]).id.len();
+        let asset =
+            vec![b'a'; ferrum_k8s_contract::MAX_SECRET_BYTES - (without + with_len) / 2 - key];
+        drop(probe);
+
+        let mut h = rl_start(RL_POLICY);
+        seed_backend_secret(&mut h, RL_SECRET);
+        set_plan(&h, |p| {
+            p.cfg_routes = routes.clone();
+            p.asset = Some(asset);
+        });
+        // pending: published without the entries, every route included
+        rl_reconcile(&mut h, "pending").await;
+        echo(&mut h);
+        let good = published_rl(&h);
+        assert_eq!(good.1.routes.len(), 120);
+        assert!(good.1.distributed_rate_limits.is_empty());
+        // rolled out: the entries do not fit; refused as a whole (no route is silently shed and
+        // no target silently dropped), the last good revision keeps serving
+        seed_rl_pod(&mut h, "p1", true, "ferrum:test", Some(RL_SECRET));
+        seed_rl_pod(&mut h, "p2", true, "ferrum:test", Some(RL_SECRET));
+        h.api.clear_calls();
+        rl_reconcile(&mut h, "too large").await;
+        assert_eq!(h.api.count("replace", Kind::Secret), 0);
+        assert_eq!(j(&published_rl(&h)), j(&good));
+        let p = programmed(&h);
+        assert_eq!(p["reason"], "Invalid");
+        assert!(
+            p["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("too large")),
+            "{p}"
+        );
+        assert_eq!(
+            h.rec.metrics.ratelimit_target_counts(),
+            Some([0, 0, 0, 0, 1])
+        );
+    }
+
+    #[test]
+    fn fr19_rl06_status_and_unmatched_cases_through_the_publication_step() {
+        use crate::ratelimit_policy::fixtures::{policy, status_cases};
+        let p = Arc::new(policy());
+        for case in status_cases() {
+            let metrics = Metrics::default();
+            metrics.set_ratelimit_policy(Some(p.target_count()));
+            let mut refused = 0;
+            for g in case.gateways {
+                let view = RateLimitView {
+                    policy: p.clone(),
+                    secret: p.backend_secret(&g.gateway),
+                    secret_present: g.bindings.backend_usable,
+                    bindings: g.bindings,
+                };
+                let readiness = g.readiness;
+                match rate_limited_config(
+                    &metrics,
+                    &g.gateway,
+                    &view,
+                    g.config.clone(),
+                    &[],
+                    || readiness,
+                )
+                .expect("internal")
+                {
+                    Ok((cfg, pending)) => {
+                        assert_eq!(pending, readiness == Readiness::Pending, "{}", case.name);
+                        assert_eq!(
+                            cfg.rate_limit_backend.is_some(),
+                            !cfg.distributed_rate_limits.is_empty(),
+                            "{}",
+                            case.name
+                        );
+                        assert_eq!(j(&cfg.routes), j(&g.config.routes), "{}", case.name);
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+            assert_eq!(
+                metrics.ratelimit_target_counts(),
+                Some(case.expect),
+                "{}",
+                case.name
+            );
+            assert_eq!(refused, case.refused, "{}", case.name);
+        }
     }
 }

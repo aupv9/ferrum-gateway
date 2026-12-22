@@ -565,7 +565,12 @@ mod tests {
     }
 
     fn compile(config: &Config) -> Result<Snapshot, SetupError> {
-        Snapshot::compile(config, &ferrum_config::TlsAssets::default(), None)
+        Snapshot::compile(
+            config,
+            &ferrum_config::TlsAssets::default(),
+            None,
+            crate::distributed::Stores::Check,
+        )
     }
 
     // F-030: health probes are request primitives; endpoints a tenant's policy denies are not

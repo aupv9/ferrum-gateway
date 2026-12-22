@@ -1,0 +1,2572 @@
+{
+ "cases": {
+  "F": {
+   "F1_grpc": {
+    "bucket": {
+     "burst": 4,
+     "generation": 1,
+     "present": true,
+     "pttl_ms": 4114,
+     "rate": 1,
+     "tokens": 0.018336,
+     "updated_us": 1797804417791207
+    },
+    "codes_pods": [
+     200,
+     200,
+     200,
+     200,
+     429,
+     429,
+     429,
+     429
+    ],
+    "codes_service": [
+     429,
+     429,
+     429,
+     429
+    ],
+    "evalsha_delta": 12,
+    "per_pod_checks": {
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+      "allowed": 4,
+      "checks": 7,
+      "denied": 3,
+      "failed_closed": 0,
+      "failed_open": 0
+     },
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+      "allowed": 0,
+      "checks": 5,
+      "denied": 5,
+      "failed_closed": 0,
+      "failed_open": 0
+     }
+    },
+    "realm_keys": 3,
+    "t0_us": 1797804417671456,
+    "t1_us": 1797804418284093
+   },
+   "F1_http": {
+    "bound_cumulative": {
+     "allowed": 6,
+     "bound": 6,
+     "elapsed_us": 449235,
+     "lower": 6,
+     "sent": 20
+    },
+    "bound_direct": {
+     "allowed": 6,
+     "bound": 6,
+     "elapsed_us": 63963,
+     "lower": 6,
+     "sent": 12
+    },
+    "bucket": {
+     "burst": 6,
+     "generation": 1,
+     "present": true,
+     "pttl_ms": 5918,
+     "rate": 1,
+     "tokens": 0.003263,
+     "updated_us": 1797804412374951
+    },
+    "direct": {
+     "barrier_broken": false,
+     "by_tag": {
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+       "allowed": 3,
+       "bodies": {
+        "counter": 3
+       },
+       "denied": 3,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 3
+       },
+       "sent": 6,
+       "status": {
+        "200": 3,
+        "429": 3
+       }
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+       "allowed": 3,
+       "bodies": {
+        "counter": 3
+       },
+       "denied": 3,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 3
+       },
+       "sent": 6,
+       "status": {
+        "200": 3,
+        "429": 3
+       }
+      }
+     },
+     "t0_us": 1797804412361461,
+     "t1_us": 1797804412425424,
+     "total": {
+      "allowed": 6,
+      "bodies": {
+       "counter": 6
+      },
+      "denied": 6,
+      "errors": {},
+      "other": 0,
+      "retry_after": {
+       "1": 6
+      },
+      "sent": 12,
+      "status": {
+       "200": 6,
+       "429": 6
+      }
+     }
+    },
+    "evalsha_delta": 20,
+    "per_pod_checks": {
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+      "allowed": 3,
+      "checks": 11,
+      "denied": 8,
+      "failed_closed": 0,
+      "failed_open": 0
+     },
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+      "allowed": 3,
+      "checks": 9,
+      "denied": 6,
+      "failed_closed": 0,
+      "failed_open": 0
+     }
+    },
+    "realm_keys": 1,
+    "service": {
+     "barrier_broken": false,
+     "by_tag": {
+      "service": {
+       "allowed": 0,
+       "bodies": {},
+       "denied": 8,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 8
+       },
+       "sent": 8,
+       "status": {
+        "429": 8
+       }
+      }
+     },
+     "t0_us": 1797804412803269,
+     "t1_us": 1797804412810696,
+     "total": {
+      "allowed": 0,
+      "bodies": {},
+      "denied": 8,
+      "errors": {},
+      "other": 0,
+      "retry_after": {
+       "1": 8
+      },
+      "sent": 8,
+      "status": {
+       "429": 8
+      }
+     }
+    },
+    "upstream_hits": 6
+   },
+   "F1_inventory": {
+    "buckets": {
+     "grpc": {
+      "present": false
+     },
+     "inventory": {
+      "burst": 6,
+      "generation": 1,
+      "present": true,
+      "pttl_ms": 6554,
+      "rate": 1,
+      "tokens": 0.003765,
+      "updated_us": 1797804414666281
+     },
+     "orders": {
+      "burst": 6,
+      "generation": 1,
+      "present": true,
+      "pttl_ms": 4262,
+      "rate": 1,
+      "tokens": 0.003263,
+      "updated_us": 1797804412374951
+     }
+    },
+    "burst": {
+     "barrier_broken": false,
+     "by_tag": {
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+       "allowed": 3,
+       "bodies": {
+        "counter": 3
+       },
+       "denied": 1,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 1
+       },
+       "sent": 4,
+       "status": {
+        "200": 3,
+        "429": 1
+       }
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+       "allowed": 3,
+       "bodies": {
+        "counter": 3
+       },
+       "denied": 1,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 1
+       },
+       "sent": 4,
+       "status": {
+        "200": 3,
+        "429": 1
+       }
+      }
+     },
+     "t0_us": 1797804414659241,
+     "t1_us": 1797804414713594,
+     "total": {
+      "allowed": 6,
+      "bodies": {
+       "counter": 6
+      },
+      "denied": 2,
+      "errors": {},
+      "other": 0,
+      "retry_after": {
+       "1": 2
+      },
+      "sent": 8,
+      "status": {
+       "200": 6,
+       "429": 2
+      }
+     }
+    },
+    "per_pod_checks": {
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+      "allowed": 3,
+      "checks": 4,
+      "denied": 1,
+      "failed_closed": 0,
+      "failed_open": 0
+     },
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+      "allowed": 3,
+      "checks": 4,
+      "denied": 1,
+      "failed_closed": 0,
+      "failed_open": 0
+     }
+    },
+    "realm_keys": 2
+   },
+   "F1_unbound": {
+    "burst": {
+     "allowed": 10,
+     "bodies": {
+      "counter": 10
+     },
+     "denied": 0,
+     "errors": {},
+     "other": 0,
+     "retry_after": {},
+     "sent": 10,
+     "status": {
+      "200": 10
+     }
+    },
+    "evalsha_delta": 0
+   },
+   "F2": {
+    "acme_direct": {
+     "barrier_broken": false,
+     "by_tag": {
+      "a1": {
+       "allowed": 4,
+       "bodies": {
+        "echo": 4
+       },
+       "denied": 4,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 4
+       },
+       "sent": 8,
+       "status": {
+        "200": 4,
+        "429": 4
+       }
+      },
+      "a2": {
+       "allowed": 2,
+       "bodies": {
+        "echo": 2
+       },
+       "denied": 6,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 6
+       },
+       "sent": 8,
+       "status": {
+        "200": 2,
+        "429": 6
+       }
+      }
+     },
+     "t0_us": 1797804427704378,
+     "t1_us": 1797804427733193,
+     "total": {
+      "allowed": 6,
+      "bodies": {
+       "echo": 6
+      },
+      "denied": 10,
+      "errors": {},
+      "other": 0,
+      "retry_after": {
+       "1": 10
+      },
+      "sent": 16,
+      "status": {
+       "200": 6,
+       "429": 10
+      }
+     }
+    },
+    "acme_service": {
+     "barrier_broken": false,
+     "by_tag": {
+      "a1": {
+       "allowed": 0,
+       "bodies": {},
+       "denied": 2,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 2
+       },
+       "sent": 2,
+       "status": {
+        "429": 2
+       }
+      },
+      "a2": {
+       "allowed": 0,
+       "bodies": {},
+       "denied": 2,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 2
+       },
+       "sent": 2,
+       "status": {
+        "429": 2
+       }
+      }
+     },
+     "t0_us": 1797804428094996,
+     "t1_us": 1797804428100832,
+     "total": {
+      "allowed": 0,
+      "bodies": {},
+      "denied": 4,
+      "errors": {},
+      "other": 0,
+      "retry_after": {
+       "1": 4
+      },
+      "sent": 4,
+      "status": {
+       "429": 4
+      }
+     }
+    },
+    "buckets": {
+     "acme": {
+      "burst": 6,
+      "generation": 1,
+      "present": true,
+      "pttl_ms": 5861,
+      "rate": 1,
+      "tokens": 0.00749,
+      "updated_us": 1797804427725130
+     },
+     "globex-web1": {
+      "burst": 5,
+      "generation": 1,
+      "present": true,
+      "pttl_ms": 5620,
+      "rate": 1,
+      "tokens": 0.002477,
+      "updated_us": 1797804428479080
+     }
+    },
+    "evalsha_delta": 30,
+    "globex_web1": {
+     "barrier_broken": false,
+     "by_tag": {
+      "fg-drl-shared-df29a85f-7ccf7d76cd-27mzs": {
+       "allowed": 4,
+       "bodies": {
+        "echo": 4
+       },
+       "denied": 1,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 1
+       },
+       "sent": 5,
+       "status": {
+        "200": 4,
+        "429": 1
+       }
+      },
+      "fg-drl-shared-df29a85f-7ccf7d76cd-7tk5b": {
+       "allowed": 1,
+       "bodies": {
+        "echo": 1
+       },
+       "denied": 4,
+       "errors": {},
+       "other": 0,
+       "retry_after": {
+        "1": 4
+       },
+       "sent": 5,
+       "status": {
+        "200": 1,
+        "429": 4
+       }
+      }
+     },
+     "t0_us": 1797804428472430,
+     "t1_us": 1797804428491030,
+     "total": {
+      "allowed": 5,
+      "bodies": {
+       "echo": 5
+      },
+      "denied": 5,
+      "errors": {},
+      "other": 0,
+      "retry_after": {
+       "1": 5
+      },
+      "sent": 10,
+      "status": {
+       "200": 5,
+       "429": 5
+      }
+     }
+    },
+    "globex_web2": {
+     "allowed": 6,
+     "bodies": {
+      "echo": 6
+     },
+     "denied": 0,
+     "errors": {},
+     "other": 0,
+     "retry_after": {},
+     "sent": 6,
+     "status": {
+      "200": 6
+     }
+    },
+    "per_pod_checks": {
+     "fg-drl-shared-df29a85f-7ccf7d76cd-27mzs": {
+      "allowed": 6,
+      "checks": 15,
+      "denied": 9,
+      "failed_closed": 0,
+      "failed_open": 0
+     },
+     "fg-drl-shared-df29a85f-7ccf7d76cd-7tk5b": {
+      "allowed": 5,
+      "checks": 15,
+      "denied": 10,
+      "failed_closed": 0,
+      "failed_open": 0
+     }
+    },
+    "realm_keys": 2,
+    "unbound_evalsha_delta": 0
+   },
+   "F2_converge": {
+    "acks": {
+     "fg-drl-shared-df29a85f-7ccf7d76cd-27mzs": {
+      "appliedRevision": 5,
+      "desiredRevision": 5,
+      "digest": "789ec2249674649009dfc2731229cf8f419b806e503b886ea31265fbd044d15b",
+      "reason": null,
+      "result": "applied"
+     },
+     "fg-drl-shared-df29a85f-7ccf7d76cd-7tk5b": {
+      "appliedRevision": 5,
+      "desiredRevision": 5,
+      "digest": "789ec2249674649009dfc2731229cf8f419b806e503b886ea31265fbd044d15b",
+      "reason": null,
+      "result": "applied"
+     }
+    },
+    "controller": {
+     "ferrum_controller_ratelimit_policy_loaded": 1.0,
+     "ferrum_controller_ratelimit_targets{state=\"active\"}": 2.0,
+     "ferrum_controller_ratelimit_targets{state=\"invalid\"}": 0.0,
+     "ferrum_controller_ratelimit_targets{state=\"no_backend\"}": 0.0,
+     "ferrum_controller_ratelimit_targets{state=\"pending\"}": 0.0,
+     "ferrum_controller_ratelimit_targets{state=\"unmatched\"}": 4.0
+    },
+    "digest": "789ec2249674649009dfc2731229cf8f419b806e503b886ea31265fbd044d15b",
+    "ok": true,
+    "pods": [
+     {
+      "backendSecret": "drl-redis-shared-v1",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.1.8",
+      "name": "fg-drl-shared-df29a85f-7ccf7d76cd-27mzs",
+      "node": "k3d-ferrum-drl-agent-1",
+      "phase": "Running",
+      "policies_gauge": 2.0,
+      "ready": true,
+      "restarts": 0,
+      "uid": "ad072e2d-c749-42b1-a330-5c81bbf75c2f"
+     },
+     {
+      "backendSecret": "drl-redis-shared-v1",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.0.13",
+      "name": "fg-drl-shared-df29a85f-7ccf7d76cd-7tk5b",
+      "node": "k3d-ferrum-drl-agent-0",
+      "phase": "Running",
+      "policies_gauge": 2.0,
+      "ready": true,
+      "restarts": 0,
+      "uid": "f09bffb9-52fc-4d63-8ab3-bcca5731b603"
+     }
+    ],
+    "problems": [],
+    "revision": 5,
+    "seconds": 2.9
+   },
+   "F2_helm": {
+    "rc": 0,
+    "seconds": 2.7,
+    "stderr": ""
+   },
+   "F2_published": {
+    "acme-total/tenant": {
+     "kind": "tenant",
+     "owner": "acme",
+     "routes": []
+    },
+    "globex-web1/httproute/drl-globex/web1": {
+     "kind": "route",
+     "owner": "globex",
+     "routes": [
+      "globex/drl-globex/web1/r0m0/p80/g1.globex.drl.test"
+     ]
+    }
+   },
+   "F2_restore_helm": {
+    "rc": 0,
+    "seconds": 2.7,
+    "stderr": ""
+   },
+   "converge": {
+    "acks": {
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+      "appliedRevision": 4,
+      "desiredRevision": 4,
+      "digest": "d1c701066fc9d655f513f7d0e19d21b94c0971c1ded878f6972c6d8e107f4496",
+      "reason": null,
+      "result": "applied"
+     },
+     "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+      "appliedRevision": 4,
+      "desiredRevision": 4,
+      "digest": "d1c701066fc9d655f513f7d0e19d21b94c0971c1ded878f6972c6d8e107f4496",
+      "reason": null,
+      "result": "applied"
+     }
+    },
+    "controller": {
+     "ferrum_controller_ratelimit_policy_loaded": 1.0,
+     "ferrum_controller_ratelimit_targets{state=\"active\"}": 3.0,
+     "ferrum_controller_ratelimit_targets{state=\"invalid\"}": 0.0,
+     "ferrum_controller_ratelimit_targets{state=\"no_backend\"}": 0.0,
+     "ferrum_controller_ratelimit_targets{state=\"pending\"}": 0.0,
+     "ferrum_controller_ratelimit_targets{state=\"unmatched\"}": 1.0
+    },
+    "digest": "d1c701066fc9d655f513f7d0e19d21b94c0971c1ded878f6972c6d8e107f4496",
+    "ok": true,
+    "pods": [
+     {
+      "backendSecret": "drl-redis-v1",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.0.10",
+      "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+      "node": "k3d-ferrum-drl-agent-0",
+      "phase": "Running",
+      "policies_gauge": 3.0,
+      "ready": true,
+      "restarts": 0,
+      "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+     },
+     {
+      "backendSecret": "drl-redis-v1",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.2.9",
+      "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+      "node": "k3d-ferrum-drl-server-0",
+      "phase": "Running",
+      "policies_gauge": 3.0,
+      "ready": true,
+      "restarts": 0,
+      "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+     }
+    ],
+    "problems": [],
+    "revision": 4,
+    "seconds": 8.1
+   },
+   "published": {
+    "backend": {
+     "caFile": "/etc/ferrum/ratelimit-backend/ca.crt",
+     "endpoint": "redis.drl-cache.svc.cluster.local:6380",
+     "gateway": "drl-test/drl-gw",
+     "passwordFile": "/etc/ferrum/ratelimit-backend/password",
+     "realm": "drl-844a1c97",
+     "serverName": "redis.drl-cache.svc.cluster.local",
+     "timeoutMs": 250,
+     "usernameFile": "/etc/ferrum/ratelimit-backend/username"
+    },
+    "digest": "d1c701066fc9d655f513f7d0e19d21b94c0971c1ded878f6972c6d8e107f4496",
+    "entries": {
+     "orders-grpc/grpcroute/drl-test/orders": {
+      "burst": 4,
+      "generation": 1,
+      "kind": "route",
+      "owner": null,
+      "rate": 1,
+      "routes": [
+       "drl-test/grpcroute_orders/r0m0/p80/*"
+      ]
+     },
+     "orders/httproute/drl-test/inventory": {
+      "burst": 6,
+      "generation": 1,
+      "kind": "route",
+      "owner": null,
+      "rate": 1,
+      "routes": [
+       "drl-test/inventory/r0m0/p80/inv.drl.test"
+      ]
+     },
+     "orders/httproute/drl-test/orders": {
+      "burst": 6,
+      "generation": 1,
+      "kind": "route",
+      "owner": null,
+      "rate": 1,
+      "routes": [
+       "drl-test/orders/r0m0/p80/a.drl.test",
+       "drl-test/orders/r0m0/p80/b.drl.test",
+       "drl-test/orders/r0m1/p80/a.drl.test",
+       "drl-test/orders/r0m1/p80/b.drl.test",
+       "drl-test/orders/r1m0/p80/a.drl.test",
+       "drl-test/orders/r1m0/p80/b.drl.test"
+      ]
+     }
+    },
+    "revision": 4
+   }
+  },
+  "G": {
+   "epochs": {
+    "E1": [
+     {
+      "allowed": 1319,
+      "bodies": {
+       "counter": 1187,
+       "echo": 132
+      },
+      "by_tag": {
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+        "allowed": 661,
+        "denied": 1259,
+        "other": 0,
+        "sent": 1920
+       },
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+        "allowed": 658,
+        "denied": 1262,
+        "other": 0,
+        "sent": 1920
+       }
+      },
+      "cumulative": 1319,
+      "cumulative_bound": 1319,
+      "elapsed_s": 63.99,
+      "errors": {},
+      "name": "S1 steady 2 pods 50/50",
+      "notes": {
+       "counter_hits": 1187,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 661,
+         "checks": 1920,
+         "denied": 1259,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 658,
+         "checks": 1920,
+         "denied": 1262,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        }
+       ],
+       "revision": 6
+      },
+      "segment_bound": 1319,
+      "segment_consumed_pct": 103.1,
+      "sent": 3840,
+      "status": {
+       "200": 1319,
+       "429": 2521
+      },
+      "window": {
+       "allowed": 1200,
+       "bound": 1240,
+       "consumed_pct": 99.99,
+       "errors": 0,
+       "healthy_ok": true,
+       "replenished": 1200.1,
+       "seconds": 60.003
+      },
+      "within": true
+     },
+     {
+      "allowed": 1319,
+      "bodies": {
+       "counter": 1191,
+       "echo": 128
+      },
+      "by_tag": {
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+        "allowed": 1117,
+        "denied": 2339,
+        "other": 0,
+        "sent": 3456
+       },
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+        "allowed": 202,
+        "denied": 182,
+        "other": 0,
+        "sent": 384
+       }
+      },
+      "cumulative": 2638,
+      "cumulative_bound": 2649,
+      "elapsed_s": 130.481,
+      "errors": {},
+      "name": "S2 90/10 split across 2 pods",
+      "notes": {
+       "counter_hits": 1191,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 1117,
+         "checks": 3456,
+         "denied": 2339,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 202,
+         "checks": 384,
+         "denied": 182,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        }
+       ],
+       "revision": 6
+      },
+      "segment_bound": 1319,
+      "segment_consumed_pct": 103.1,
+      "sent": 3840,
+      "status": {
+       "200": 1319,
+       "429": 2521
+      },
+      "window": {
+       "allowed": 1200,
+       "bound": 1240,
+       "consumed_pct": 99.99,
+       "errors": 0,
+       "healthy_ok": true,
+       "replenished": 1200.1,
+       "seconds": 60.004
+      },
+      "within": true
+     },
+     {
+      "allowed": 341,
+      "bodies": {
+       "counter": 309,
+       "echo": 32
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 341,
+        "denied": 599,
+        "other": 0,
+        "sent": 940
+       }
+      },
+      "cumulative": 2979,
+      "cumulative_bound": 2990,
+      "elapsed_s": 147.508,
+      "errors": {},
+      "name": "T1 scale 2 -> 5 (helm dataPlane.replicas)",
+      "notes": {
+       "action_seconds": 10.0,
+       "converge_seconds": 6.8,
+       "helm_seconds": 3.1,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 126,
+         "checks": 346,
+         "denied": 220,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 141,
+         "checks": 370,
+         "denied": 229,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "49950b15-8a7f-42ff-9e1b-7a567f0d5079"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "ba966aa7-a66b-4499-bf91-fc5b106378ab"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "d5226c51-014d-4eb2-81e4-f0ea5dd155aa"
+        }
+       ],
+       "revision": 6
+      },
+      "segment_bound": 353,
+      "segment_consumed_pct": 108.9,
+      "sent": 940,
+      "status": {
+       "200": 341,
+       "429": 599
+      },
+      "within": true
+     },
+     {
+      "allowed": 1319,
+      "bodies": {
+       "counter": 1184,
+       "echo": 135
+      },
+      "by_tag": {
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62": {
+        "allowed": 260,
+        "denied": 508,
+        "other": 0,
+        "sent": 768
+       },
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+        "allowed": 275,
+        "denied": 493,
+        "other": 0,
+        "sent": 768
+       },
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+        "allowed": 251,
+        "denied": 517,
+        "other": 0,
+        "sent": 768
+       },
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds": {
+        "allowed": 269,
+        "denied": 499,
+        "other": 0,
+        "sent": 768
+       },
+       "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7": {
+        "allowed": 264,
+        "denied": 504,
+        "other": 0,
+        "sent": 768
+       }
+      },
+      "cumulative": 4298,
+      "cumulative_bound": 4355,
+      "elapsed_s": 215.766,
+      "errors": {},
+      "name": "S3 steady 5 pods",
+      "notes": {
+       "counter_hits": 1184,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62": {
+         "allowed": 260,
+         "checks": 768,
+         "denied": 508,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 275,
+         "checks": 768,
+         "denied": 493,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 251,
+         "checks": 768,
+         "denied": 517,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds": {
+         "allowed": 269,
+         "checks": 768,
+         "denied": 499,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7": {
+         "allowed": 264,
+         "checks": 768,
+         "denied": 504,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "49950b15-8a7f-42ff-9e1b-7a567f0d5079"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "ba966aa7-a66b-4499-bf91-fc5b106378ab"
+        },
+        {
+         "appliedRevision": 6,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "d5226c51-014d-4eb2-81e4-f0ea5dd155aa"
+        }
+       ],
+       "revision": 6
+      },
+      "segment_bound": 1319,
+      "segment_consumed_pct": 103.1,
+      "sent": 3840,
+      "status": {
+       "200": 1319,
+       "429": 2521
+      },
+      "window": {
+       "allowed": 1200,
+       "bound": 1240,
+       "consumed_pct": 100.0,
+       "errors": 0,
+       "healthy_ok": true,
+       "replenished": 1200.0,
+       "seconds": 60.001
+      },
+      "within": true
+     },
+     {
+      "allowed": 414,
+      "bodies": {
+       "counter": 375,
+       "echo": 39
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 414,
+        "denied": 726,
+        "other": 0,
+        "sent": 1140
+       }
+      },
+      "cumulative": 4712,
+      "cumulative_bound": 4769,
+      "elapsed_s": 236.475,
+      "errors": {},
+      "name": "T2 endpoint churn (echo 1 -> 3 -> 1)",
+      "notes": {
+       "action_seconds": 13.1,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62": {
+         "allowed": 82,
+         "checks": 217,
+         "denied": 135,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 86,
+         "checks": 229,
+         "denied": 143,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 88,
+         "checks": 256,
+         "denied": 168,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds": {
+         "allowed": 87,
+         "checks": 225,
+         "denied": 138,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7": {
+         "allowed": 71,
+         "checks": 213,
+         "denied": 142,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "49950b15-8a7f-42ff-9e1b-7a567f0d5079"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "ba966aa7-a66b-4499-bf91-fc5b106378ab"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "d5226c51-014d-4eb2-81e4-f0ea5dd155aa"
+        }
+       ],
+       "revision": 9,
+       "revisions": [
+        6,
+        8,
+        9
+       ]
+      },
+      "segment_bound": 419,
+      "segment_consumed_pct": 109.0,
+      "sent": 1140,
+      "status": {
+       "200": 414,
+       "429": 726
+      },
+      "within": true
+     },
+     {
+      "allowed": 232,
+      "bodies": {
+       "counter": 211,
+       "echo": 21
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 232,
+        "denied": 348,
+        "other": 0,
+        "sent": 580
+       }
+      },
+      "cumulative": 4944,
+      "cumulative_bound": 5010,
+      "elapsed_s": 248.541,
+      "errors": {},
+      "name": "T3 data-plane pod deletion",
+      "notes": {
+       "action_seconds": 3.9,
+       "converge_seconds": 0.8,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 56,
+         "checks": 124,
+         "denied": 68,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 51,
+         "checks": 117,
+         "denied": 66,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds": {
+         "allowed": 45,
+         "checks": 117,
+         "denied": 72,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7": {
+         "allowed": 43,
+         "checks": 127,
+         "denied": 84,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "ba966aa7-a66b-4499-bf91-fc5b106378ab"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "d5226c51-014d-4eb2-81e4-f0ea5dd155aa"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-xzmpg",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "a15d1758-daf6-4662-a99c-7d4eadedb3e2"
+        }
+       ],
+       "revision": 9,
+       "victim": "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62"
+      },
+      "segment_bound": 233,
+      "segment_consumed_pct": 120.1,
+      "sent": 580,
+      "status": {
+       "200": 232,
+       "429": 348
+      },
+      "within": true
+     },
+     {
+      "allowed": 209,
+      "bodies": {
+       "counter": 187,
+       "echo": 22
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 209,
+        "denied": 301,
+        "other": 0,
+        "sent": 510
+       }
+      },
+      "cumulative": 5153,
+      "cumulative_bound": 5228,
+      "elapsed_s": 259.441,
+      "errors": {},
+      "name": "T4 controller leader change",
+      "notes": {
+       "action_seconds": 2.6,
+       "failover_seconds": 2.4,
+       "new": "ferrum-controller-764f554b56-s9rgp_174cd482",
+       "old": "ferrum-controller-764f554b56-72vxc_37ebf7b4",
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+         "allowed": 37,
+         "checks": 100,
+         "denied": 63,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+         "allowed": 52,
+         "checks": 117,
+         "denied": 65,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds": {
+         "allowed": 36,
+         "checks": 92,
+         "denied": 56,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7": {
+         "allowed": 46,
+         "checks": 98,
+         "denied": 52,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-7dc9cc4fcc-xzmpg": {
+         "allowed": 38,
+         "checks": 103,
+         "denied": 65,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "ba966aa7-a66b-4499-bf91-fc5b106378ab"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "d5226c51-014d-4eb2-81e4-f0ea5dd155aa"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v1",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-xzmpg",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "a15d1758-daf6-4662-a99c-7d4eadedb3e2"
+        }
+       ],
+       "revision": 9,
+       "revision_after": 9,
+       "revision_before": 9
+      },
+      "segment_bound": 209,
+      "segment_consumed_pct": 123.0,
+      "sent": 510,
+      "status": {
+       "200": 209,
+       "429": 301
+      },
+      "within": true
+     },
+     {
+      "allowed": 652,
+      "bodies": {
+       "counter": 591,
+       "echo": 61
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 652,
+        "denied": 1188,
+        "other": 0,
+        "sent": 1840
+       }
+      },
+      "cumulative": 5805,
+      "cumulative_bound": 5907,
+      "elapsed_s": 293.368,
+      "errors": {},
+      "name": "T5 Secret rotation v1 -> v2 (versioned name, pods roll)",
+      "notes": {
+       "action_seconds": 25.0,
+       "converge_seconds": 10.8,
+       "helm_seconds": 3.2,
+       "per_pod_checks": {},
+       "pods": [
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-5kww6",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "adf37bc1-a6b9-4a49-9e73-ebeb7db15923"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-7krgm",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "6b6b3320-bcd4-425f-8a1c-1d1af80f2caa"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-qfnpw",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "1e30d371-2e02-4543-b2da-cb8db5f5258c"
+        },
+        {
+         "appliedRevision": 9,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+        }
+       ],
+       "revision": 9
+      },
+      "segment_bound": 653,
+      "segment_consumed_pct": 106.3,
+      "sent": 1840,
+      "status": {
+       "200": 652,
+       "429": 1188
+      },
+      "within": true
+     },
+     {
+      "allowed": 329,
+      "bodies": {
+       "counter": 290,
+       "echo": 39
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 329,
+        "denied": 541,
+        "other": 0,
+        "sent": 870
+       }
+      },
+      "cumulative": 6134,
+      "cumulative_bound": 6259,
+      "elapsed_s": 310.964,
+      "errors": {},
+      "name": "T6 rejected update keeps the previous revision",
+      "notes": {
+       "action_seconds": 8.7,
+       "helm_seconds": [
+        2.6,
+        2.5
+       ],
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+         "allowed": 54,
+         "checks": 159,
+         "denied": 105,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-5kww6": {
+         "allowed": 75,
+         "checks": 188,
+         "denied": 113,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-7krgm": {
+         "allowed": 71,
+         "checks": 184,
+         "denied": 113,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-qfnpw": {
+         "allowed": 68,
+         "checks": 178,
+         "denied": 110,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+         "allowed": 61,
+         "checks": 161,
+         "denied": 100,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+        },
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-5kww6",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "adf37bc1-a6b9-4a49-9e73-ebeb7db15923"
+        },
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-7krgm",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "6b6b3320-bcd4-425f-8a1c-1d1af80f2caa"
+        },
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-qfnpw",
+         "node": "k3d-ferrum-drl-server-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "1e30d371-2e02-4543-b2da-cb8db5f5258c"
+        },
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+        }
+       ],
+       "previous_revision": 9,
+       "rejected_acks": {
+        "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+         "appliedRevision": 9,
+         "desiredRevision": 10,
+         "reason": "invalid-config",
+         "result": "rejected"
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-5kww6": {
+         "appliedRevision": 9,
+         "desiredRevision": 10,
+         "reason": "invalid-config",
+         "result": "rejected"
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-7krgm": {
+         "appliedRevision": 9,
+         "desiredRevision": 10,
+         "reason": "invalid-config",
+         "result": "rejected"
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-qfnpw": {
+         "appliedRevision": 9,
+         "desiredRevision": 10,
+         "reason": "invalid-config",
+         "result": "rejected"
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+         "appliedRevision": 9,
+         "desiredRevision": 10,
+         "reason": "invalid-config",
+         "result": "rejected"
+        }
+       },
+       "restored_revision": 11,
+       "revision": 11
+      },
+      "segment_bound": 329,
+      "segment_consumed_pct": 113.5,
+      "sent": 870,
+      "status": {
+       "200": 329,
+       "429": 541
+      },
+      "within": true
+     },
+     {
+      "allowed": 222,
+      "bodies": {
+       "counter": 202,
+       "echo": 20
+      },
+      "by_tag": {
+       "service": {
+        "allowed": 222,
+        "denied": 328,
+        "other": 0,
+        "sent": 550
+       }
+      },
+      "cumulative": 6356,
+      "cumulative_bound": 6493,
+      "elapsed_s": 322.681,
+      "errors": {},
+      "name": "T7 scale 5 -> 2",
+      "notes": {
+       "action_seconds": 3.3,
+       "converge_seconds": 0.5,
+       "helm_seconds": 2.8,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+         "allowed": 71,
+         "checks": 179,
+         "denied": 108,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+         "allowed": 75,
+         "checks": 189,
+         "denied": 114,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+        },
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+        }
+       ],
+       "revision": 11
+      },
+      "segment_bound": 223,
+      "segment_consumed_pct": 121.3,
+      "sent": 550,
+      "status": {
+       "200": 222,
+       "429": 328
+      },
+      "within": true
+     },
+     {
+      "allowed": 1319,
+      "bodies": {
+       "counter": 1185,
+       "echo": 134
+      },
+      "by_tag": {
+       "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+        "allowed": 668,
+        "denied": 1252,
+        "other": 0,
+        "sent": 1920
+       },
+       "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+        "allowed": 651,
+        "denied": 1269,
+        "other": 0,
+        "sent": 1920
+       }
+      },
+      "cumulative": 7675,
+      "cumulative_bound": 7816,
+      "elapsed_s": 388.805,
+      "errors": {},
+      "name": "S4 steady 2 pods after all transitions",
+      "notes": {
+       "counter_hits": 1185,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+         "allowed": 668,
+         "checks": 1920,
+         "denied": 1252,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+         "allowed": 651,
+         "checks": 1920,
+         "denied": 1269,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+        },
+        {
+         "appliedRevision": 11,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+        }
+       ],
+       "revision": 11
+      },
+      "segment_bound": 1319,
+      "segment_consumed_pct": 103.1,
+      "sent": 3840,
+      "status": {
+       "200": 1319,
+       "429": 2521
+      },
+      "window": {
+       "allowed": 1200,
+       "bound": 1240,
+       "consumed_pct": 99.99,
+       "errors": 0,
+       "healthy_ok": true,
+       "replenished": 1200.1,
+       "seconds": 60.003
+      },
+      "within": true
+     }
+    ],
+    "E2 (after reapply)": [
+     {
+      "allowed": 1319,
+      "bodies": {
+       "counter": 1186,
+       "echo": 133
+      },
+      "by_tag": {
+       "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+        "allowed": 671,
+        "denied": 1249,
+        "other": 0,
+        "sent": 1920
+       },
+       "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+        "allowed": 648,
+        "denied": 1272,
+        "other": 0,
+        "sent": 1920
+       }
+      },
+      "cumulative": 1319,
+      "cumulative_bound": 1319,
+      "elapsed_s": 63.989,
+      "errors": {},
+      "name": "S5 steady 2 pods after reapply",
+      "notes": {
+       "counter_hits": 1186,
+       "per_pod_checks": {
+        "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+         "allowed": 671,
+         "checks": 1920,
+         "denied": 1249,
+         "failed_closed": 0,
+         "failed_open": 0
+        },
+        "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+         "allowed": 648,
+         "checks": 1920,
+         "denied": 1272,
+         "failed_closed": 0,
+         "failed_open": 0
+        }
+       },
+       "pods": [
+        {
+         "appliedRevision": 13,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+         "node": "k3d-ferrum-drl-agent-0",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+        },
+        {
+         "appliedRevision": 13,
+         "backendSecret": "drl-redis-v2",
+         "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+         "image": "docker.io/library/ferrum-gateway:dev",
+         "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+         "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+         "node": "k3d-ferrum-drl-agent-1",
+         "policies_gauge": 4.0,
+         "restarts": 0,
+         "result": "applied",
+         "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+        }
+       ],
+       "revision": 13
+      },
+      "segment_bound": 1319,
+      "segment_consumed_pct": 103.1,
+      "sent": 3840,
+      "status": {
+       "200": 1319,
+       "429": 2521
+      },
+      "window": {
+       "allowed": 1200,
+       "bound": 1240,
+       "consumed_pct": 100.0,
+       "errors": 0,
+       "healthy_ok": true,
+       "replenished": 1200.1,
+       "seconds": 60.003
+      },
+      "within": true
+     }
+    ]
+   },
+   "final_bucket": {
+    "burst": 40,
+    "generation": 1,
+    "present": true,
+    "pttl_ms": 2126,
+    "rate": 20,
+    "tokens": 0.3308,
+    "updated_us": 1797804913926151
+   },
+   "phases": {
+    "S1_pods": [
+     {
+      "backendSecret": "drl-redis-v1",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.0.10",
+      "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+      "node": "k3d-ferrum-drl-agent-0",
+      "phase": "Running",
+      "ready": true,
+      "restarts": 0,
+      "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+     },
+     {
+      "backendSecret": "drl-redis-v1",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.2.9",
+      "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+      "node": "k3d-ferrum-drl-server-0",
+      "phase": "Running",
+      "ready": true,
+      "restarts": 0,
+      "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+     }
+    ],
+    "after_rotation_outcomes": {
+     "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+      "kind=\"route\",outcome=\"allowed\",reason=\"none\"": 61,
+      "kind=\"route\",outcome=\"denied\",reason=\"none\"": 120
+     },
+     "fg-drl-gw-25948cb0-66b8fd7c5d-5kww6": {
+      "kind=\"route\",outcome=\"allowed\",reason=\"none\"": 75,
+      "kind=\"route\",outcome=\"denied\",reason=\"none\"": 148
+     },
+     "fg-drl-gw-25948cb0-66b8fd7c5d-7krgm": {
+      "kind=\"route\",outcome=\"allowed\",reason=\"none\"": 86,
+      "kind=\"route\",outcome=\"denied\",reason=\"none\"": 168
+     },
+     "fg-drl-gw-25948cb0-66b8fd7c5d-qfnpw": {
+      "kind=\"route\",outcome=\"allowed\",reason=\"none\"": 65,
+      "kind=\"route\",outcome=\"denied\",reason=\"none\"": 133
+     },
+     "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+      "kind=\"route\",outcome=\"allowed\",reason=\"none\"": 84,
+      "kind=\"route\",outcome=\"denied\",reason=\"none\"": 163
+     }
+    },
+    "bound": {
+     "acks": {
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      }
+     },
+     "controller": {
+      "ferrum_controller_ratelimit_policy_loaded": 1.0,
+      "ferrum_controller_ratelimit_targets{state=\"active\"}": 4.0,
+      "ferrum_controller_ratelimit_targets{state=\"invalid\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"no_backend\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"pending\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"unmatched\"}": 0.0
+     },
+     "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+     "ok": true,
+     "pods": [
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.0.10",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+       "node": "k3d-ferrum-drl-agent-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+      },
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.2.9",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+       "node": "k3d-ferrum-drl-server-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+      }
+     ],
+     "problems": [],
+     "revision": 6,
+     "seconds": 3.1
+    },
+    "final_pods": [
+     {
+      "backendSecret": "drl-redis-v2",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.0.19",
+      "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+      "node": "k3d-ferrum-drl-agent-0",
+      "phase": "Running",
+      "ready": true,
+      "restarts": 0,
+      "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+     },
+     {
+      "backendSecret": "drl-redis-v2",
+      "image": "docker.io/library/ferrum-gateway:dev",
+      "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+      "ip": "10.42.1.14",
+      "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+      "node": "k3d-ferrum-drl-agent-1",
+      "phase": "Running",
+      "ready": true,
+      "restarts": 0,
+      "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+     }
+    ],
+    "removed": {
+     "converge": {
+      "acks": {
+       "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+        "appliedRevision": 12,
+        "desiredRevision": 12,
+        "digest": "1944f161b3ba0096bd2c5874b8aec691cd2a20e15f00559cb6baea3a53253101",
+        "reason": null,
+        "result": "applied"
+       },
+       "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+        "appliedRevision": 12,
+        "desiredRevision": 12,
+        "digest": "1944f161b3ba0096bd2c5874b8aec691cd2a20e15f00559cb6baea3a53253101",
+        "reason": null,
+        "result": "applied"
+       }
+      },
+      "controller": {
+       "ferrum_controller_ratelimit_policy_loaded": 1.0,
+       "ferrum_controller_ratelimit_targets{state=\"active\"}": 3.0,
+       "ferrum_controller_ratelimit_targets{state=\"invalid\"}": 0.0,
+       "ferrum_controller_ratelimit_targets{state=\"no_backend\"}": 0.0,
+       "ferrum_controller_ratelimit_targets{state=\"pending\"}": 0.0,
+       "ferrum_controller_ratelimit_targets{state=\"unmatched\"}": 0.0
+      },
+      "digest": "1944f161b3ba0096bd2c5874b8aec691cd2a20e15f00559cb6baea3a53253101",
+      "ok": true,
+      "pods": [
+       {
+        "backendSecret": "drl-redis-v2",
+        "image": "docker.io/library/ferrum-gateway:dev",
+        "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+        "ip": "10.42.0.19",
+        "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+        "node": "k3d-ferrum-drl-agent-0",
+        "phase": "Running",
+        "policies_gauge": 3.0,
+        "ready": true,
+        "restarts": 0,
+        "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+       },
+       {
+        "backendSecret": "drl-redis-v2",
+        "image": "docker.io/library/ferrum-gateway:dev",
+        "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+        "ip": "10.42.1.14",
+        "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+        "node": "k3d-ferrum-drl-agent-1",
+        "phase": "Running",
+        "policies_gauge": 3.0,
+        "ready": true,
+        "restarts": 0,
+        "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+       }
+      ],
+      "problems": [],
+      "revision": 12,
+      "seconds": 0.6
+     },
+     "evalsha_delta": 0,
+     "per_pod_checks": {
+      "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+       "allowed": 0,
+       "checks": 0,
+       "denied": 0,
+       "failed_closed": 0,
+       "failed_open": 0
+      },
+      "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+       "allowed": 0,
+       "checks": 0,
+       "denied": 0,
+       "failed_closed": 0,
+       "failed_open": 0
+      }
+     },
+     "run": {
+      "allowed": 600,
+      "bodies": {
+       "counter": 540,
+       "echo": 60
+      },
+      "denied": 0,
+      "errors": {},
+      "other": 0,
+      "retry_after": {},
+      "sent": 600,
+      "status": {
+       "200": 600
+      }
+     }
+    },
+    "replicas_2_4": {
+     "acks": {
+      "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw": {
+       "appliedRevision": 11,
+       "desiredRevision": 11,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      },
+      "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn": {
+       "appliedRevision": 11,
+       "desiredRevision": 11,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      }
+     },
+     "controller": {
+      "ferrum_controller_ratelimit_policy_loaded": 1.0,
+      "ferrum_controller_ratelimit_targets{state=\"active\"}": 4.0,
+      "ferrum_controller_ratelimit_targets{state=\"invalid\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"no_backend\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"pending\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"unmatched\"}": 0.0
+     },
+     "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+     "ok": true,
+     "pods": [
+      {
+       "backendSecret": "drl-redis-v2",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.0.19",
+       "name": "fg-drl-gw-25948cb0-66b8fd7c5d-2vfxw",
+       "node": "k3d-ferrum-drl-agent-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "e385d5e8-e553-41f0-9f46-0ef5efbad27a"
+      },
+      {
+       "backendSecret": "drl-redis-v2",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.1.14",
+       "name": "fg-drl-gw-25948cb0-66b8fd7c5d-ssxbn",
+       "node": "k3d-ferrum-drl-agent-1",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "56b4adc4-d35e-4d6d-bf1e-cf8dd2339682"
+      }
+     ],
+     "problems": [],
+     "revision": 11,
+     "seconds": 0.5
+    },
+    "replicas_5_2": {
+     "acks": {
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      },
+      "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7": {
+       "appliedRevision": 6,
+       "desiredRevision": 6,
+       "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+       "reason": null,
+       "result": "applied"
+      }
+     },
+     "controller": {
+      "ferrum_controller_ratelimit_policy_loaded": 1.0,
+      "ferrum_controller_ratelimit_targets{state=\"active\"}": 4.0,
+      "ferrum_controller_ratelimit_targets{state=\"invalid\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"no_backend\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"pending\"}": 0.0,
+      "ferrum_controller_ratelimit_targets{state=\"unmatched\"}": 0.0
+     },
+     "digest": "3264fe3c8115541cc4f8c80600a1fa2fe9e0f28840c3aea734590ebd6b3f6609",
+     "ok": true,
+     "pods": [
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.1.10",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-8hz62",
+       "node": "k3d-ferrum-drl-agent-1",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "49950b15-8a7f-42ff-9e1b-7a567f0d5079"
+      },
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.0.10",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-b9v7d",
+       "node": "k3d-ferrum-drl-agent-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "5dda519d-e058-46e7-8749-af96e73f08d9"
+      },
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.2.9",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-jlr5x",
+       "node": "k3d-ferrum-drl-server-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "955dfbf9-3854-48b6-b2b7-29328e6c711b"
+      },
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.0.15",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-p2fds",
+       "node": "k3d-ferrum-drl-agent-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "ba966aa7-a66b-4499-bf91-fc5b106378ab"
+      },
+      {
+       "backendSecret": "drl-redis-v1",
+       "image": "docker.io/library/ferrum-gateway:dev",
+       "imageID": "sha256:80a57b0d305c0203fff8dccb4aed1bf08e6b24ae08bdd562b5b96bb0211c619f",
+       "ip": "10.42.2.14",
+       "name": "fg-drl-gw-25948cb0-7dc9cc4fcc-v7jx7",
+       "node": "k3d-ferrum-drl-server-0",
+       "phase": "Running",
+       "policies_gauge": 4.0,
+       "ready": true,
+       "restarts": 0,
+       "uid": "d5226c51-014d-4eb2-81e4-f0ea5dd155aa"
+      }
+     ],
+     "problems": [],
+     "revision": 6,
+     "seconds": 6.8
+    }
+   }
+  }
+ },
+ "commit": "1f610c7316ea94238288c34453be682f7acae2d7",
+ "dirty_files": 19,
+ "finished": "2026-12-20T22:15:15Z",
+ "image_id": "sha256:84ca7bddacb5eb4cc4f607f0d00269aade5f5d383c6df7eff577094754dc113f",
+ "realm": "drl-844a1c97",
+ "results": {
+  "failed": 0,
+  "failures": [],
+  "passed": 99
+ },
+ "schema": "ferrum-rl10-evidence/1",
+ "started": "2026-12-20T22:06:42Z"
+}

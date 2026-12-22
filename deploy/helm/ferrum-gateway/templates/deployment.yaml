@@ -14,6 +14,11 @@ spec:
   template:
     metadata:
       labels: {{- include "ferrum.labels" . | nindent 8 }}
+      {{- if .Values.distributedRateLimit.enabled }}
+      annotations:
+        # The policy is read once at start: a change rolls the controller (FR-19, design section 7.1).
+        checksum/ratelimit-policy: {{ include "ferrum.rateLimitPolicy" . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "ferrum.fullname" . }}
       {{- with .Values.imagePullSecrets }}
@@ -47,6 +52,9 @@ spec:
             {{- if .Values.tenancy.enabled }}
             - --tenancy-configmap={{ .Release.Namespace }}/{{ .Values.tenancy.configMapName }}
             {{- end }}
+            {{- if .Values.distributedRateLimit.enabled }}
+            - --rate-limit-policy=/etc/ferrum/ratelimit/ratelimit.yaml
+            {{- end }}
             {{- range .Values.controller.extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -70,6 +78,17 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+          {{- if .Values.distributedRateLimit.enabled }}
+          volumeMounts:
+            - {name: ratelimit-policy, mountPath: /etc/ferrum/ratelimit, readOnly: true}
+          {{- end }}
+      {{- if .Values.distributedRateLimit.enabled }}
+      volumes:
+        - name: ratelimit-policy
+          configMap:
+            name: {{ .Values.distributedRateLimit.configMapName }}
+            items: [{key: ratelimit.yaml, path: ratelimit.yaml}]
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

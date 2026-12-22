@@ -26,7 +26,9 @@ The controller targets Gateway API v1.7.0, standard channel, and claims 31 featu
 
 ## Does it need a database or Redis?
 
-No. The request path has no database, Redis or synchronous control-plane dependency. Standalone configuration is a file, optionally persisted by the admin API to a local directory. Rate limits are local to each process, so a limit of N requests per second applies per gateway instance, not across a fleet. A distributed rate limiter is not implemented.
+Not by default. Without distributed rate limits the request path has no database, Redis or synchronous control-plane dependency, and standalone configuration is a file, optionally persisted by the admin API to a local directory. Local rate limits apply per process, so N requests per second is per gateway instance, not across a fleet.
+
+If you configure a [distributed rate limit](../guide/distributed-rate-limiting.md) (FR-19, pilot status), the routes it binds make one call per request to a single Redis 7 primary over TLS, and you choose per limit what happens when Redis is unavailable (`failureMode: open` or `closed`). Unbound routes, health checks, readiness and the admin API never need Redis. See the [runbook](../operations/distributed-rate-limiting.md).
 
 ## How do I reload configuration without downtime?
 

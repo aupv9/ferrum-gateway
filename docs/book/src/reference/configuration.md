@@ -36,6 +36,8 @@ Certificate content, `hosts` and `strictSni` of a listener, routes, upstreams an
 | `admin` | map | absent (admin API off) | [Admin API](#admin). |
 | `telemetry` | map | absent | [Trace export](#telemetryotel). |
 | `tenancy` | map | absent | [Delegated multi-tenancy](#tenancy). |
+| `rateLimitBackend` | map | absent | [Redis backend of distributed rate limits](#ratelimitbackend). Required when `distributedRateLimits` is not empty. |
+| `distributedRateLimits` | list | empty | At most 1024 [distributed rate limits](#distributedratelimits) shared by every process. |
 
 ## Listeners
 
@@ -391,3 +393,50 @@ Delegated multi-tenancy is optional. Without the section any `tenant` field is a
 | `platform.maxTenantRoutes` | int | none | Total tenant routes. |
 | `maxTenantLabels` | int | 64 | 1 to 256. Cap on tenant label values in metrics. |
 | `platformNamespaces` | list | none | Kubernetes only. |
+
+## rateLimitBackend
+
+The Redis primary that holds the buckets of [distributed rate limits](../guide/distributed-rate-limiting.md). Platform-authored only; a tenant slice cannot contain it. Without `distributedRateLimits` entries it is valid and starts nothing. A reload that changes any key, or the contents of the three files, starts a new client and retires the old one; bucket state in Redis is kept.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `realm` | string | required | 1 to 32 characters of `[a-z0-9-]`, alphanumeric at both ends. Keys are `ferrum:rl:v1:<realm>:<hash>`; use it as the ACL key pattern. |
+| `gateway` | string | `standalone` | A DNS label or `<namespace>/<name>`. Part of every bucket's identity. Set by the Kubernetes controller; leave it out in standalone files. |
+| `endpoint` | `host:port` | required | One Redis primary. No scheme, no credentials. TLS only. |
+| `serverName` | string | the endpoint host | Name sent as SNI and verified in the server certificate. Required when `endpoint` is an IP address. |
+| `caFile` | path | required | PEM file with 1 to 16 CA certificates, at most 64 KiB. The only trust anchors; the system store is not used. |
+| `usernameFile` | path | required | ACL username, 1 to 128 visible ASCII characters (one trailing newline is ignored). |
+| `passwordFile` | path | required | 32 to 4096 bytes, no control characters (one trailing newline is ignored). Must not be writable by the group or accessible by others: 0600, 0640 and 0440 pass. |
+| `timeoutMs` | int | 50 | 1 to 1,000. Whole budget of one check (waiting for a connection, sending, reading), clipped to the route's remaining deadline. |
+| `connectTimeoutMs` | int | 1000 | 100 to 10,000, per connection attempt (TCP, TLS and `AUTH`). |
+| `maxConnections` | int | 8 | 1 to 64 connections per process, one command in flight each. At most 32 waiters per connection; beyond that a check fails as `busy`. |
+| `tenantSharePercent` | int | 50 | 1 to 100. Share of connections and waiters one tenant may hold. |
+| `platformReservePercent` | int | 25 | 0 to 90. Share kept for platform-owned checks. |
+| `breaker.failures` | int | 5 | 1 to 100 consecutive failures open the breaker. |
+| `breaker.openMs` | int | 5000 | 100 to 60,000. How long the breaker stays open before one probe. |
+
+`ferrum check` validates these keys; `ferrum check --deep`, boot and every reload also read the three files. `ferrum check` never connects to Redis, and a running gateway starts its Redis client only when at least one entry exists.
+
+## distributedRateLimits
+
+Each entry is one shared token bucket. Platform-authored only.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `id` | string | required | 1 to 253 characters of `[A-Za-z0-9._/-]`, no leading or trailing `/`. Unique per owner; the same `id` for two owners is two buckets. On a Kubernetes backend the controller writes `<policy>/<httproute\|grpcroute>/<namespace>/<name>` or `<policy>/tenant`. |
+| `kind` | `route` or `tenant` | `route` | `route`: the listed routes share one bucket. `tenant`: every route of `owner` shares one bucket. |
+| `owner` | string | platform | A tenant id from `tenancy.tenants`. Required for `kind: tenant`. The literal `platform` is refused; leave the key out. |
+| `routes` | list of route ids | none | `kind: route` only: 1 to 10,000 existing route ids, no duplicates, no `redirect` routes, each owned by `owner` (tenant routes by their composed id, for example `acme/orders`). Forbidden for `kind: tenant`. |
+| `requestsPerSecond` | int | required | 1 to 1,000,000. |
+| `burst` | int | required | 1 to 1,000,000. |
+| `generation` | int | required | 1 to 4,294,967,295. Raise it whenever `requestsPerSecond` or `burst` changes; never lower it. |
+| `failureMode` | `open` or `closed` | required | What happens when the store cannot decide: `open` continues to the backend, `closed` answers 503. |
+
+Rules checked together:
+
+- `distributedRateLimits` needs `rateLimitBackend`. A tenant has at most one `kind: tenant` entry, and `kind: tenant` needs `tenancy`.
+- A route is covered by at most one entry. A route listed by a route entry while its owner also has a `kind: tenant` entry is refused (`route covered by more than one distributed limit`).
+- A reload or admin apply that changes `requestsPerSecond` or `burst` without a higher `generation`, or lowers a `generation`, is refused against the running configuration. `failureMode` changes need no bump.
+- In delegated tenancy, entries may name tenant routes the tenant has not published yet; they bind nothing until the routes are served.
+
+Over the limit the gateway answers 429 with `Retry-After`. The full failure matrix and the operational rules are in the [runbook](../operations/distributed-rate-limiting.md).

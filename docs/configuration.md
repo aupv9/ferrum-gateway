@@ -16,7 +16,7 @@ Examples: `config/examples/api-gateway.yaml` (every v0.2 field), `config/example
 | Command | Behaviour |
 |---|---|
 | `ferrum check <config>` | schema and cross-reference validation; reads TLS files but no secrets; binds nothing |
-| `ferrum check --deep <config>` | also what `run` checks before serving: JWKS files, HMAC secret and admin token files (size, `chmod 600`), admin mTLS material |
+| `ferrum check --deep <config>` | also what `run` checks before serving: JWKS files, HMAC secret and admin token files (size, `chmod 600`), admin mTLS material, the FR-19 `rateLimitBackend` CA and credential files (never connects to Redis) |
 | `ferrum run <config>` | load, deep-check, recover persisted admin state if any, start; SIGHUP reloads; SIGTERM drains (closes admission, stops accepting, waits for admitted requests within `FERRUM_SHUTDOWN_GRACE_MS`); SIGINT closes admission and stops accepting without waiting |
 | `ferrum run --kubernetes-secret <ns>/<name> [--kubernetes-status <ns>/<name>]` | Kubernetes mode (build feature `kubernetes`; see below). Excludes a config path |
 | `ferrum version`, `--version`, `--help` | |
@@ -73,8 +73,8 @@ The Kubernetes client uses the in-cluster service account; outside a cluster it 
 
 ## Top level
 
-`listeners`, `routes`, `upstreams`, `limits`, and the optional `admin` and `telemetry`
-sections. Changing the listener set, a listener's `name`, `bind`, `protocol`, `tenant` or `maxConnections`,
+`listeners`, `routes`, `upstreams`, `limits`, and the optional `admin`, `telemetry`, `tenancy`,
+`rateLimitBackend` and `distributedRateLimits` ([FR-19](#distributed-rate-limits-fr-19)) sections. Changing the listener set, a listener's `name`, `bind`, `protocol`, `tenant` or `maxConnections`,
 `limits.maxInFlight` or `limits.maxConnections` needs a restart (a reload that changes them is refused: the
 per-listener admission caps are built once at startup). Listener TLS material does not (see below).
 
@@ -371,6 +371,113 @@ same `maxWritesPerMinute` bucket as a write.
 Known gaps: client connection caps are not attributable to a tenant before routing and are not per-tenant; traffic that
 matches no route still consumes global permits; platform-provisioned asset directories are checked at publish
 (time-of-check to time-of-use); recomposing costs CPU shared by all tenants (bounded by `maxWritesPerMinute`).
+
+## Distributed rate limits (FR-19)
+
+Optional and additive: one token bucket per **target**, shared by every process of a standalone fleet or every
+data-plane pod of a Kubernetes Gateway, through one atomic Redis script call per eligible request. Without the two
+top-level sections below nothing changes: no socket, no task, the same revision digest. Design:
+[distributed-rate-limiting-design.md](distributed-rate-limiting-design.md), decision
+[ADR-008](adr/0008-distributed-rate-limiting.md), operator guide
+[docs/book/src/guide/distributed-rate-limiting.md](book/src/guide/distributed-rate-limiting.md), runbook
+[docs/book/src/operations/distributed-rate-limiting.md](book/src/operations/distributed-rate-limiting.md), pilot
+verdict [distributed-rate-limiting-pilot.md](distributed-rate-limiting-pilot.md).
+
+```yaml
+rateLimitBackend:                        # required when distributedRateLimits is non-empty
+  realm: prod-eu1                        # Redis key prefix ferrum:rl:v1:<realm>: and ACL boundary
+  endpoint: redis.internal.example:6380  # host:port of ONE Redis primary; TLS only
+  serverName: redis.internal.example     # SNI and verified name; default the endpoint host
+  caFile: /etc/ferrum/redis/ca.crt       # the ONLY trust anchors (the system store is not used)
+  usernameFile: /etc/ferrum/redis/username
+  passwordFile: /etc/ferrum/redis/password
+distributedRateLimits:
+  - id: orders                           # kind route (default): the listed routes share one bucket
+    routes: [orders, orders-v2]
+    requestsPerSecond: 100
+    burst: 200
+    generation: 1                        # raise it whenever requestsPerSecond or burst changes
+    failureMode: closed                  # required: open | closed
+  - id: acme-total                       # kind tenant: every route owned by tenant acme
+    kind: tenant
+    owner: acme
+    requestsPerSecond: 1000
+    burst: 2000
+    generation: 1
+    failureMode: open
+```
+
+`rateLimitBackend`:
+
+| Field | Default | Rule |
+|---|---|---|
+| `realm` | required | 1..=32 of `[a-z0-9-]`, alphanumeric at both ends. Keys are `ferrum:rl:v1:<realm>:<32 hex>`; one realm (and one ACL user) per environment at least |
+| `gateway` | `standalone` | DNS label or `<namespace>/<name>`. Written by the Kubernetes translator; leave it out in standalone files. Part of the bucket identity |
+| `endpoint` | required | `host:port`, no scheme and no credentials, port 1..=65535 |
+| `serverName` | host of `endpoint` | DNS name; required when `endpoint` is an IP address |
+| `caFile` | required | PEM, 1..=16 certificates, at most 64 KiB |
+| `usernameFile` | required | 1..=128 visible ASCII bytes after removing one trailing newline |
+| `passwordFile` | required | 32..=4096 bytes after removing one trailing newline, no control characters; mode must not grant write or execute to the group or anything to others (`mode & 0o037 == 0`: 0600, 0640 and 0440 pass, 0644 fails; checked on a symlink's target) |
+| `timeoutMs` | 50 | 1..=1000. Whole budget of one check: waiting for a connection, sending, reading the reply. Clipped to the route's remaining deadline |
+| `connectTimeoutMs` | 1000 | 100..=10000, per connection attempt (TCP, TLS, `AUTH`) |
+| `maxConnections` | 8 | 1..=64 sockets per process, one command in flight each; at most 32 waiters per connection |
+| `tenantSharePercent` | 50 | 1..=100: share of connections and waiters one tenant owner may hold |
+| `platformReservePercent` | 25 | 0..=90: share kept for platform-owned checks while tenants saturate |
+| `breaker.failures`, `breaker.openMs` | 5, 5000 | 1..=100 consecutive failures open the process-wide breaker for 100..=60000 ms |
+
+`distributedRateLimits[]` (at most 1024 entries):
+
+| Field | Default | Rule |
+|---|---|---|
+| `id` | required | 1..=253 of `[A-Za-z0-9._/-]`, no leading or trailing `/`; unique per owner (the same `id` under two owners is two buckets). On a Kubernetes backend (`gateway: <ns>/<name>`) it must be a translator id (below) |
+| `kind` | `route` | `route` or `tenant` |
+| `owner` | platform | a tenant declared in `tenancy.tenants`; required for `kind: tenant`; the literal `platform` is refused (leave the field out) |
+| `routes` | — | `kind: route` only: 1..=10000 existing route ids, no duplicates, no `redirect` routes, each owned by `owner` (a tenant route by its composed id `<tenant>/<id>`); forbidden for `kind: tenant` |
+| `requestsPerSecond`, `burst` | required | 1..=1000000 each |
+| `generation` | required | 1..=4294967295 |
+| `failureMode` | required | `open` (continue to the upstream when the store cannot answer) or `closed` (503); no default |
+
+Validation (one validator for `ferrum check`, boot, SIGHUP, the admin API and the Kubernetes data plane; errors name
+the field path only, for example `distributedRateLimits[1].routes[0]: owner mismatch`):
+
+- `distributedRateLimits` needs `rateLimitBackend`; a backend without entries is valid and starts nothing.
+- A route may be covered by **at most one** entry (listed twice, or listed by a route entry while its owner also has
+  a `kind: tenant` entry: `route covered by more than one distributed limit`), so a request makes at most one check.
+- A tenant has at most one `kind: tenant` entry; `kind: tenant` needs the `tenancy` section.
+- `ferrum check` validates fields and never connects to Redis; `ferrum check --deep` also reads and checks the CA,
+  username and password files. Boot, SIGHUP and every admin apply read them too.
+- **Generation guard** (every reload and admin apply against the active configuration): for the same identity
+  (realm, gateway, owner, kind, id) a generation may never decrease, and a change of `requestsPerSecond` or `burst`
+  needs a higher generation (`requestsPerSecond or burst changed: generation must be higher than N`). A `failureMode`
+  change needs none. A refused candidate leaves the last good configuration serving. Boot has no active configuration;
+  there the Redis script's own `stale`/`conflict` rules are the fence.
+
+**Platform-authored only.** `Route`, `Tenant` and `TenantSlice` gain nothing, so a tenant cannot write, select or
+reference a distributed limit; a slice that contains either section is refused at submit (422). Platform entries
+attach to tenant routes by their composed ids (`acme/orders`). In delegated mode the platform document is validated
+with those references deferred, and the composition **prunes** references to tenant routes that are not served (yet):
+an entry on a route the tenant has not published binds nothing until the tenant publishes it, and an entry whose
+references are all pruned is left out of the served configuration (it stays in the platform base). `ferrum check`
+binds what the base itself binds. See the runbook's known limitations for the consequence on a platform rollback.
+
+**Kubernetes.** The controller writes both sections from the platform policy file (`--rate-limit-policy`, Helm
+`distributedRateLimit`), never from a route or tenant object: `gateway: <namespace>/<name>` of the Gateway, the backend
+files under `/etc/ferrum/ratelimit-backend/`, and one entry per target with the id
+`<policy>/<httproute|grpcroute>/<namespace>/<name>` (all compiled routes expanded from that object on that Gateway) or
+`<policy>/tenant`. See [docs/book/src/kubernetes/distributed-rate-limiting.md](book/src/kubernetes/distributed-rate-limiting.md).
+
+**Request path.** After every local phase (admission, route match, tenant budgets, CORS preflight, JWT, FR-13
+`rateLimit`, redirects, backend pick) and before mirrors: exactly one check per eligible primary request, none for
+early exits, retries, mirror copies or stream frames (a WebSocket upgrade and a gRPC call are one check each).
+Response precedence **429** (denied, `Retry-After` from the store) > **504** (route deadline) > **503**
+(`failureMode: closed` and the store could not decide, `Retry-After: 1`, or the rest of the breaker's open period) >
+continue. Every distributed 429 and 503 closes the client connection. The access log carries
+`rate_limit_distributed` (outcome) and `rate_limit_distributed_reason`; metrics in
+[docs/book/src/reference/metrics.md](book/src/reference/metrics.md#distributed-rate-limits-fr-19).
+
+**State lives in Redis only.** A reload never resets a bucket. A Redis restart without persistence, a `FLUSHALL` or a
+deleted key gives every target a fresh, full bucket (up to `burst` extra requests per target). Removing an entry stops
+its checks at once; its key expires after it would have refilled (at most `burst / requestsPerSecond + 1` s).
 
 ## admin
 

@@ -26,7 +26,17 @@ pub struct Spec<'a> {
     pub ports: &'a [ServicePort],
     /// `Gateway.spec.infrastructure` (GatewayInfrastructure); already stripped of reserved keys.
     pub infra: &'a Infrastructure,
+    /// FR-19: name of the Gateway's distributed rate limit backend Secret (same namespace), when
+    /// the policy has a backend entry for the Gateway and the Secret exists. Mounted read-only at
+    /// [`ferrum_gwapi::ratelimit::BACKEND_MOUNT_DIR`]; `None` leaves the Deployment unchanged.
+    pub ratelimit_secret: Option<&'a str>,
 }
+
+/// FR-19 backend Secret volume mode (`0440`): kubelet-owned files are `root:65532 0440`, which the
+/// data plane's `passwordFile` rule accepts (`mode & 0o037 == 0`).
+pub const RATELIMIT_BACKEND_MODE: u32 = 0o440;
+/// Pod `fsGroup` with a backend Secret mount (the pod already runs as 65532:65532).
+pub const RATELIMIT_FS_GROUP: i64 = 65532;
 
 pub struct Objects {
     pub names: ResourceNames,
@@ -282,6 +292,30 @@ pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
         .collect();
     let mut pod_labels = labels.clone();
     pod_labels.extend(sel.clone());
+    let mut volume_mounts = vec![json!({"name": "run", "mountPath": MOUNT_PATH})];
+    let mut volumes =
+        vec![json!({"name": "run", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}})];
+    let mut security_context = json!({
+        "runAsNonRoot": true,
+        "runAsUser": 65532,
+        "runAsGroup": 65532,
+        "seccompProfile": {"type": "RuntimeDefault"},
+        "sysctls": [{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}],
+    });
+    if let Some(secret) = spec.ratelimit_secret {
+        // FR-19 (design section 7.5): kubelet mounts the backend Secret, so the data-plane Role is
+        // not widened. The versioned Secret name is part of the template: rotating it rolls the pods.
+        volume_mounts.push(json!({
+            "name": ferrum_gwapi::ratelimit::BACKEND_VOLUME,
+            "mountPath": ferrum_gwapi::ratelimit::BACKEND_MOUNT_DIR,
+            "readOnly": true,
+        }));
+        volumes.push(json!({
+            "name": ferrum_gwapi::ratelimit::BACKEND_VOLUME,
+            "secret": {"secretName": secret, "defaultMode": RATELIMIT_BACKEND_MODE},
+        }));
+        security_context["fsGroup"] = json!(RATELIMIT_FS_GROUP);
+    }
     let deployment = json!({
         "apiVersion": "apps/v1", "kind": "Deployment",
         "metadata": meta(spec, &names.deployment),
@@ -302,13 +336,7 @@ pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
                     "serviceAccountName": names.service_account,
                     "automountServiceAccountToken": true,
                     "terminationGracePeriodSeconds": 45,
-                    "securityContext": {
-                        "runAsNonRoot": true,
-                        "runAsUser": 65532,
-                        "runAsGroup": 65532,
-                        "seccompProfile": {"type": "RuntimeDefault"},
-                        "sysctls": [{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}],
-                    },
+                    "securityContext": security_context,
                     "containers": [{
                         "name": "ferrum",
                         "image": spec.image,
@@ -329,14 +357,13 @@ pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
                             "capabilities": {"drop": ["ALL"]},
                         },
                         "resources": resources,
-                        "volumeMounts": [{"name": "run", "mountPath": MOUNT_PATH}],
+                        "volumeMounts": volume_mounts,
                         "readinessProbe": probe("/readyz", 2, 3),
                         "startupProbe": probe("/readyz", 1, 60),
                         "livenessProbe": probe("/healthz", 10, 3),
                         "lifecycle": {"preStop": {"exec": {"command": ["sleep", "2"]}}},
                     }],
-                    "volumes": [{"name": "run",
-                                 "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}}],
+                    "volumes": volumes,
                 },
             },
         },
@@ -382,6 +409,7 @@ pub fn config_secret(
         ports: &[],
         // The Secret holds TLS keys: user labels/annotations (replicators, backup tools) stay off it.
         infra: &Infrastructure::default(),
+        ratelimit_secret: None,
     };
     let mut md = meta(&spec, &names.config_secret);
     md["annotations"][ANN_REVISION] = json!(meta_rec.revision.to_string());
@@ -443,6 +471,7 @@ mod tests {
             listener_hash: lh,
             ports: &p,
             infra: &Infrastructure::default(),
+            ratelimit_secret: None,
         })
     }
 
@@ -590,6 +619,7 @@ mod tests {
             listener_hash: "h",
             ports: &p,
             infra: &inf,
+            ratelimit_secret: None,
         };
         let r = parse_data_plane_resources(
             r#"{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"256Mi"}}"#,
@@ -643,6 +673,7 @@ mod tests {
             listener_hash: "h1",
             ports: &p,
             infra,
+            ratelimit_secret: None,
         })
     }
 
@@ -743,6 +774,89 @@ mod tests {
         assert_eq!(plain.service["spec"], with.service["spec"]);
     }
 
+    fn objects_with_backend(secret: Option<&str>) -> Objects {
+        let g = gw();
+        let p = ports();
+        build(&Spec {
+            gw: &g,
+            gw_uid: "uid-1",
+            image: "ferrum:test",
+            replicas: 2,
+            service_type: "ClusterIP",
+            listener_hash: "h1",
+            ports: &p,
+            infra: &Infrastructure::default(),
+            ratelimit_secret: secret,
+        })
+    }
+
+    #[test]
+    fn fr19_backend_secret_is_mounted_read_only_with_group_read_and_fs_group() {
+        use ferrum_gwapi::ratelimit::{BACKEND_MOUNT_DIR, BACKEND_VOLUME};
+        let o = objects_with_backend(Some("ferrum-redis-web-v1"));
+        let ps = &o.deployment["spec"]["template"]["spec"];
+        assert_eq!(ps["securityContext"]["fsGroup"], 65532);
+        assert_eq!(ps["securityContext"]["runAsUser"], 65532);
+        assert_eq!(ps["securityContext"]["runAsGroup"], 65532);
+        let vol = ps["volumes"]
+            .as_array()
+            .and_then(|v| v.iter().find(|v| v["name"] == BACKEND_VOLUME))
+            .cloned()
+            .expect("backend volume");
+        assert_eq!(vol["secret"]["secretName"], "ferrum-redis-web-v1");
+        assert_eq!(vol["secret"]["defaultMode"], 0o440);
+        // never optional: a pod that cannot mount the backend does not start with a config that needs it
+        assert!(vol["secret"].get("optional").is_none());
+        let mount = ps["containers"][0]["volumeMounts"]
+            .as_array()
+            .and_then(|v| v.iter().find(|m| m["name"] == BACKEND_VOLUME))
+            .cloned()
+            .expect("backend mount");
+        assert_eq!(mount["mountPath"], BACKEND_MOUNT_DIR);
+        assert_eq!(mount["readOnly"], true);
+        // the run dir is still there, the container args and env carry no Secret reference
+        assert_eq!(
+            ps["containers"][0]["volumeMounts"][0]["mountPath"],
+            MOUNT_PATH
+        );
+        let c = &ps["containers"][0];
+        assert!(!c["args"].to_string().contains("ferrum-redis"));
+        assert!(!c["env"].to_string().contains("ferrum-redis"));
+        // the data-plane Role is not widened: still only its config Secret and status ConfigMap
+        assert_eq!(o.role, objects_with_backend(None).role);
+        assert!(!o.role.to_string().contains("ferrum-redis"));
+    }
+
+    #[test]
+    fn fr19_without_backend_the_deployment_is_unchanged_and_rotation_rolls_the_template() {
+        let plain = objects_with_backend(None);
+        let ps = &plain.deployment["spec"]["template"]["spec"];
+        assert!(ps["securityContext"].get("fsGroup").is_none());
+        assert_eq!(ps["volumes"].as_array().map(Vec::len), Some(1));
+        assert!(!plain.deployment.to_string().contains("ratelimit"));
+        // same body as the v0.3 builder (objects() predates FR-19)
+        assert_eq!(plain.deployment, objects(2, "h1").deployment);
+        let v1 = objects_with_backend(Some("ferrum-redis-web-v1"));
+        let v2 = objects_with_backend(Some("ferrum-redis-web-v2"));
+        // a versioned Secret name is part of the pod template: a new name rolls the pods
+        assert_ne!(body_hash(&plain.deployment), body_hash(&v1.deployment));
+        assert_ne!(body_hash(&v1.deployment), body_hash(&v2.deployment));
+        assert_ne!(
+            v1.deployment["spec"]["template"],
+            v2.deployment["spec"]["template"]
+        );
+        // nothing else moves
+        assert_eq!(body_hash(&v1.service), body_hash(&plain.service));
+        assert_eq!(v1.role, plain.role);
+        assert_eq!(v1.role_binding, plain.role_binding);
+        assert_eq!(v1.status_configmap, plain.status_configmap);
+        assert_eq!(v1.pdb, plain.pdb);
+        assert_eq!(
+            v1.deployment["spec"]["template"]["metadata"],
+            plain.deployment["spec"]["template"]["metadata"]
+        );
+    }
+
     #[test]
     fn fr16_pdb_only_with_two_or_more_replicas() {
         assert!(objects(1, "h").pdb.is_none());
@@ -776,6 +890,8 @@ mod tests {
             admin: None,
             telemetry: None,
             tenancy: None,
+            rate_limit_backend: None,
+            distributed_rate_limits: Vec::new(),
         };
         let assets = vec![Asset::new(b"-----BEGIN PRIVATE KEY-----sentinel".to_vec())];
         let json = serde_json::to_vec(&config).unwrap_or_default();

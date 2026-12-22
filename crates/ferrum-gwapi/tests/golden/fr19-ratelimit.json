@@ -1,0 +1,163 @@
+{
+  "infra/internal (backend Secret present: false)": {
+    "catalogAccepted": [],
+    "compiledRoutes": [],
+    "distributedRateLimits": [],
+    "ordersAccepted": [
+      [
+        false,
+        "UnsupportedValue",
+        "distributed rate limit \"orders\" has no backend on this Gateway"
+      ]
+    ],
+    "rateLimitBackend": null,
+    "targets": [
+      {
+        "id": "orders/httproute/shop/orders",
+        "index": 0,
+        "message": "distributed rate limit \"orders\" has no backend on this Gateway",
+        "owner": null,
+        "routes": 0,
+        "state": "no_backend"
+      }
+    ]
+  },
+  "infra/other (backend Secret present: true)": {
+    "catalogAccepted": [
+      [
+        true,
+        "Accepted",
+        "the route is accepted"
+      ]
+    ],
+    "compiledRoutes": [
+      "shop/catalog/r0m0/p80/catalog.example.com"
+    ],
+    "distributedRateLimits": [],
+    "ordersAccepted": [
+      [
+        false,
+        "UnsupportedValue",
+        "distributed rate limit \"orders\" has no backend on this Gateway"
+      ]
+    ],
+    "rateLimitBackend": null,
+    "targets": [
+      {
+        "id": "orders/httproute/shop/orders",
+        "index": 0,
+        "message": "distributed rate limit \"orders\" has no backend on this Gateway",
+        "owner": null,
+        "routes": 0,
+        "state": "no_backend"
+      }
+    ]
+  },
+  "infra/public (backend Secret present: true)": {
+    "catalogAccepted": [
+      [
+        true,
+        "Accepted",
+        "the route is accepted"
+      ]
+    ],
+    "compiledRoutes": [
+      "shop/orders/r0m0/p80/api.example.com",
+      "shop/orders/r0m0/p80/shop.example.com",
+      "shop/orders/r0m0/p8080/api.example.com",
+      "shop/orders/r0m0/p8080/shop.example.com",
+      "shop/orders/r0m1/p80/api.example.com",
+      "shop/orders/r0m1/p80/shop.example.com",
+      "shop/orders/r0m1/p8080/api.example.com",
+      "shop/orders/r0m1/p8080/shop.example.com",
+      "shop/orders/r1m0/p80/api.example.com",
+      "shop/orders/r1m0/p80/shop.example.com",
+      "shop/orders/r1m0/p8080/api.example.com",
+      "shop/orders/r1m0/p8080/shop.example.com",
+      "shop/orders/r2m0/p80/api.example.com",
+      "shop/orders/r2m0/p80/shop.example.com",
+      "shop/orders/r2m0/p8080/api.example.com",
+      "shop/orders/r2m0/p8080/shop.example.com",
+      "shop/catalog/r0m0/p80/catalog.example.com",
+      "shop/catalog/r0m0/p8080/catalog.example.com",
+      "shop/grpcroute_orders/r0m0/p80/grpc.example.com",
+      "shop/grpcroute_orders/r0m0/p8080/grpc.example.com"
+    ],
+    "distributedRateLimits": [
+      {
+        "burst": 200,
+        "failureMode": "closed",
+        "generation": 1,
+        "id": "orders/httproute/shop/orders",
+        "requestsPerSecond": 100,
+        "routes": [
+          "shop/orders/r0m0/p80/api.example.com",
+          "shop/orders/r0m0/p80/shop.example.com",
+          "shop/orders/r0m0/p8080/api.example.com",
+          "shop/orders/r0m0/p8080/shop.example.com",
+          "shop/orders/r0m1/p80/api.example.com",
+          "shop/orders/r0m1/p80/shop.example.com",
+          "shop/orders/r0m1/p8080/api.example.com",
+          "shop/orders/r0m1/p8080/shop.example.com",
+          "shop/orders/r1m0/p80/api.example.com",
+          "shop/orders/r1m0/p80/shop.example.com",
+          "shop/orders/r1m0/p8080/api.example.com",
+          "shop/orders/r1m0/p8080/shop.example.com"
+        ]
+      },
+      {
+        "burst": 200,
+        "failureMode": "closed",
+        "generation": 1,
+        "id": "orders/grpcroute/shop/orders",
+        "requestsPerSecond": 100,
+        "routes": [
+          "shop/grpcroute_orders/r0m0/p80/grpc.example.com",
+          "shop/grpcroute_orders/r0m0/p8080/grpc.example.com"
+        ]
+      }
+    ],
+    "ordersAccepted": [
+      [
+        true,
+        "Accepted",
+        "the route is accepted"
+      ]
+    ],
+    "rateLimitBackend": {
+      "breaker": {
+        "failures": 5,
+        "openMs": 5000
+      },
+      "caFile": "/etc/ferrum/ratelimit-backend/ca.crt",
+      "connectTimeoutMs": 1000,
+      "endpoint": "redis-primary.cache.svc.cluster.local:6380",
+      "gateway": "infra/public",
+      "maxConnections": 8,
+      "passwordFile": "/etc/ferrum/ratelimit-backend/password",
+      "platformReservePercent": 25,
+      "realm": "prod-eu1",
+      "tenantSharePercent": 50,
+      "timeoutMs": 40,
+      "usernameFile": "/etc/ferrum/ratelimit-backend/username"
+    },
+    "targets": [
+      {
+        "id": "orders/httproute/shop/orders",
+        "index": 0,
+        "message": "",
+        "owner": null,
+        "routes": 12,
+        "state": "active"
+      },
+      {
+        "id": "orders/grpcroute/shop/orders",
+        "index": 1,
+        "message": "",
+        "owner": null,
+        "routes": 2,
+        "state": "active"
+      }
+    ]
+  }
+}

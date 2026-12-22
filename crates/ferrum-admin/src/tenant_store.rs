@@ -210,7 +210,9 @@ fn read_state(path: &Path) -> Result<State, StoreError> {
     if state.platform_revision == 0 || state.tenants.len() > MAX_TENANTS {
         return Err(corrupt("invalid revision metadata"));
     }
-    ferrum_config::validate(&state.platform_base)
+    // The platform base without the tenant slices: the composition that follows validates
+    // the composed configuration.
+    ferrum_config::validate_platform(&state.platform_base)
         .map_err(|e| corrupt(&format!("platform base: {e}")))?;
     let known: Vec<&str> = state
         .platform_base

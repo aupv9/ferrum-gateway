@@ -1,0 +1,170 @@
+[22:04:55] FR-19 cluster lane: cluster ferrum-drl, cases F G, evidence <scratch>/RL-12/k8s/evidence
+[22:04:55] creating cluster ferrum-drl (rancher/k3s:v1.35.11-k3s1)
+INFO[0000] Prep: Network                                
+INFO[0000] Created network 'k3d-ferrum-drl'             
+INFO[0000] Created image volume k3d-ferrum-drl-images   
+INFO[0000] Starting new tools node...                   
+INFO[0000] Starting node 'k3d-ferrum-drl-tools'         
+INFO[0001] Creating node 'k3d-ferrum-drl-server-0'      
+INFO[0001] Creating node 'k3d-ferrum-drl-agent-0'       
+INFO[0001] Creating node 'k3d-ferrum-drl-agent-1'       
+INFO[0001] Creating LoadBalancer 'k3d-ferrum-drl-serverlb' 
+INFO[0001] Using the k3d-tools node to gather environment information 
+INFO[0001] HostIP: using network gateway 172.18.0.1 address 
+INFO[0001] Starting cluster 'ferrum-drl'                
+INFO[0001] Starting servers...                          
+INFO[0001] Starting node 'k3d-ferrum-drl-server-0'      
+INFO[0007] Starting agents...                           
+INFO[0007] Starting node 'k3d-ferrum-drl-agent-1'       
+INFO[0007] Starting node 'k3d-ferrum-drl-agent-0'       
+INFO[0010] Starting helpers...                          
+INFO[0010] Starting node 'k3d-ferrum-drl-serverlb'      
+INFO[0016] Injecting records for hostAliases (incl. host.k3d.internal) and for 4 network members into CoreDNS configmap... 
+INFO[0018] Cluster 'ferrum-drl' created successfully!   
+INFO[0018] --kubeconfig-update-default=false --> sets --kubeconfig-switch-context=false 
+INFO[0018] You can now use it like this:                
+export KUBECONFIG=$(k3d kubeconfig write ferrum-drl)
+kubectl cluster-info
+[22:05:14] importing k3s system images (nodes cannot pull)
+[22:05:25] images
+[22:06:28] Gateway API CRDs v1.7.0
+[22:06:31] chart with conformance values (image ferrum-gateway:dev)
+[22:06:33] Redis 7.0.15 (TLS only, scoped ACL, per-run CA and passwords) in drl-cache
+[22:06:35] fixtures in drl-test: client, echo, counting upstream, h2c backend, load pod
+[22:06:39] enabling the FR-19 policy (backend drl-test/drl-gw, Secret drl-redis-v1, 2 data-plane replicas)
+[22:06:42] running cases F G
+[22:06:42] == F) Kubernetes targets: HTTPRoute expansions, same-name GRPCRoute, delegated tenants
+[22:06:50]    converged initial: revision 4, 2 pods, 3 entries in 8.1s
+[22:06:50] PASS F: every pod converged with 3 entries before traffic
+[22:06:51] PASS F: published entries are exactly the three bound targets
+[22:06:51] PASS F: HTTPRoute orders expands to 6 compiled routes (2 hosts x 3 matches) in one entry
+[22:06:51] PASS F: GRPCRoute orders binds its lowered routes only (distinct from the HTTPRoute)
+[22:06:51] PASS F: tenancy off: every entry is platform-owned
+[22:06:51] PASS F: backend block names the Gateway and the mounted Secret files
+[22:06:51] PASS F: no credential in the published config
+[22:06:52] PASS F1: fresh realm has no keys before the first request
+[22:06:53] PASS F1 direct pods (12 requests, 2 pods x 2 hosts x 3 matches): 6 <= allows 6 <= bound 6 (elapsed 0.064s)
+[22:06:53] PASS F1 direct pods (12 requests, 2 pods x 2 hosts x 3 matches): wave under 1s admits exactly burst 6
+[22:06:53] PASS F1 direct + Service, same origin: 6 <= allows 6 <= bound 6 (elapsed 0.449s)
+[22:06:53] PASS F1: only 200 and 429 responses
+[22:06:53] PASS F1: every 429 carries Retry-After: 1
+[22:06:53] PASS F1: every pod handled its 6 direct attempts
+[22:06:53] PASS F1: exactly one check per request across pods (12 direct + 8 Service)
+[22:06:53] PASS F1: Redis executed exactly 20 scripts (one per request)
+[22:06:53] PASS F1: upstream hits equal allows
+[22:06:53] PASS F1: one bucket for all 6 expansions on both pods and the Service
+[22:06:53] PASS F1: bucket holds the policy parameters
+[22:06:55] PASS F1 inventory (second target of the same policy) has its own budget: 6 <= allows 6 <= bound 6 (elapsed 0.054s)
+[22:06:55] PASS F1 inventory (second target of the same policy) has its own budget: wave under 1s admits exactly burst 6
+[22:06:55] PASS F1: inventory has its own key and no unexpected key exists
+[22:06:56] PASS F1: unbound route serves every request without Redis
+[22:06:58] PASS F1 GRPCRoute orders (own policy 1/s burst 4), pods then Service: 4 <= allows 4 <= bound 4 (elapsed 0.613s)
+[22:06:58] PASS F1 gRPC: only 200 and 429
+[22:06:58] PASS F1 gRPC: every pod handled its direct calls, one check per call
+[22:06:58] PASS F1 gRPC: one script per call
+[22:06:58] PASS F1 gRPC: own bucket with its own parameters (not the HTTPRoute's)
+[22:06:58] == F2) delegated tenancy: two tenants, several routes
+[22:07:06]    converged shared Gateway (delegated): revision 5, 2 pods, 2 entries in 2.9s
+[22:07:06] PASS F2: shared Gateway converged with 2 entries on every pod
+[22:07:06] PASS F2: entries are the acme tenant budget and the globex route policy
+[22:07:06] PASS F2: tenant entry is kind tenant, owner acme
+[22:07:06] PASS F2: route entry on a tenant route is owned by that tenant
+[22:07:09] PASS F2 acme: two routes (3 hosts/matches) on both pods spend one tenant budget: 6 <= allows 6 <= bound 6 (elapsed 0.029s)
+[22:07:09] PASS F2 acme: two routes (3 hosts/matches) on both pods spend one tenant budget: wave under 1s admits exactly burst 6
+[22:07:09] PASS F2 acme: allows split across web1 and web2 add up to one budget
+[22:07:09] PASS F2 acme direct + Service, same origin: 6 <= allows 6 <= bound 6 (elapsed 0.396s)
+[22:07:09] PASS F2 globex web1 (route policy on a tenant route) independent of acme: 5 <= allows 5 <= bound 5 (elapsed 0.019s)
+[22:07:09] PASS F2 globex web1 (route policy on a tenant route) independent of acme: wave under 1s admits exactly burst 5
+[22:07:09] PASS F2: only 200 and 429 responses
+[22:07:09] PASS F2 globex web2 (unbound tenant route) serves everything without Redis
+[22:07:09] PASS F2: every pod handled direct attempts
+[22:07:09] PASS F2: one tenant bucket (acme) and one route bucket (globex) exist
+[22:07:09] PASS F2: one script per eligible request
+[22:07:09]    restoring tenancy off
+[22:07:12] == G) sustained overloaded bucket through scaling, churn, failover, rotation and revisions
+[22:07:15]    converged load route bound: revision 6, 2 pods, 4 entries in 3.1s
+[22:07:15] PASS G: load route bound and every pod converged (4 entries)
+[22:07:16] PASS G: load bucket starts absent (full start)
+[22:07:16]    converged before S1 steady 2 pods 50/50: revision 6, 2 pods, 4 entries in 0.5s
+[22:07:16] PASS G S1 steady 2 pods 50/50: every serving pod converged before the phase is active
+[22:08:22] PASS G E1/S1 steady 2 pods 50/50: cumulative 1319 <= 1319, segment 1319 <= 1319, window 1200/1200.1 = 99.99% errors 0
+[22:08:22] PASS G S1 steady 2 pods 50/50: every serving pod handled attempts
+[22:08:22] PASS G S1 steady 2 pods 50/50: no failed checks on any pod
+[22:08:22] PASS G S1 steady 2 pods 50/50: counting upstream saw every allowed request routed to it
+[22:08:22] PASS G S1 steady 2 pods 50/50: pod-side allowed decisions equal client 2xx
+[22:08:22] PASS G: bucket parameters 20/s burst 40 generation 1
+[22:08:23]    converged before S2 90/10 split across 2 pods: revision 6, 2 pods, 4 entries in 0.6s
+[22:08:23] PASS G S2 90/10 split across 2 pods: every serving pod converged before the phase is active
+[22:09:29] PASS G E1/S2 90/10 split across 2 pods: cumulative 2638 <= 2649, segment 1319 <= 1319, window 1200/1200.1 = 99.99% errors 0
+[22:09:29] PASS G S2 90/10 split across 2 pods: every serving pod handled attempts
+[22:09:29] PASS G S2 90/10 split across 2 pods: no failed checks on any pod
+[22:09:29] PASS G S2 90/10 split across 2 pods: counting upstream saw every allowed request routed to it
+[22:09:29] PASS G S2 90/10 split across 2 pods: pod-side allowed decisions equal client 2xx
+[22:09:42]    converged 5 replicas: revision 6, 5 pods, 4 entries in 6.8s
+[22:09:42] PASS G: every pod converged at 5 replicas before the phase is active
+[22:09:46]    converged after T1 scale 2 -> 5 (helm dataPlane.replicas): revision 6, 5 pods, 4 entries in 1.0s
+[22:09:47] PASS G E1/T1 scale 2 -> 5 (helm dataPlane.replicas): cumulative 2979 <= 2990, segment 341 <= 353
+[22:09:48]    converged before S3 steady 5 pods: revision 6, 5 pods, 4 entries in 1.0s
+[22:09:48] PASS G S3 steady 5 pods: every serving pod converged before the phase is active
+[22:10:54] PASS G E1/S3 steady 5 pods: cumulative 4298 <= 4355, segment 1319 <= 1319, window 1200/1200.0 = 100.0% errors 0
+[22:10:54] PASS G S3 steady 5 pods: every serving pod handled attempts
+[22:10:54] PASS G S3 steady 5 pods: no failed checks on any pod
+[22:10:54] PASS G S3 steady 5 pods: counting upstream saw every allowed request routed to it
+[22:10:54] PASS G S3 steady 5 pods: pod-side allowed decisions equal client 2xx
+[22:11:05]    converged after endpoints 1 -> 3: revision 8, 5 pods, 4 entries in 1.0s
+[22:11:11]    converged after endpoints 3 -> 1: revision 9, 5 pods, 4 entries in 0.9s
+[22:11:11] PASS G T2: endpoint churn published new revisions and every pod applied them
+[22:11:15]    converged after T2 endpoint churn (echo 1 -> 3 -> 1): revision 9, 5 pods, 4 entries in 0.8s
+[22:11:15] PASS G E1/T2 endpoint churn (echo 1 -> 3 -> 1): cumulative 4712 <= 4769, segment 414 <= 419
+[22:11:23]    converged after pod deletion: revision 9, 5 pods, 4 entries in 0.8s
+[22:11:23] PASS G T3: replacement pod converged before the phase is active
+[22:11:27]    converged after T3 data-plane pod deletion: revision 9, 5 pods, 4 entries in 0.8s
+[22:11:27] PASS G E1/T3 data-plane pod deletion: cumulative 4944 <= 5010, segment 232 <= 233
+[22:11:33] PASS G T4: a new controller leader was elected
+[22:11:34]    converged after leader change: revision 9, 5 pods, 4 entries in 1.1s
+[22:11:34] PASS G T4: pods stay converged and the new leader reports 4 active targets
+[22:11:38]    converged after T4 controller leader change: revision 9, 5 pods, 4 entries in 1.1s
+[22:11:39] PASS G E1/T4 controller leader change: cumulative 5153 <= 5228, segment 209 <= 209
+[22:11:57]    converged Secret v2 mounted: revision 9, 5 pods, 4 entries in 10.8s
+[22:11:57] PASS G T5: every pod rolled to the v2 Secret and converged
+[22:11:58] PASS G T5: Redis accepted v2, then v1 was revoked
+[22:12:12]    converged after T5 Secret rotation v1 -> v2 (versioned name, pods roll): revision 9, 5 pods, 4 entries in 0.8s
+[22:12:12] PASS G E1/T5 Secret rotation v1 -> v2 (versioned name, pods roll): cumulative 5805 <= 5907, segment 652 <= 653
+[22:12:13] PASS G T5: no failed checks (auth/connect) on the rotated pods
+[22:12:19] PASS G T6: rate change without a generation bump is rejected by every pod, which keeps serving the previous revision
+[22:12:20] PASS G T6: Redis state still carries the previous parameters (no pod used the rejected ones)
+[22:12:25]    converged after restoring the policy: revision 11, 5 pods, 4 entries in 3.0s
+[22:12:25] PASS G T6: restoring the policy publishes a newer revision every pod applies
+[22:12:29]    converged after T6 rejected update keeps the previous revision: revision 11, 5 pods, 4 entries in 0.8s
+[22:12:30] PASS G E1/T6 rejected update keeps the previous revision: cumulative 6134 <= 6259, segment 329 <= 329
+[22:12:37]    converged 2 replicas: revision 11, 2 pods, 4 entries in 0.5s
+[22:12:37] PASS G: every pod converged at 2 replicas before the phase is active
+[22:12:41]    converged after T7 scale 5 -> 2: revision 11, 2 pods, 4 entries in 0.5s
+[22:12:41] PASS G E1/T7 scale 5 -> 2: cumulative 6356 <= 6493, segment 222 <= 223
+[22:12:41]    converged before S4 steady 2 pods after all transitions: revision 11, 2 pods, 4 entries in 0.5s
+[22:12:41] PASS G S4 steady 2 pods after all transitions: every serving pod converged before the phase is active
+[22:13:47] PASS G E1/S4 steady 2 pods after all transitions: cumulative 7675 <= 7816, segment 1319 <= 1319, window 1200/1200.1 = 99.99% errors 0
+[22:13:47] PASS G S4 steady 2 pods after all transitions: every serving pod handled attempts
+[22:13:47] PASS G S4 steady 2 pods after all transitions: no failed checks on any pod
+[22:13:47] PASS G S4 steady 2 pods after all transitions: counting upstream saw every allowed request routed to it
+[22:13:47] PASS G S4 steady 2 pods after all transitions: pod-side allowed decisions equal client 2xx
+[22:13:47]    policy removal
+[22:13:50]    converged load policy removed: revision 12, 2 pods, 3 entries in 0.6s
+[22:13:50] PASS G R1: removal converged on every pod (3 entries left)
+[22:14:02] PASS G R1: after removal the route is served by its local rules only (no 429, no Redis call)
+[22:14:02]    policy reapply
+[22:14:08]    converged load policy reapplied: revision 13, 2 pods, 4 entries in 2.9s
+[22:14:08] PASS G R2: reapply converged on every pod
+[22:14:09]    converged before S5 steady 2 pods after reapply: revision 13, 2 pods, 4 entries in 0.5s
+[22:14:09] PASS G S5 steady 2 pods after reapply: every serving pod converged before the phase is active
+[22:15:14] PASS G E2 (after reapply)/S5 steady 2 pods after reapply: cumulative 1319 <= 1319, segment 1319 <= 1319, window 1200/1200.1 = 100.0% errors 0
+[22:15:14] PASS G S5 steady 2 pods after reapply: every serving pod handled attempts
+[22:15:14] PASS G S5 steady 2 pods after reapply: no failed checks on any pod
+[22:15:14] PASS G S5 steady 2 pods after reapply: counting upstream saw every allowed request routed to it
+[22:15:14] PASS G S5 steady 2 pods after reapply: pod-side allowed decisions equal client 2xx
+[22:15:15] PASS no credential in controller, data-plane or Redis logs
+[22:15:15] passed=99 failed=0
+[22:15:15] evidence: <scratch>/RL-12/k8s/evidence/rl10-evidence.json
+[22:15:15] evidence: <scratch>/RL-12/k8s/evidence/rl10-evidence.json
+[22:15:15] restoring the chart values
+exit 0

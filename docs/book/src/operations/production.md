@@ -82,6 +82,7 @@ Alert suggestions with the real metric names. The thresholds are starting points
 | Data planes behind | `ferrum_controller_ack_lag_revisions > 0` for 5 minutes |
 | Controller errors | `increase(ferrum_controller_reconcile_errors_total[15m]) > 0` |
 | Routes dropped at the cap | `ferrum_controller_routes_excluded > 0` |
+| Distributed rate limits (if used) | breaker open, bypass rate, `busy`, backend errors and convergence: see the [runbook alerts](distributed-rate-limiting.md#alerts) |
 
 The JSON access log goes to standard error (one object per request, with the route, status, timing and config revision). Collect it from the container log driver. If the log queue overflows the gateway drops lines rather than slowing requests, which `access_log_dropped_total` counts. With more than 128 routes the `route` label in metrics collapses into `<overflow>`; use the access log for exact per-route numbers. More in [Observability](../guide/observability.md).
 
@@ -102,5 +103,6 @@ State these to yourself before you go live.
 - **Shared-process multi-tenancy is logical isolation only.** Use a dedicated Gateway or process for hostile tenants ([Security hardening](security.md)).
 - **gRPC to a TLS upstream, gRPC-Web and HTTP/2 WebSockets are not qualified** ([WebSocket and gRPC](../guide/websocket-grpc.md)).
 - **Data-plane metrics are loopback-only** on the operations port; plan the scrape path.
+- **Distributed rate limits are a pilot feature.** They depend on one Redis primary, lose state on a Redis restart (a fresh full bucket per target) and have known limitations around platform rollback in delegated mode and downgrades with admin persistence. Use the [runbook](distributed-rate-limiting.md) and its alerts.
 
 For the full picture of what has and has not been verified see [Roadmap and status](../project/roadmap.md).

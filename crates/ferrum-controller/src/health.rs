@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use ferrum_gwapi::TargetState;
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::server::conn::http1;
@@ -40,6 +41,10 @@ pub struct Metrics {
     tenant_excluded: Mutex<HashMap<String, BTreeMap<String, u64>>>,
     /// Gateway -> route objects left out because of the route or size limit (F-032).
     route_overflow: Mutex<HashMap<String, u64>>,
+    /// FR-19: targets of the loaded distributed rate limit policy (`None` = no policy).
+    ratelimit_policy_targets: Mutex<Option<usize>>,
+    /// FR-19: Gateway -> (policy target index, state) of the targets present on it.
+    ratelimit_targets: Mutex<HashMap<String, Vec<(usize, TargetState)>>>,
 }
 
 /// Rendered tenant series are bounded regardless of what the translator reports.
@@ -117,6 +122,60 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(gateway);
+        self.ratelimit_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(gateway);
+    }
+    /// FR-19: a distributed rate limit policy with `targets` targets is loaded (`None`: none).
+    pub fn set_ratelimit_policy(&self, targets: Option<usize>) {
+        *self
+            .ratelimit_policy_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = targets;
+    }
+    /// FR-19: the targets present on one Gateway (`ferrum_gwapi::GatewayLimits::states`).
+    pub fn set_ratelimit_targets(&self, gateway: &str, states: &[(usize, TargetState)]) {
+        let mut g = self
+            .ratelimit_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if states.is_empty() {
+            g.remove(gateway);
+        } else {
+            g.insert(gateway.to_string(), states.to_vec());
+        }
+    }
+    /// FR-19 `ferrum_controller_ratelimit_targets` values, in [`TargetState::ALL`] order: per-state
+    /// sums over Gateways, and `unmatched` = targets of the policy present on no Gateway.
+    pub fn ratelimit_target_counts(&self) -> Option<[u64; 5]> {
+        let total = (*self
+            .ratelimit_policy_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()))?;
+        let mut counts = [0u64; 5];
+        let mut present = std::collections::BTreeSet::new();
+        for states in self
+            .ratelimit_targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+        {
+            for (index, state) in states {
+                if *index < total {
+                    present.insert(*index);
+                }
+                if let Some(slot) = TargetState::ALL.iter().position(|s| s == state) {
+                    counts[slot] += 1;
+                }
+            }
+        }
+        let unmatched = TargetState::ALL
+            .iter()
+            .position(|s| *s == TargetState::Unmatched)
+            .unwrap_or(2);
+        counts[unmatched] = (total - present.len()) as u64;
+        Some(counts)
     }
     pub fn inc_tenancy_policy_invalid(&self) {
         self.tenancy_policy_invalid.fetch_add(1, Ordering::Relaxed);
@@ -239,6 +298,26 @@ impl Metrics {
             "1 when this replica holds the Lease.",
             u64::from(self.leader.load(Ordering::Relaxed)),
         );
+        let ratelimit = self.ratelimit_target_counts();
+        g(
+            &mut s,
+            "ferrum_controller_ratelimit_policy_loaded",
+            "1 when a distributed rate limit policy is loaded.",
+            u64::from(ratelimit.is_some()),
+        );
+        if let Some(counts) = ratelimit {
+            let _ = writeln!(
+                s,
+                "# HELP ferrum_controller_ratelimit_targets Distributed rate limit targets by state, summed over Gateways (unmatched: on no Gateway).\n# TYPE ferrum_controller_ratelimit_targets gauge"
+            );
+            for (state, n) in TargetState::ALL.iter().zip(counts) {
+                let _ = writeln!(
+                    s,
+                    "ferrum_controller_ratelimit_targets{{state=\"{}\"}} {n}",
+                    state.as_str()
+                );
+            }
+        }
         if self.tenancy_policy_loaded.load(Ordering::Relaxed) {
             g(
                 &mut s,
@@ -442,5 +521,50 @@ mod tests {
         // label values cannot break the exposition format
         m.set_tenant_excluded("d/g4", &[("a\"b\nc".to_string(), 1)].into());
         assert!(!m.render().contains("a\"b"));
+    }
+
+    fn ratelimit_series(m: &Metrics) -> Vec<String> {
+        m.render()
+            .lines()
+            .filter(|l| l.starts_with("ferrum_controller_ratelimit"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn fr19_ratelimit_gauges_are_off_without_policy_summed_over_gateways_and_forgotten() {
+        let m = Metrics::default();
+        // no policy: only the loaded gauge, at 0
+        assert_eq!(
+            ratelimit_series(&m),
+            vec!["ferrum_controller_ratelimit_policy_loaded 0"]
+        );
+        m.set_ratelimit_targets("a/g1", &[(0, TargetState::Active)]);
+        assert_eq!(ratelimit_series(&m).len(), 1);
+        m.set_ratelimit_policy(Some(4));
+        m.set_ratelimit_targets(
+            "b/g2",
+            &[(0, TargetState::Active), (1, TargetState::NoBackend)],
+        );
+        m.set_ratelimit_targets("c/g3", &[(2, TargetState::Pending)]);
+        assert_eq!(
+            ratelimit_series(&m),
+            vec![
+                "ferrum_controller_ratelimit_policy_loaded 1",
+                "ferrum_controller_ratelimit_targets{state=\"active\"} 2",
+                "ferrum_controller_ratelimit_targets{state=\"pending\"} 1",
+                "ferrum_controller_ratelimit_targets{state=\"unmatched\"} 1",
+                "ferrum_controller_ratelimit_targets{state=\"no_backend\"} 1",
+                "ferrum_controller_ratelimit_targets{state=\"invalid\"} 0",
+            ]
+        );
+        assert_eq!(m.ratelimit_target_counts(), Some([2, 1, 1, 1, 0]));
+        // a Gateway that goes away (or reports nothing) no longer counts
+        m.forget_gateway("c/g3");
+        m.set_ratelimit_targets("b/g2", &[]);
+        assert_eq!(m.ratelimit_target_counts(), Some([1, 0, 3, 0, 0]));
+        // indexes beyond the policy never make unmatched negative
+        m.set_ratelimit_targets("d/g4", &[(9, TargetState::Invalid)]);
+        assert_eq!(m.ratelimit_target_counts(), Some([1, 0, 3, 0, 1]));
     }
 }

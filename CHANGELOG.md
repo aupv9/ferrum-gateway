@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Distributed rate limits (FR-19), pilot.** One token bucket shared by every gateway process or data-plane pod that serves a route (or a delegated tenant), kept in a Redis 7 primary over TLS with a scoped ACL user. One atomic `EVALSHA` per eligible request; each limit declares `failureMode: open` or `closed`, and a bounded connection pool, per-check timeout and circuit breaker keep a slow or failed Redis from stalling traffic. Standalone: top-level `rateLimitBackend` and `distributedRateLimits`. Kubernetes: the platform policy file in the Helm values `distributedRateLimit.*` (controller flag `--rate-limit-policy`), with targets per HTTPRoute, GRPCRoute or tenant and a per-Gateway credentials Secret. Generations fence parameter changes; rollback is a roll-forward with a higher generation. New metrics `distributed_rate_limit_*`, `tenant_distributed_rate_limit_checks_total`, `ferrum_controller_ratelimit_policy_loaded` and `ferrum_controller_ratelimit_targets`. Off by default; configurations without these keys behave exactly as before. No new crates and no cargo feature.
+- Book pages: [Distributed rate limiting](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/guide/distributed-rate-limiting.md), [on Kubernetes](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/kubernetes/distributed-rate-limiting.md) and the [runbook](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/operations/distributed-rate-limiting.md); configuration, controller and metrics references updated.
+
+### Fixed
+
+- Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
+- Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
+
+### Known limitations
+
+- FR-19 is a pilot feature: the [pilot verdict](https://github.com/aupv9/ferrum-gateway/blob/main/docs/distributed-rate-limiting-pilot.md) is GO WITH CONDITIONS for an isolated canary only. Evidence is single-host; the disabled-path regression gate is inconclusive.
+- In delegated mode, a platform rollback restores distributed entries already pruned with a tenant route; re-apply the intended platform document.
+- Downgrading to a binary without FR-19 makes it read the persisted admin state as corrupt (exit 1); move `state.json` and `state.prev.json` aside first. See the runbook.
+
 ## [0.1.0] - 2026-12-11
 
 First release. It summarizes the initial development line.
