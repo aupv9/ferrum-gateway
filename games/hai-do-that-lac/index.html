@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Hải Đồ Thất Lạc</title>
+<meta name="claude:search" content="Game chiến thuật theo lượt bằng tiếng Việt, lấy bối cảnh thám hiểm biển và tìm kho báu. Người chơi điều khiển ba con tàu qua 8 ải trên bản đồ ô vuông phủ sương, đánh cướp biển, rắn biển và quái mực, nhặt mảnh hải đồ, trục vớt rương và nâng cấp tàu. Turn-based tactics game, naval grid strategy with fog of war and stages.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700;800&family=Grenze+Gotisch:wght@500;700&display=swap">
+<style>
+/* Bố cục: phần chưa khám phá là hải đồ mực tím than có đường la bàn; đi tới đâu, biển thật màu ngọc hiện ra tới đó. */
+:root {
+  color-scheme: dark;
+  --ink: #1b2145; --ink-2: #262e5c; --line: #46508a;
+  --foam: #eef3f4; --mist: #b3bddb;
+  --sea: #1c9c9c; --brass: #f2b84b; --coral: #ff6b57;
+  --display: "Grenze Gotisch", "Palatino Linotype", Georgia, serif;
+  --body: "Alegreya Sans", "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ink); color: var(--foam); font: 500 17px/1.45 var(--body); font-variant-numeric: lining-nums; }
+[hidden] { display: none !important; }
+h1, h2, h3, p { margin: 0; }
+h1, h2 { font-family: var(--display); font-weight: 700; line-height: 1; text-wrap: balance; }
+button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--ink-2); border-radius: 6px; padding: 9px 14px; min-height: 44px; }
+button:hover:not(:disabled) { border-color: var(--mist); }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; }
+.primary { background: var(--brass); border-color: var(--brass); color: var(--ink); font-weight: 800; }
+.quiet { background: none; border-color: transparent; color: var(--mist); }
+
+/* Bến cảng */
+#harbor { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 28px; }
+.masthead { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; }
+.masthead h1 { font-size: clamp(52px, 11vw, 104px); line-height: .85; }
+.purse { font-size: 20px; font-weight: 800; color: var(--brass); font-variant-numeric: lining-nums tabular-nums; }
+.chart { position: relative; aspect-ratio: 5 / 3; max-height: 330px; width: 100%; background: var(--ink-2); border: 1px solid var(--line); overflow: hidden; }
+.chart svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.node { position: absolute; width: 46px; height: 46px; min-height: 0; padding: 0; margin: -23px 0 0 -23px; border-radius: 50%; border: 2px solid var(--mist); font: 700 25px/1 var(--display); background: var(--ink); }
+.node:disabled { opacity: 1; color: var(--mist); border-color: var(--line); }
+.node[data-state="done"] { background: var(--sea); border-color: var(--foam); }
+.node[data-state="next"] { background: var(--brass); border-color: var(--brass); color: var(--ink); }
+.node[aria-pressed="true"] { box-shadow: 0 0 0 4px var(--ink-2), 0 0 0 6px var(--foam); }
+.node small { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 5px; font: 800 12px/1 var(--body); letter-spacing: 1px; color: var(--brass); white-space: nowrap; }
+.two { display: grid; gap: 28px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+.brief { display: grid; gap: 12px; align-content: start; justify-items: start; }
+.brief h2, .yard h2 { font-size: 40px; }
+.brief p { max-width: 46ch; }
+.brief .tip { color: var(--mist); }
+.yard { display: grid; gap: 4px; align-content: start; }
+.up { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.yard h2 { margin-bottom: 8px; }
+.up b { font-weight: 800; }
+.up span { color: var(--mist); font-size: 16px; }
+.up button { grid-column: 2; grid-row: 1 / 3; min-width: 104px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; }
+.pips { display: inline-flex; gap: 3px; margin-left: 8px; vertical-align: middle; }
+.pips i { width: 9px; height: 9px; border: 1px solid var(--brass); transform: rotate(45deg); }
+.pips i.on { background: var(--brass); }
+
+/* Trận */
+#battle { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); gap: 8px; padding: 8px 12px 12px; }
+.bar { display: flex; align-items: center; gap: 4px 14px; flex-wrap: wrap; }
+.bar h2 { font-size: 28px; margin-right: auto; }
+.bar .stat { font-weight: 700; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.bar .stat em { font-style: normal; color: var(--mist); font-weight: 500; }
+.bar button { padding: 4px 10px; min-height: 40px; }
+#stage { position: relative; min-height: 0; display: grid; place-items: center; }
+#board { display: block; touch-action: manipulation; cursor: pointer; }
+.panel { display: grid; gap: 8px; }
+#status { min-height: 48px; color: var(--foam); font-size: 16px; line-height: 24px; }
+.fleet { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ship { display: grid; justify-items: start; gap: 2px; text-align: left; padding: 6px 8px; font-size: 14px; line-height: 1.25; }
+.ship[aria-pressed="true"] { border-color: var(--brass); box-shadow: inset 0 0 0 1px var(--brass); }
+.ship b { font-size: 16px; }
+.ship span { color: var(--mist); }
+.ship .hp { display: flex; gap: 2px; width: 100%; height: 7px; }
+.ship .hp i { flex: 1; max-width: 14px; background: var(--ink); border: 1px solid var(--line); }
+.ship .hp i.on { background: #7fe0a8; border-color: #7fe0a8; }
+.ship .hp.low i.on { background: var(--coral); border-color: var(--coral); }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.acts button { flex: 1 1 auto; padding: 8px 10px; }
+#danger[aria-pressed="true"] { border-color: var(--coral); color: var(--coral); }
+@media (min-width: 860px) {
+  #battle { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 320px; gap: 12px 24px; padding: 14px 24px 20px; }
+  .bar { grid-column: 1 / 3; }
+  .bar h2 { font-size: 38px; }
+  .panel { align-content: start; gap: 14px; }
+  .fleet { grid-template-columns: 1fr; }
+  .ship { padding: 10px 12px; font-size: 16px; }
+  .ship b { font-size: 19px; }
+  #status { min-height: 52px; font-size: 18px; }
+}
+@media (max-width: 720px) { .two { grid-template-columns: minmax(0, 1fr); } }
+
+dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100% - 32px); overflow: auto; padding: 24px; color: var(--foam); background: var(--ink-2); border: 1px solid var(--mist); border-radius: 8px; }
+dialog::backdrop { background: rgb(12 15 36 / .72); }
+dialog h2 { font-size: 42px; margin-bottom: 14px; }
+#dlg-body { display: grid; gap: 12px; }
+#dlg-body .tip { color: var(--mist); }
+#dlg-body .starline { display: flex; gap: 10px; align-items: center; }
+#dlg-body .starline.off { color: var(--mist); }
+#dlg-body .key { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; line-height: 1.35; }
+#dlg-body canvas { width: 44px; height: 44px; border-radius: 4px; }
+#dlg-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<main id="harbor">
+  <header class="masthead">
+    <h1>Hải Đồ Thất Lạc</h1>
+    <div><span class="purse" id="purse"></span> <button class="quiet" id="help-1">Cách chơi</button></div>
+  </header>
+  <nav class="chart" id="chart" aria-label="Chọn ải">
+    <svg viewBox="0 0 500 300" preserveAspectRatio="none" aria-hidden="true">
+      <g stroke="#46508a" stroke-width="1" vector-effect="non-scaling-stroke" id="rhumb"></g>
+      <g fill="#1b2145" stroke="#b3bddb" stroke-width="1">
+        <path d="M0 262q40-22 62 4t52 8l-6 26H0z"/><path d="M128 96q30-26 58-6t10 38q-34 12-58-2t-10-30z"/>
+        <path d="M196 262q26-20 50-4t4 26q-30 10-50 2t-4-24z"/><path d="M262 34q34-22 60-4t8 30q-34 14-60 4t-8-30z"/>
+        <path d="M340 252q30-22 62-2t0 34q-34 8-58-4t-4-28z"/><path d="M430 176q30-20 70-8v52q-44 6-66-10t-4-34z"/>
+      </g>
+      <path id="route" fill="none" stroke="#f2b84b" stroke-width="2" stroke-dasharray="7 6"/>
+    </svg>
+  </nav>
+  <div class="two">
+    <section class="brief" aria-live="polite">
+      <h2 id="b-name"></h2><p id="b-story"></p><p class="tip" id="b-tip"></p>
+      <button class="primary" id="sail">Ra khơi</button>
+    </section>
+    <section class="yard"><h2>Xưởng tàu</h2><div id="yard"></div></section>
+  </div>
+</main>
+
+<main id="battle" hidden>
+  <header class="bar">
+    <h2 id="s-name"></h2>
+    <span class="stat" id="s-turn"></span><span class="stat" id="s-keys"></span><span class="stat" id="s-gold"></span>
+    <span><button class="quiet" id="mute"></button><button class="quiet" id="help-2">Cách chơi</button><button class="quiet" id="leave">Về cảng</button></span>
+  </header>
+  <div id="stage"><canvas id="board" tabindex="0" aria-label="Bản đồ trận. Dùng phím mũi tên để dời con trỏ, Enter để chọn."></canvas></div>
+  <section class="panel">
+    <p id="status" role="status"></p>
+    <div class="fleet" id="fleet"></div>
+    <div class="acts">
+      <button class="primary" id="salvage" hidden>Trục vớt kho báu</button>
+      <button id="fix" hidden>Sửa tàu</button>
+      <button id="wait">Đứng yên</button>
+      <button id="undo">Hoàn tác</button>
+      <button id="danger" aria-pressed="false">Tầm địch</button>
+      <button id="end">Kết thúc lượt</button>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg" aria-labelledby="dlg-title"><h2 id="dlg-title"></h2><div id="dlg-body"></div><div id="dlg-acts"></div></dialog>
+<script src="rules.js"></script>
+<script src="art.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
