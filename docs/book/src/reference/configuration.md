@@ -144,7 +144,7 @@ Policies run in this order: JWT, rate limit, request header transforms, then res
 | `audiences` | list | required | Same limits. |
 | `algorithms` | list | required | Any of RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, EdDSA, HS256, HS384, HS512. `none` cannot be written. HS* cannot be mixed with asymmetric algorithms. |
 | `jwks` | map | none | Required with asymmetric algorithms, rejected with HS*. |
-| `hmacSecretFile` | path | none | Required with HS* algorithms, rejected otherwise. 32 to 4096 bytes, `chmod 600`. |
+| `hmacSecretFile` | path | none | Required with HS* algorithms, rejected otherwise. 32 to 4096 bytes, `chmod 600`. Read at startup and on every reload, so a file replaced in place takes effect on `SIGHUP`. |
 | `clockSkewSecs` | int | 60 | 0 to 300. |
 | `requiredClaims` | list | none | Claims that must be present besides `exp`. At most 16, each up to 64 characters. |
 | `tokenSource.header` | string | `authorization` | Header carrying the token. |

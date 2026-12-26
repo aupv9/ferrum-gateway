@@ -170,6 +170,11 @@ pub struct ConfigService {
 impl ConfigService {
     /// Recover from `store` if it holds state (it wins over `initial`, per
     /// TDD section 8), otherwise start `initial` as revision 1 and commit it.
+    ///
+    /// The `admin` section is the exception: the process runs with the one in `initial`, so it
+    /// replaces the section of every recovered revision. Otherwise the active revision would
+    /// describe an admin API that is not running, and every write or rollback after a restart
+    /// that changed the section would be refused as a change to it.
     pub fn open(
         initial: Config,
         retained_history: usize,
@@ -184,8 +189,12 @@ impl ConfigService {
             None => None,
         };
         let revisions = match recovered {
-            Some(state) => {
+            Some(mut state) => {
                 from_backup = state.from_backup;
+                state.config.admin.clone_from(&initial.admin);
+                for (_, config) in &mut state.history {
+                    config.admin.clone_from(&initial.admin);
+                }
                 RevisionManager::restore(
                     state.revision,
                     state.config,
