@@ -37,6 +37,7 @@ use openssl::{
     asn1::Asn1Time,
     nid::Nid,
     pkey::{PKey, Private},
+    ssl::{SslAcceptor, SslMethod},
     x509::X509,
 };
 use serde_saphyr::{Error as YamlError, MergeKeyPolicy};
@@ -120,6 +121,8 @@ pub struct TlsAssets {
     upstream_cas: HashMap<String, Vec<X509>>,
     /// Previously validated material reused instead of re-reading files (rollback).
     reuse: Option<Box<TlsAssets>>,
+    /// Take listener certificates outside their validity period (the Kubernetes source).
+    any_validity: bool,
 }
 
 /// One validated server certificate of an HTTPS listener.
@@ -170,24 +173,39 @@ impl TlsAssets {
 
 /// Like [`load`], but also returns the TLS material that validation read.
 pub fn load_with_assets(path: impl AsRef<Path>) -> Result<(Config, TlsAssets), ConfigError> {
-    load_scoped(path.as_ref(), MAX_CONFIG_BYTES, Scope::PlatformBase)
+    load_scoped(
+        path.as_ref(),
+        MAX_CONFIG_BYTES,
+        Scope::PlatformBase,
+        TlsAssets::default(),
+    )
 }
 
 /// [`load_with_assets`] of a compiled configuration that is served as it is (the Kubernetes
 /// source), with a caller-chosen size cap (it accepts larger compiled configs than a
 /// hand-written standalone file). Validated like [`validate`]: nothing is deferred to a
 /// composition.
+///
+/// Unlike the other loaders it takes a listener certificate outside its validity period. One
+/// Gateway carries the certificates of many owners, and time alone must not turn a published
+/// revision into one that no pod can start from or that blocks every later change. Clients still
+/// refuse the certificate, and `tls_certificate_expiry_timestamp_seconds` reports it.
 pub fn load_with_assets_limited(
     path: impl AsRef<Path>,
     max_bytes: usize,
 ) -> Result<(Config, TlsAssets), ConfigError> {
-    load_scoped(path.as_ref(), max_bytes, Scope::Final)
+    let assets = TlsAssets {
+        any_validity: true,
+        ..TlsAssets::default()
+    };
+    load_scoped(path.as_ref(), max_bytes, Scope::Final, assets)
 }
 
 fn load_scoped(
     path: &Path,
     max_bytes: usize,
     scope: Scope,
+    mut assets: TlsAssets,
 ) -> Result<(Config, TlsAssets), ConfigError> {
     let bytes = read_limited(path, max_bytes, "$")?;
     let mut config = decode_limited(&bytes, max_bytes)?;
@@ -252,7 +270,6 @@ fn load_scoped(
             resolve_path(base, &mut backend.password_file);
         }
     }
-    let mut assets = TlsAssets::default();
     validate_with_assets(&config, &mut assets, scope)?;
     Ok((config, assets))
 }
@@ -278,7 +295,7 @@ pub fn revalidate_retained(
         reuse: Some(Box::new(TlsAssets {
             listeners: retained.listeners.clone(),
             upstream_cas: retained.upstream_cas.clone(),
-            reuse: None,
+            ..TlsAssets::default()
         })),
         ..TlsAssets::default()
     };
@@ -420,6 +437,33 @@ pub fn validate_route_fragment(
     v02::validate_route(route, "route")
 }
 
+/// Every route of `config` that would make it invalid whatever the other routes are, by index, in
+/// one pass: what [`validate`] reports one at a time. Errors between routes (duplicate ids,
+/// precedence conflicts, budgets) are not listed.
+pub fn invalid_routes(config: &Config) -> Vec<(usize, ConfigError)> {
+    let listeners: HashSet<&str> = config.listeners.iter().map(|l| l.name.as_str()).collect();
+    let upstreams: HashSet<&str> = config.upstreams.iter().map(|u| u.id.as_str()).collect();
+    let policy = tenancy::RoutePolicy::new(config);
+    let check = |route: &ferrum_model::Route| -> Result<(), ConfigError> {
+        if !listeners.contains(route.listener.as_str()) {
+            return Err(ConfigError::new(
+                "route.listener",
+                "listener does not exist",
+            ));
+        }
+        validate_route_fragment(route, &|id| upstreams.contains(id))?;
+        RouteIndex::compile(std::slice::from_ref(route))
+            .map_err(|error| ConfigError::new(format!("route.{}", error.field), error.message))?;
+        policy.check(route)
+    };
+    config
+        .routes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, route)| check(route).err().map(|error| (index, error)))
+        .collect()
+}
+
 /// The listener-isolation scope is a host pattern (`Route::scope`).
 fn validate_scope(route: &ferrum_model::Route, base: &str) -> Result<(), ConfigError> {
     match route.scope.as_deref() {
@@ -558,7 +602,7 @@ fn validate_listeners<'a>(
                         }
                         certificates
                     }
-                    None => read_listener_tls(tls, &format!("{base}.tls"))?,
+                    None => read_listener_tls(tls, &format!("{base}.tls"), assets.any_validity)?,
                 };
                 assets.listeners.insert(listener.name.clone(), certificates);
             }
@@ -722,7 +766,11 @@ fn validate_upstream_tls(
 }
 
 /// Read and validate every certificate of one HTTPS listener (single bounded read each).
-fn read_listener_tls(tls: &ListenerTls, base: &str) -> Result<ListenerCertificates, ConfigError> {
+fn read_listener_tls(
+    tls: &ListenerTls,
+    base: &str,
+    any_validity: bool,
+) -> Result<ListenerCertificates, ConfigError> {
     let legacy = match (&tls.cert_file, &tls.key_file) {
         (Some(cert), Some(key)) => Some((cert, key)),
         (None, None) => None,
@@ -786,7 +834,7 @@ fn read_listener_tls(tls: &ListenerTls, base: &str) -> Result<ListenerCertificat
     for (position, ((field_base, explicit), (cert_file, key_file))) in
         sources.iter().zip(files).enumerate()
     {
-        let (chain, key) = read_credentials(cert_file, key_file, field_base)?;
+        let (chain, key) = read_key_pair(cert_file, key_file, field_base, any_validity)?;
         let names = certificate_names(&chain[0]);
         let is_default = position == default;
         let (hosts, hosts_field) = match explicit {
@@ -851,7 +899,7 @@ pub fn normalize_host_pattern(value: &str) -> Option<String> {
 
 /// True when certificate name `name` (exact or `*.` wildcard) covers `host` (exact or the
 /// identical wildcard).
-fn name_covers(name: &str, host: &str) -> bool {
+pub fn name_covers(name: &str, host: &str) -> bool {
     if name == host {
         return true;
     }
@@ -934,11 +982,59 @@ pub fn read_credentials(
     key_file: &Path,
     base: &str,
 ) -> Result<(Vec<X509>, PKey<Private>), ConfigError> {
+    read_key_pair(cert_file, key_file, base, false)
+}
+
+/// [`read_credentials`]; with `any_validity` the validity period of the leaf is not checked.
+fn read_key_pair(
+    cert_file: &Path,
+    key_file: &Path,
+    base: &str,
+    any_validity: bool,
+) -> Result<(Vec<X509>, PKey<Private>), ConfigError> {
     let cert_field = format!("{base}.certFile");
     let certificates = read_certificates(cert_file, &cert_field)?;
-    let leaf = &certificates[0];
+    if !any_validity {
+        check_validity(&certificates[0], &cert_field)?;
+    }
+    let key_field = format!("{base}.keyFile");
+    let key_bytes = read_limited(key_file, MAX_PEM_BYTES, &key_field)?;
+    let private_key = matching_key(&certificates[0], &key_bytes, &cert_field, &key_field)?;
+    Ok((certificates, private_key))
+}
+
+/// Checks an in-memory PEM chain and private key exactly as a pod does before it serves them (the
+/// chain parses, the key is unencrypted and matches the leaf, OpenSSL takes both for a server),
+/// except for the validity period, and returns the DNS names the certificate is selected for.
+///
+/// For the Kubernetes translator, which must leave one unusable Secret out instead of publishing
+/// a configuration every pod refuses. Messages never contain key material.
+pub fn check_server_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Vec<String>, String> {
+    let chain = parse_certificates(cert_pem, "tls.crt").map_err(|e| e.message)?;
+    let key = matching_key(&chain[0], key_pem, "tls.crt", "tls.key").map_err(|e| e.message)?;
+    // The same calls as the data plane's acceptor: OpenSSL refuses weak keys and digests here.
+    let accepts = || -> Result<(), openssl::error::ErrorStack> {
+        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
+        builder.set_certificate(&chain[0])?;
+        for intermediate in &chain[1..] {
+            builder.add_extra_chain_cert(intermediate.clone())?;
+        }
+        builder.set_private_key(&key)?;
+        builder.check_private_key()
+    };
+    accepts().map_err(|error| {
+        let reason = error.errors().first().and_then(|e| e.reason());
+        format!(
+            "OpenSSL refuses the certificate or key for a TLS server ({})",
+            reason.unwrap_or("no reason given")
+        )
+    })?;
+    Ok(certificate_names(&chain[0]))
+}
+
+fn check_validity(leaf: &X509, cert_field: &str) -> Result<(), ConfigError> {
     let now = Asn1Time::days_from_now(0)
-        .map_err(|_| ConfigError::new(&cert_field, "could not read current certificate time"))?;
+        .map_err(|_| ConfigError::new(cert_field, "could not read current certificate time"))?;
     let is_valid = leaf
         .not_before()
         .compare(&now)
@@ -949,30 +1045,41 @@ pub fn read_credentials(
             .is_ok_and(|order| order.is_gt());
     if !is_valid {
         return Err(ConfigError::new(
-            &cert_field,
+            cert_field,
             "certificate is outside its validity period",
         ));
     }
+    Ok(())
+}
+
+/// The unencrypted private key in `key_pem`, which must belong to `leaf`.
+fn matching_key(
+    leaf: &X509,
+    key_pem: &[u8],
+    cert_field: &str,
+    key_field: &str,
+) -> Result<PKey<Private>, ConfigError> {
     let public_key = leaf
         .public_key()
-        .map_err(|_| ConfigError::new(&cert_field, "certificate has no usable public key"))?;
-    let key_field = format!("{base}.keyFile");
-    let key_bytes = read_limited(key_file, MAX_PEM_BYTES, &key_field)?;
-    let private_key = PKey::private_key_from_pem_callback(&key_bytes, |_| Ok(0))
-        .map_err(|_| ConfigError::new(&key_field, "expected an unencrypted PEM private key"))?;
+        .map_err(|_| ConfigError::new(cert_field, "certificate has no usable public key"))?;
+    let private_key = PKey::private_key_from_pem_callback(key_pem, |_| Ok(0))
+        .map_err(|_| ConfigError::new(key_field, "expected an unencrypted PEM private key"))?;
     if !public_key.public_eq(&private_key) {
         return Err(ConfigError::new(
             key_field,
             "private key does not match certificate",
         ));
     }
-    Ok((certificates, private_key))
+    Ok(private_key)
 }
 
 /// Read one regular PEM certificate file, capped at one MiB.
 pub fn read_certificates(path: &Path, field: &str) -> Result<Vec<X509>, ConfigError> {
-    let bytes = read_limited(path, MAX_PEM_BYTES, field)?;
-    let certificates = X509::stack_from_pem(&bytes)
+    parse_certificates(&read_limited(path, MAX_PEM_BYTES, field)?, field)
+}
+
+fn parse_certificates(bytes: &[u8], field: &str) -> Result<Vec<X509>, ConfigError> {
+    let certificates = X509::stack_from_pem(bytes)
         .map_err(|_| ConfigError::new(field, "could not parse PEM certificates"))?;
     if certificates.is_empty() {
         return Err(ConfigError::new(

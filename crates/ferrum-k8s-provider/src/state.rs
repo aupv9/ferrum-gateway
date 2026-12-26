@@ -282,18 +282,18 @@ pub(crate) fn process<T: Target + ?Sized>(
         let _ = fs::remove_dir_all(&dir);
         Verdict::Rejected(failure.for_meta(&meta))
     };
-    let (config, _assets, _path) = match load_dir(&dir) {
+    let (config, assets, _path) = match load_dir(&dir) {
         Ok(loaded) => loaded,
         Err(failure) => {
             target.record_rejected();
             return reject(failure);
         }
     };
-    if let Err(error) = target.preflight(&config) {
+    if let Err(error) = target.preflight(&config, &assets) {
         target.record_rejected();
         return reject(Failure::new(classify_plane_error(&error), error));
     }
-    if let Err(error) = target.install(meta.revision, &config) {
+    if let Err(error) = target.install(meta.revision, &config, &assets) {
         return reject(Failure::new(classify_plane_error(&error), error));
     }
     Verdict::Applied { meta, dir }
@@ -530,6 +530,79 @@ Gm7t3wLL5X745xa78N019E4bE13QjZQtrTR142dG
         let failure = load_dir(dir.path()).expect_err("refused");
         assert_eq!(failure.reason, REASON_ASSET);
         assert!(failure.message.contains("rateLimitBackend.caFile"));
+    }
+
+    /// Records the names of the listeners it got certificates for.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<String>>);
+
+    impl Target for Recorder {
+        fn preflight(&self, _: &Config, assets: &TlsAssets) -> Result<(), String> {
+            let names = assets.listener_names().map(str::to_owned);
+            self.0.lock().expect("lock").extend(names);
+            Ok(())
+        }
+        fn install(&self, _: u64, config: &Config, assets: &TlsAssets) -> Result<(), String> {
+            self.preflight(config, assets)
+        }
+    }
+
+    /// An expired certificate of one listener neither stops a pod from starting nor blocks a
+    /// later revision, and what was validated is what is installed.
+    #[test]
+    fn fr16_revisions_with_an_expired_certificate_boot_and_apply() {
+        use ferrum_k8s_contract::{Asset, FORMAT, digest, encode_secret, listener_hash};
+        use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::X509};
+        let key = PKey::from_rsa(Rsa::generate(2048).expect("rsa")).expect("key");
+        let mut builder = X509::builder().expect("builder");
+        let at = |seconds| Asn1Time::from_unix(seconds).expect("time");
+        builder.set_pubkey(&key).expect("pubkey");
+        builder.set_not_before(&at(1_600_000_000)).expect("from");
+        builder.set_not_after(&at(1_700_000_000)).expect("until");
+        builder.sign(&key, MessageDigest::sha256()).expect("sign");
+        let assets = [
+            Asset::new(builder.build().to_pem().expect("pem")),
+            Asset::new(key.private_key_to_pem_pkcs8().expect("pem")),
+        ];
+        let revision = |revision: u64, path: &str| {
+            let config: Config = serde_json::from_value(serde_json::json!({
+                "apiVersion": "ferrum.io/v1alpha1",
+                "listeners": [{"name": "p443", "bind": "0.0.0.0:443", "protocol": "https",
+                    "tls": {"certificates": [{"default": true,
+                        "certFile": format!("assets/{}", assets[0].id),
+                        "keyFile": format!("assets/{}", assets[1].id)}]}}],
+                "routes": [{"id": "r", "listener": "p443", "host": "a.example.com",
+                    "pathPrefix": path, "upstream": "u"}],
+                "upstreams": [{"id": "u", "endpoints": [{"address": "127.0.0.1:9", "weight": 1}]}],
+            }))
+            .expect("config");
+            let meta = SecretMeta {
+                format: FORMAT,
+                revision,
+                digest: digest(&serde_json::to_vec(&config).expect("json"), &assets),
+                listener_hash: listener_hash(&config),
+                generation: 1,
+            };
+            encode_secret(&meta, &config, &assets).expect("secret")
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("run");
+        let booted =
+            boot_load(&root, &revision(1, "/")).unwrap_or_else(|f| panic!("boot: {}", f.message));
+        assert!(booted.assets.listener("p443").is_some());
+        let target = Recorder::default();
+        let snapshot = Snapshot {
+            boot_listener_hash: &booted.meta.listener_hash,
+            applied_revision: 1,
+            applied_digest: &booted.meta.digest,
+            rejected_digest: None,
+        };
+        match process(&target, &root, &snapshot, &revision(2, "/v2")) {
+            Verdict::Applied { meta, .. } => assert_eq!(meta.revision, 2),
+            Verdict::Rejected(f) => panic!("{}", f.message),
+            _ => panic!("not applied"),
+        }
+        assert_eq!(*target.0.lock().expect("lock"), ["p443", "p443"]);
     }
 
     #[test]

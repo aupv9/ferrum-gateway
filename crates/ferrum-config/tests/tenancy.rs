@@ -2359,3 +2359,34 @@ fn fr19_platform_base_still_checks_owner_shape_and_coverage() {
         validate(&config).unwrap_err().field()
     );
 }
+
+#[test]
+fn f029_a_composed_config_counts_tenant_routes_once_in_the_route_pool() {
+    // The tenants' own routes are what the pool is for: they must not shrink it too.
+    let mut fx = Fx::new();
+    for (tenant, max) in [(0, 5000), (1, 4989), (2, 1)] {
+        fx.tenancy().tenants[tenant].budgets.max_routes = max;
+    }
+    let platform = fx.base.routes.len();
+    assert!(platform <= 10, "the budgets above fill the pool");
+    let composed = fx.compose(&acme_basic(&routes_n(13)));
+    assert!(composed.config.routes.len() > platform + 10);
+    validate(&composed.config).unwrap();
+    // The pool itself is still enforced.
+    fx.tenancy().tenants[1].budgets.max_routes = 5000;
+    let error = validate(&fx.base).unwrap_err();
+    assert!(error.message().contains("route pool"), "{error}");
+}
+
+/// The tenants of a Gateway: its platform routes are held back by the controller, one by one.
+#[test]
+fn fr17_platform_routes_do_not_shrink_the_pool_of_gateway_tenants() {
+    let config = |tenant: &str| {
+        format!(
+            "apiVersion: ferrum.io/v1alpha1\nlisteners:\n  - {{name: web, bind: '127.0.0.1:18080', protocol: http}}\nroutes:\n  - {{id: p, listener: web, host: www.example.org, pathPrefix: /, upstream: u}}\nupstreams:\n  - {{id: u, endpoints: [{{address: '10.0.0.1:80', weight: 1}}]}}\ntenancy:\n  tenants:\n    - {{id: acme, hosts: [acme.example.com], {tenant}, budgets: {{maxRoutes: 5000}}}}\n    - {{id: globex, hosts: [globex.example.com], {tenant}, budgets: {{maxRoutes: 5000}}}}\n"
+        )
+    };
+    parse(config("gateways: [infra/shared]").as_bytes()).unwrap();
+    let error = parse(config("listeners: [web]").as_bytes()).unwrap_err();
+    assert!(error.message().contains("route pool"), "{error}");
+}

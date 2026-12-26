@@ -20,6 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - An HTTPRoute and a GRPCRoute with the same Service port no longer share one upstream protocol. The older route decided it for both, so an HTTP/1.1 server answered `502` on the HTTPRoute, or gRPC calls went out over HTTP/1.1. The upstream of a GRPCRoute backend without `appProtocol: kubernetes.io/h2c` is now named `<namespace>/<service>:<port>-h2c`: adjust dashboards that select it by the `upstream` label, and tenants' `maxUpstreams` and `maxEndpoints` if a Service is shared this way.
+- One bad object no longer stops all changes to a Kubernetes Gateway:
+  - A TLS Secret the data plane cannot serve (broken PEM, wrong or encrypted key, weak key) refuses its listener with `InvalidCertificateRef`. Two certificates with a common DNS name on one port work: the name goes to the listener with that `hostname`, else to the first one.
+  - An expired certificate stays served instead of blocking every later revision and keeping new pods from starting. Watch `tls_certificate_expiry_timestamp_seconds`. The standalone gateway still refuses expired certificates.
+  - More than 64 invalid routes are left out like any smaller number.
+  - A platform route to a tenant's Service counts against that tenant's `maxUpstreams` and `maxEndpoints`, and is refused with `TenantQuotaExceeded` when they are exhausted.
+  - Service references between tenants work when namespace and Service name together are longer than about 120 characters. The upstream id of such a Service now ends in a digest.
+- `status.addresses` of a Gateway is kept while an invalid configuration leaves the last good revision serving. It was removed, which made DNS automation drop the records.
+- Tenant routes no longer count twice against the route pool, which refused valid configurations when the tenants' `maxRoutes` almost filled it (standalone and Kubernetes).
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
 
