@@ -1862,6 +1862,7 @@ pub(crate) fn run_with(
         listeners: config.listeners.clone(),
         max_in_flight: config.limits.max_in_flight,
         max_connections: config.limits.max_connections,
+        admin: config.admin.clone(),
     };
     plane.attach(PlaneInner {
         revisions: revisions.clone(),

@@ -64,12 +64,11 @@ If any step fails, the previous configuration (the last-known-good) stays in eff
 
 ### What needs a restart
 
-A reload that changes either of these is rejected, and the old configuration stays active:
+A reload that changes any of these is rejected, and the old configuration stays active:
 
 - the set of listeners, or a listener's `name`, `bind`, `protocol`, `tenant` or `maxConnections`,
-- `limits.maxInFlight` and `limits.maxConnections`.
-
-The `admin` section is also read only at start. With the admin API enabled, a candidate that changes it is rejected.
+- `limits.maxInFlight` and `limits.maxConnections`,
+- the `admin` section, including adding or removing it. The file it names in `authTokenFile` is also read only at start: replacing its content needs a restart too.
 
 Certificates, routes, upstreams, policies and `limits.maxHeaderBytes` and `limits.maxBodyBytes` all reload live. Environment variables are read once at start and never reload.
 

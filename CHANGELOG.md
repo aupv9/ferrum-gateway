@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - An HTTPRoute and a GRPCRoute with the same Service port no longer share one upstream protocol. The older route decided it for both, so an HTTP/1.1 server answered `502` on the HTTPRoute, or gRPC calls went out over HTTP/1.1. The upstream of a GRPCRoute backend without `appProtocol: kubernetes.io/h2c` is now named `<namespace>/<service>:<port>-h2c`: adjust dashboards that select it by the `upstream` label, and tenants' `maxUpstreams` and `maxEndpoints` if a Service is shared this way.
+- **Security:** an `hmacSecretFile` replaced in place now takes effect on reload. The reload was reported as applied, but the old secret stayed valid and tokens signed with the new one got `401` until a restart or another change to the route's `jwt` section.
+- **Security:** a reload or admin API write that changes, adds or removes the `admin` section is refused (`422` on the API), as documented. It was reported as applied while the running admin server kept accepting the old token and identities. Clients that `PUT` a configuration without the `admin` section must now include it unchanged; `GET /v1/config` returns it.
+- After a restart, the `admin` section of the configuration file replaces the one in the persisted state and its history, so `GET /v1/config` shows the section in use and writes and rollbacks keep working after it was changed.
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
 

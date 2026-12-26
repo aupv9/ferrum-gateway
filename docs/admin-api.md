@@ -26,8 +26,8 @@ admin:
   requires `admin.mtls` (client certificates, optional `identities` mapping a certificate to a
   role and, in multi-tenant mode, a tenant); see the tenancy section below.
 - Changes to the `admin` section itself (or listeners, `limits.maxInFlight`,
-  `limits.maxConnections`) need a restart. A candidate that changes them is rejected with 422
-  before anything is committed.
+  `limits.maxConnections`) need a restart. A candidate that changes them, or that leaves the
+  `admin` section out, is rejected with 422 before anything is committed.
 - File references inside a configuration uploaded through the API resolve against the process
   working directory, not a config file directory, so use absolute paths there.
 
@@ -70,7 +70,9 @@ Status codes: 400 syntax or bad `If-Match`; 401 missing/malformed credentials; 4
 
 `persistenceDir/state.json` holds the active revision and the retained history. A commit writes
 a 0600 temp file, fsyncs, hard-links the old file to `state.prev.json`, renames, and fsyncs the
-directory. On startup the persisted state wins over the file config (and is re-validated). A
+directory. On startup the persisted state wins over the file config (and is re-validated), except
+for the `admin` section: the process runs with the one in the file, so it replaces the section of
+the recovered revision, of the history and (multi-tenant mode) of the platform base. A
 damaged `state.json` falls back to `state.prev.json` (`recoveredFromBackup: true`); if every
 generation is damaged startup fails with exit code 1 instead of silently using the file.
 

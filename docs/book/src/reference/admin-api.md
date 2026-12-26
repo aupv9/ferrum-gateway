@@ -88,7 +88,7 @@ Codes you can see on the platform endpoints: `unauthenticated` (401), `forbidden
 - **One write path.** SIGHUP, `PUT` and rollback all go through the same service: validate (schema, assets, data-plane preflight), persist, publish a revision, install the immutable snapshot. In-flight requests finish on the snapshot they started with.
 - **Fix forward.** If the install step fails after the commit, the revision stays committed, the API answers 503, `/readyz` answers 503 and `appliedRevision` lags `committedRevision`. Submit a corrected config with `PUT`.
 - **Rollback creates a revision.** `targetRevision` must be one of `retainedRevisions` (the last `admin.historySize` revisions). The old content is published as a new, higher revision.
-- **Persistence.** With `admin.persistenceDir` the active revision and history survive a restart in `state.json` (previous generation in `state.prev.json`). On start the persisted state wins over the config file. If every generation is damaged the process exits with code 1 instead of falling back silently.
+- **Persistence.** With `admin.persistenceDir` the active revision and history survive a restart in `state.json` (previous generation in `state.prev.json`). On start the persisted state wins over the config file, except for the `admin` section, which always comes from the file. If every generation is damaged the process exits with code 1 instead of falling back silently.
 
 ## Audit log
 
