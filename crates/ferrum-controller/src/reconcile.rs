@@ -1068,7 +1068,9 @@ impl Reconciler {
                 invalid_routes.extend(routes.into_iter().map(|r| (r, Excl::invalid(&reason))));
                 return Ok(Provisioned {
                     programmed: programmed(false, REASON_CONFIG_INVALID, message),
-                    address: None,
+                    // The last good revision keeps serving at this address: DNS automation must
+                    // not see it disappear. Without a Service nothing was ever published.
+                    address: self.stored_cluster_ip(ns, names),
                     invalid_routes,
                 });
             }
@@ -1101,12 +1103,8 @@ impl Reconciler {
 
         let cluster_ip = svc
             .and_then(|v| v["spec"]["clusterIP"].as_str().map(str::to_string))
-            .or_else(|| {
-                self.stores
-                    .service(&object_key(ns, &names.service))
-                    .and_then(|s| s.spec.as_ref().and_then(|sp| sp.cluster_ip.clone()))
-            })
-            .filter(|ip| !ip.is_empty() && ip != "None");
+            .filter(|ip| is_cluster_ip(ip))
+            .or_else(|| self.stored_cluster_ip(ns, names));
 
         let cond = acks::programmed(&ProgrammedInput {
             cluster_ip: cluster_ip.as_deref(),
@@ -1124,6 +1122,14 @@ impl Reconciler {
             address: cluster_ip,
             invalid_routes: excluded_routes,
         })
+    }
+
+    /// ClusterIP of the Gateway's Service as last seen in the cluster.
+    fn stored_cluster_ip(&self, ns: Option<&str>, names: &ResourceNames) -> Option<String> {
+        self.stores
+            .service(&object_key(ns, &names.service))
+            .and_then(|s| s.spec.as_ref().and_then(|spec| spec.cluster_ip.clone()))
+            .filter(|ip| is_cluster_ip(ip))
     }
 
     fn record_ack_lag(
@@ -1754,16 +1760,21 @@ fn keep_first(
         .iter()
         .map(|(k, _)| k)
         .collect();
+    retain_objects(config, |k| kept.contains(k))
+}
+
+/// `config` without the routes of the objects `keep` refuses, and without the upstreams that only
+/// those routes used.
+fn retain_objects(
+    config: &ferrum_model::Config,
+    keep: impl Fn(&ObjectKey) -> bool,
+) -> ferrum_model::Config {
     let mut cfg = config.clone();
     let (mut dropped, mut still_used): (BTreeSet<String>, BTreeSet<String>) =
         (BTreeSet::new(), BTreeSet::new());
     cfg.routes.retain(|r| {
-        let keep = validate::route_key(r).is_none_or(|k| kept.contains(&k));
-        let ids = std::iter::once(r.upstream.as_str())
-            .chain(r.backends.iter().filter_map(|b| b.upstream.as_deref()))
-            .chain(r.mirrors.iter().map(|m| m.upstream.as_str()))
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
+        let keep = validate::route_key(r).is_none_or(|k| keep(&k));
+        let ids = validate::upstream_ids(r).map(str::to_owned);
         if keep {
             still_used.extend(ids);
         } else {
@@ -1776,22 +1787,28 @@ fn keep_first(
     cfg
 }
 
-/// Validate `config`; while the error is attributable to an HTTPRoute, drop that route's rules
-/// and try again (bounded). Returns the config to publish and the routes that were left out.
+/// Validate `config`; while the error is attributable to route objects, leave them out and try
+/// again. Returns the config to publish and the routes that were left out.
+///
+/// Every object that is invalid on its own goes at once, so their number does not matter. The
+/// rounds after that are bounded: they only find errors between objects, one per round, and the
+/// translator does not produce those (each object has its own `order`, and it charges the budgets).
 fn filter_invalid_routes(
     config: &ferrum_model::Config,
 ) -> Result<(ferrum_model::Config, BTreeMap<ObjectKey, String>), validate::Invalid> {
-    let mut cfg = config.clone();
-    let mut excluded = BTreeMap::new();
+    if validate::validate_config(config).is_ok() {
+        return Ok((config.clone(), BTreeMap::new()));
+    }
+    let mut excluded = validate::invalid_objects(config);
+    let mut cfg = retain_objects(config, |k| !excluded.contains_key(k));
     for _ in 0..MAX_EXCLUSION_ROUNDS {
         let inv = match validate::validate_config(&cfg) {
             Ok(()) => return Ok((cfg, excluded)),
             Err(inv) => inv,
         };
         let before = cfg.routes.len();
+        cfg = retain_objects(&cfg, |k| !inv.routes.contains(k));
         for key in &inv.routes {
-            cfg.routes
-                .retain(|r| validate::route_key(r).as_ref() != Some(key));
             excluded.insert(key.clone(), sanitize_message(&inv.message, 256));
         }
         if cfg.routes.len() == before {
@@ -1805,6 +1822,11 @@ fn filter_invalid_routes(
 }
 
 const MAX_EXCLUSION_ROUNDS: usize = 64;
+
+/// A Service without an address yet has none or an empty one; a headless one has `None`.
+fn is_cluster_ip(ip: &str) -> bool {
+    !ip.is_empty() && ip != "None"
+}
 
 /// Route status with `Accepted=False` on every parent of the routes that were left out (reason
 /// `UnsupportedValue` for rules that make the config invalid, `RouteLimitExceeded` for overflow).
@@ -3194,6 +3216,72 @@ mod tests {
             (p["status"].clone(), p["reason"].clone()),
             (json!("False"), json!("Invalid"))
         );
+    }
+
+    // DNS automation reads the address: it stays while the last good revision serves behind it.
+    #[tokio::test]
+    async fn fr16_refused_config_keeps_the_address_of_the_serving_gateway() {
+        let mut h = start();
+        h.rec.reconcile_gateway(&gw_key()).await.expect("good");
+        echo(&mut h);
+        let address = gw_status(&h)["addresses"][0]["value"].clone();
+        assert!(address.is_string(), "{address}");
+        set_plan(&h, |p| p.dup_listener = true);
+        h.rec.reconcile_gateway(&gw_key()).await.expect("status");
+        assert_eq!(programmed(&h)["reason"], "Invalid");
+        assert_eq!(gw_status(&h)["addresses"][0]["value"], address);
+    }
+
+    /// However many route objects are invalid, they alone are left out.
+    #[test]
+    fn fr16_any_number_of_invalid_routes_is_left_out() {
+        let mut config = config_for(&[80]);
+        config.upstreams = vec![ferrum_model::Upstream {
+            id: "u".into(),
+            dynamic: true,
+            ..Default::default()
+        }];
+        config
+            .routes
+            .push(cfg_route(NS, "good", "good.example.com", "/"));
+        for i in 0..500 {
+            let mut bad = cfg_route(NS, &format!("bad{i}"), "x.example.com", &format!("/{i}"));
+            match i % 3 {
+                0 => bad.host = "*.10.0.0.1".into(),
+                1 => bad.path = Some("no-slash".into()),
+                _ => bad.upstream = "missing".into(),
+            }
+            config.routes.push(bad);
+        }
+        let (kept, excluded) = filter_invalid_routes(&config).expect("publishable");
+        assert_eq!(kept.routes.len(), 1);
+        assert_eq!(excluded.len(), 500);
+        assert!(!excluded.contains_key(&object_key(Some(NS), "good")));
+        assert!(excluded.values().all(|why| !why.is_empty()));
+    }
+
+    /// An error in an upstream is one of the routes that use it.
+    #[test]
+    fn fr16_an_invalid_upstream_leaves_out_its_routes_only() {
+        let mut config = config_for(&[80]);
+        let upstream = |id: &str, dynamic| ferrum_model::Upstream {
+            id: id.into(),
+            dynamic,
+            ..Default::default()
+        };
+        // Without endpoints an upstream must be dynamic.
+        config.upstreams = vec![upstream("u", true), upstream("broken", false)];
+        config.routes = vec![cfg_route(NS, "good", "a.example.com", "/")];
+        for name in ["r1", "r2"] {
+            let mut route = cfg_route(NS, name, &format!("{name}.example.com"), "/");
+            route.upstream = "broken".into();
+            config.routes.push(route);
+        }
+        let (kept, excluded) = filter_invalid_routes(&config).expect("publishable");
+        assert_eq!(kept.routes.len(), 1);
+        assert_eq!(kept.upstreams.len(), 1);
+        let names: Vec<&str> = excluded.keys().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["r1", "r2"]);
     }
 
     // The gauge tells an enforced JWT policy from one the published config does not carry.

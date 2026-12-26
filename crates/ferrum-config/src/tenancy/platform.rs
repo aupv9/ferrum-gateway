@@ -15,6 +15,7 @@ use ferrum_tenancy::{
     split_qualified,
 };
 
+use super::policy::gateway_tenant;
 use crate::{ConfigError, MAX_LISTENER_CERTIFICATES};
 
 type Result<T> = std::result::Result<T, ConfigError>;
@@ -219,10 +220,19 @@ fn validate_tenants(config: &Config, tenancy: &TenancyConfig) -> Result<()> {
     }
     // Review fix R1: shared caps must not be oversubscribed, otherwise one tenant growing
     // its slice would evict another tenant's accepted objects at compose time.
+    // Only the platform's own routes shrink the pool: in a composed config the tenants' routes
+    // are what the pool is for. The tenants of a Gateway (see `gateway_tenant`) share no pool with
+    // its platform routes: there the controller holds back whole routes at the cap, and failing
+    // the whole config would freeze the Gateway for a sum that the policy load already accepted.
+    let platform_routes = if tenancy.tenants.iter().all(gateway_tenant) {
+        0
+    } else {
+        config.routes.iter().filter(|r| r.tenant.is_none()).count()
+    };
     let route_pool = platform
         .max_tenant_routes
         .unwrap_or(usize::MAX)
-        .min(crate::MAX_ROUTES.saturating_sub(config.routes.len()));
+        .min(crate::MAX_ROUTES.saturating_sub(platform_routes));
     let route_sum = tenancy
         .tenants
         .iter()

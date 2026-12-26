@@ -402,3 +402,27 @@ fn relative_paths_resolve_against_the_config_directory() {
     assert_eq!(entry.cert_file, dir.path().join("a.pem"));
     assert_eq!(entry.key_file, dir.path().join("a.key"));
 }
+
+/// FR-16: a compiled Kubernetes revision stays loadable when a certificate in it expires; every
+/// other entry point still refuses it.
+#[test]
+fn fr16_only_a_compiled_configuration_takes_an_expired_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = Spec::new("old", &["a.test"]);
+    (spec.from, spec.until) = (-7200, -3600);
+    write(dir.path(), &spec);
+    let tls = "      certFile: old.pem\n      keyFile: old.key";
+    let (field, message) = error(dir.path(), tls);
+    assert_eq!(field, "listeners[0].tls.certFile");
+    assert!(message.contains("validity"), "{message}");
+    let path = dir.path().join("ferrum.yaml");
+    let (config, assets) = ferrum_config::load_with_assets_limited(&path, 1 << 20).unwrap();
+    let certificate = &assets.listener("https").unwrap().certificates[0];
+    assert!(certificate.not_after < now());
+    assert!(ferrum_config::validate(&config).is_err());
+    // The exception is only for time.
+    write(dir.path(), &Spec::new("other", &["a.test"]));
+    fs::copy(dir.path().join("other.key"), dir.path().join("old.key")).unwrap();
+    let error = ferrum_config::load_with_assets_limited(&path, 1 << 20).unwrap_err();
+    assert!(error.to_string().contains("does not match"), "{error}");
+}

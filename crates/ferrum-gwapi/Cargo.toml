@@ -17,6 +17,7 @@ k8s-openapi.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+openssl.workspace = true
 ferrum-router = { path = "../ferrum-router" }
 http.workspace = true
 serde-saphyr.workspace = true

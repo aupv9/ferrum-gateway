@@ -10,12 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ferrum_config::tenancy::{jwks_url, rate_limit_keys, url_host};
+use ferrum_config::tenancy::{jwks_url, rate_limit_keys, tenant_route_violation, url_host};
+use ferrum_k8s_contract::sha256_hex;
 use ferrum_model::{
-    DestinationPolicy, Grant, GrantKind, PlatformPolicy, Route, TenancyConfig, Tenant,
+    DestinationPolicy, Grant, GrantKind, MAX_GRANTS, PlatformPolicy, Route, TenancyConfig, Tenant,
     TenantBudgets, Upstream,
 };
-use ferrum_tenancy::{CompiledDestination, PLATFORM_OWNER, Verdict, covered_by_any, qualify};
+use ferrum_tenancy::{
+    CompiledDestination, MAX_LOCAL_ID, PLATFORM_OWNER, Verdict, covered_by_any, qualify,
+};
 
 use crate::{ObjectKey, TENANT_LABEL, UNASSIGNED_TENANT};
 
@@ -56,6 +59,8 @@ pub(crate) struct Delegation {
     usage: BTreeMap<String, Usage>,
     total_routes: usize,
     counted_upstreams: BTreeSet<String>,
+    /// Cross-owner references of the accepted routes, `(upstream id, tenant)`: one Grant each.
+    granted: BTreeSet<(String, String)>,
     /// Owner of every upstream the translator created (by emitted id).
     pub(crate) upstream_owner: BTreeMap<String, Owner>,
     pub(crate) excluded: BTreeMap<String, u64>,
@@ -70,6 +75,7 @@ impl Delegation {
             usage: BTreeMap::new(),
             total_routes: 0,
             counted_upstreams: BTreeSet::new(),
+            granted: BTreeSet::new(),
             upstream_owner: BTreeMap::new(),
             excluded: BTreeMap::new(),
         }
@@ -185,25 +191,112 @@ impl Delegation {
     }
 
     /// Qualified id and tag of an upstream owned by `owner`.
+    ///
+    /// The published Grants name upstreams, so the id must be a slice-local one. A namespace and a
+    /// Service of 63 characters each exceed its length: such an id ends in a digest instead.
     pub(crate) fn upstream_identity(owner: &Owner, plain_id: &str) -> (String, Option<String>) {
+        const DIGEST: usize = 16;
+        let local = if plain_id.len() > MAX_LOCAL_ID {
+            let head: String = plain_id.chars().take(MAX_LOCAL_ID - DIGEST - 1).collect();
+            format!("{head}.{}", &sha256_hex(plain_id.as_bytes())[..DIGEST])
+        } else {
+            plain_id.to_owned()
+        };
         match owner {
-            Owner::Tenant(t) => (qualify(t, plain_id), Some(t.clone())),
-            _ => (plain_id.to_owned(), None),
+            Owner::Tenant(t) => (qualify(t, &local), Some(t.clone())),
+            _ => (local, None),
         }
     }
 
     /// Budget pass for one HTTPRoute (called in precedence order). `probe` are the Ferrum routes it
     /// would emit. Returns the reason when the route must be excluded; on success the usage is
     /// charged.
+    ///
+    /// Everything the publish-time check (`verify_composed`) counts is counted here, for routes of
+    /// every owner: what it finds in the whole config cannot be blamed on one route.
     pub(crate) fn charge(
         &mut self,
         owner: &Owner,
         probe: &[Route],
         upstreams: &BTreeMap<String, Upstream>,
     ) -> Option<String> {
-        let Owner::Tenant(tenant_id) = owner else {
-            return None;
+        let tenant_id = match owner {
+            Owner::Tenant(t) => Some(t.as_str()),
+            // A platform route has no budget of its own, but a tenant's Service it uses counts
+            // against that tenant.
+            Owner::Platform | Owner::Unassigned => None,
         };
+        if let Some(why) = tenant_id.and_then(|t| self.tenant_refusal(t, probe)) {
+            return Some(why);
+        }
+        // Upstreams newly referenced by this route are charged to their owners.
+        let mut fresh: BTreeSet<&str> = BTreeSet::new();
+        let mut granted: BTreeSet<(String, String)> = BTreeSet::new();
+        for route in probe {
+            for id in crate::translate::route_upstream_ids(route) {
+                if id.is_empty() {
+                    continue;
+                }
+                if !self.counted_upstreams.contains(id) {
+                    fresh.insert(id);
+                }
+                if let Some(to) = tenant_id
+                    && self.upstream_owner.get(id).is_some_and(|o| o != owner)
+                {
+                    let grant = (id.to_owned(), to.to_owned());
+                    if !self.granted.contains(&grant) {
+                        granted.insert(grant);
+                    }
+                }
+            }
+        }
+        if self.granted.len() + granted.len() > MAX_GRANTS {
+            return Some(format!(
+                "the Gateway has reached its limit of {MAX_GRANTS} references to Services of other owners"
+            ));
+        }
+        let mut add: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for id in &fresh {
+            if let Some(Owner::Tenant(u)) = self.upstream_owner.get(*id) {
+                let entry = add.entry(u.clone()).or_default();
+                entry.0 += 1;
+                entry.1 += upstreams.get(*id).map_or(0, |up| up.endpoints.len());
+            }
+        }
+        for (u, (n_up, n_ep)) in &add {
+            let Some(b) = self.tenant(u).map(|t| &t.budgets) else {
+                continue;
+            };
+            let cur = self.usage.get(u);
+            if cur.map_or(0, |c| c.upstreams) + n_up > b.max_upstreams {
+                return Some("the tenant upstream budget is exhausted".to_owned());
+            }
+            if cur.map_or(0, |c| c.endpoints) + n_ep > b.max_endpoints {
+                return Some("the tenant endpoint budget is exhausted".to_owned());
+            }
+        }
+        // Commit.
+        if let Some(t) = tenant_id {
+            let entry = self.usage.entry(t.to_owned()).or_default();
+            entry.routes += probe.len();
+            entry.jwks_urls += probe.iter().filter_map(jwks_url).count();
+            entry.rate_keys += probe.iter().map(rate_limit_keys).sum::<usize>();
+            self.total_routes += probe.len();
+        }
+        for (u, (n_up, n_ep)) in add {
+            let entry = self.usage.entry(u).or_default();
+            entry.upstreams += n_up;
+            entry.endpoints += n_ep;
+        }
+        for id in fresh {
+            self.counted_upstreams.insert(id.to_owned());
+        }
+        self.granted.append(&mut granted);
+        None
+    }
+
+    /// Why the policy and the route budgets of `tenant_id` do not admit `probe`.
+    fn tenant_refusal(&mut self, tenant_id: &str, probe: &[Route]) -> Option<String> {
         let budgets: TenantBudgets = match self.tenant(tenant_id) {
             Some(t) => t.budgets.clone(),
             None => return Some("the tenant is not configured".to_owned()),
@@ -260,50 +353,17 @@ impl Delegation {
         {
             return Some("the platform tenant route budget is exhausted".to_owned());
         }
-        // Upstreams newly referenced by this route are charged to their owners.
-        let mut fresh: BTreeSet<&str> = BTreeSet::new();
-        for route in probe {
-            for id in crate::translate::route_upstream_ids(route) {
-                if !id.is_empty() && !self.counted_upstreams.contains(id) {
-                    fresh.insert(id);
-                }
-            }
+        // The rest of the policy, from the function the publish-time check uses.
+        self.destination(tenant_id);
+        match (
+            self.tenant(tenant_id),
+            self.dests.get(tenant_id).and_then(Option::as_ref),
+        ) {
+            (Some(tenant), Some(dest)) => probe
+                .iter()
+                .find_map(|route| tenant_route_violation(route, tenant, dest)),
+            _ => Some("the tenant's destination policy is not usable".to_owned()),
         }
-        let mut add: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for id in &fresh {
-            if let Some(Owner::Tenant(u)) = self.upstream_owner.get(*id) {
-                let entry = add.entry(u.clone()).or_default();
-                entry.0 += 1;
-                entry.1 += upstreams.get(*id).map_or(0, |up| up.endpoints.len());
-            }
-        }
-        for (u, (n_up, n_ep)) in &add {
-            let Some(b) = self.tenant(u).map(|t| &t.budgets) else {
-                continue;
-            };
-            let cur = self.usage.get(u);
-            if cur.map_or(0, |c| c.upstreams) + n_up > b.max_upstreams {
-                return Some("the tenant upstream budget is exhausted".to_owned());
-            }
-            if cur.map_or(0, |c| c.endpoints) + n_ep > b.max_endpoints {
-                return Some("the tenant endpoint budget is exhausted".to_owned());
-            }
-        }
-        // Commit.
-        let entry = self.usage.entry(tenant_id.clone()).or_default();
-        entry.routes += probe.len();
-        entry.jwks_urls += jwks_urls.len();
-        entry.rate_keys += rate_keys;
-        self.total_routes += probe.len();
-        for (u, (n_up, n_ep)) in add {
-            let entry = self.usage.entry(u).or_default();
-            entry.upstreams += n_up;
-            entry.endpoints += n_ep;
-        }
-        for id in fresh {
-            self.counted_upstreams.insert(id.to_owned());
-        }
-        None
     }
 
     pub(crate) fn note_excluded(&mut self, owner: &Owner) {

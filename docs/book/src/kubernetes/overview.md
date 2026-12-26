@@ -89,7 +89,8 @@ Evidence: a Gateway with 5,000 two-rule HTTPRoutes (10,000 compiled routes) stay
 | Event | What happens |
 |---|---|
 | The controller cannot compile a Gateway (for example a duplicate listener, or certificates alone over the cap) | The last published Secret stays in place and keeps serving. The Gateway reads `Programmed=False/Invalid`. Routes that are not in the last published revision read `Accepted=False/Pending`. |
-| One route is invalid | Only that route is left out (`Accepted=False/UnsupportedValue`). The rest is published. |
+| Some routes are invalid | Only those routes are left out (`Accepted=False/UnsupportedValue`), however many there are. The rest is published. |
+| A certificate cannot be served | Only its listener is left out (`ResolvedRefs=False/InvalidCertificateRef`). An expired certificate is still served. |
 | A pod rejects a revision (NACK) | The pod keeps serving its last good revision. The Gateway turns `Invalid` only when every current pod rejected the desired revision. |
 | The config Secret is edited or corrupted by hand | The data plane rejects what fails validation and keeps the last good configuration. The controller rewrites the Secret from the desired state. |
 | A TLS Secret changes | The controller recompiles and publishes a new revision. The pods pick it up without a restart or dropped requests. |
