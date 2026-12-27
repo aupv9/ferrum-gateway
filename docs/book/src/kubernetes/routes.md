@@ -44,7 +44,9 @@ spec:
 Points to know:
 
 - Only `HTTP` and `HTTPS` listeners are supported. A listener with another protocol gets `Accepted=False/UnsupportedProtocol`. TLS `Passthrough` is rejected the same way.
-- An HTTPS listener needs at least one `certificateRef` to a core `Secret` of type `kubernetes.io/tls`. Without one, the listener is `ResolvedRefs=False/InvalidCertificateRef`.
+- An HTTPS listener needs at least one `certificateRef` to a core `Secret` of type `kubernetes.io/tls`. Without one, the listener is `ResolvedRefs=False/InvalidCertificateRef`. So is a listener whose Secret the data plane could not serve: PEM that does not parse, a key that is encrypted or does not match, a key too weak for OpenSSL. The other listeners keep working.
+- An expired certificate stays published and served, so that one lapsed certificate does not take the listener away or block other changes. Clients refuse it. Alert on `tls_certificate_expiry_timestamp_seconds` ([metrics](../reference/metrics.md)).
+- Certificates on one port are selected by their DNS names. A name that two certificates share goes to the listener with that `hostname`, else to the listener that comes first in the Gateway. A certificate without any DNS name works only as the default of its port: the one of the listener without a `hostname`, else the first.
 - Listeners on the same port are merged into one Ferrum listener. They must differ in `hostname`. Two listeners on one port with different protocols read `Conflicted=True/ProtocolConflict`, and two with the same protocol and hostname read `Conflicted=True/HostnameConflict`.
 - Port `9090` is reserved for the data plane's operations endpoint (`Accepted=False/PortUnavailable`).
 - Ports below 1024 work because the data-plane pod sets the sysctl `net.ipv4.ip_unprivileged_port_start=0`.

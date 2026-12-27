@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ferrum_config::TlsAssets;
 use ferrum_model::Config;
 use ferrum_proxy::ProxyPlane;
 use futures::StreamExt;
@@ -26,20 +27,21 @@ const API_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The data plane as the provider sees it: the same two calls SIGHUP and the admin API use.
 pub trait Target: Send + Sync + 'static {
-    fn preflight(&self, config: &Config) -> Result<(), String>;
-    fn install(&self, revision: u64, config: &Config) -> Result<(), String>;
+    /// `assets`: the TLS material read when `config` was loaded and validated.
+    fn preflight(&self, config: &Config, assets: &TlsAssets) -> Result<(), String>;
+    fn install(&self, revision: u64, config: &Config, assets: &TlsAssets) -> Result<(), String>;
     /// A revision refused before `install` (materialise, load, preflight): counted in
     /// `reload_total{result="failure"}` for parity with SIGHUP. `install` counts its own outcome.
     fn record_rejected(&self) {}
 }
 
 impl Target for ProxyPlane {
-    fn preflight(&self, config: &Config) -> Result<(), String> {
-        ProxyPlane::preflight(self, config)
+    fn preflight(&self, config: &Config, assets: &TlsAssets) -> Result<(), String> {
+        self.preflight_with_assets(config, Some(assets))
     }
 
-    fn install(&self, revision: u64, config: &Config) -> Result<(), String> {
-        ProxyPlane::install(self, revision, config)
+    fn install(&self, revision: u64, config: &Config, assets: &TlsAssets) -> Result<(), String> {
+        self.install_with_assets(revision, config, Some(assets))
     }
 
     fn record_rejected(&self) {

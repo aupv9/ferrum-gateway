@@ -5,7 +5,8 @@ pub const RESERVED_TENANT_IDS: &[&str] = &["platform", "system", "ferrum", "defa
 pub const PLATFORM_OWNER: &str = "platform";
 
 const MAX_TENANT_ID: usize = 32;
-const MAX_LOCAL_ID: usize = 128;
+/// Longest slice-local identifier (see [`is_local_id`]).
+pub const MAX_LOCAL_ID: usize = 128;
 
 /// A syntactically valid, non-reserved tenant identifier.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

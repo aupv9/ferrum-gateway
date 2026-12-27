@@ -4,7 +4,11 @@
 //! Ferrum router) or `*` (no restriction).
 
 /// True for a DNS name Ferrum accepts as a route host: exact name, or `*.` plus a name with a dot.
+/// The CRD pattern also admits a wildcard over an IPv4 address, which the router refuses.
 pub fn valid_host(host: &str) -> bool {
+    if ferrum_model::parse_route_host(host).is_err() {
+        return false;
+    }
     match host.strip_prefix("*.") {
         Some(rest) => rest.contains('.') && valid_dns(rest),
         None => valid_dns(host),

@@ -9,9 +9,9 @@
 //! TLS material is deliberately not read here: key bytes never touch the controller's disk.
 //! Listener TLS is replaced by plain HTTP in the copy that is validated (and upstream `caFile`
 //! references are dropped); certificate parsing and SNI checks remain the job of the translator
-//! (which parses the Secret) and of the pods.
+//! (which parses the Secret with the pods' own function) and of the pods.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ferrum_gwapi::ObjectKey;
 use ferrum_model::{Config, ListenerProtocol};
@@ -22,12 +22,13 @@ use crate::util::sanitize_message;
 pub struct Invalid {
     /// Sanitized, bounded error text (never contains key material).
     pub message: String,
-    /// HTTPRoutes the error is attributable to (`routes[N]` of the compiled config).
+    /// HTTPRoutes the error is attributable to: `routes[N]` of the compiled config, or the users
+    /// of `upstreams[N]`.
     pub routes: BTreeSet<ObjectKey>,
 }
 
-/// `Ok` when the pods would accept this config (modulo TLS file contents, see module docs).
-pub fn validate_config(config: &Config) -> Result<(), Invalid> {
+/// The copy of `config` that can be validated without TLS material (see module docs).
+fn without_tls(config: &Config) -> Config {
     let mut copy = config.clone();
     for l in &mut copy.listeners {
         if l.tls.take().is_some() {
@@ -37,11 +38,39 @@ pub fn validate_config(config: &Config) -> Result<(), Invalid> {
     for u in &mut copy.upstreams {
         u.ca_file = None;
     }
+    copy
+}
+
+/// The route objects that are invalid on their own, each with its first error, in one pass.
+/// Errors between objects are only found by [`validate_config`], one at a time.
+pub fn invalid_objects(config: &Config) -> BTreeMap<ObjectKey, String> {
+    let mut out = BTreeMap::new();
+    for (index, error) in ferrum_config::invalid_routes(&without_tls(config)) {
+        if let Some(key) = config.routes.get(index).and_then(route_key) {
+            out.entry(key)
+                .or_insert_with(|| sanitize_message(&error.to_string(), 256));
+        }
+    }
+    out
+}
+
+/// `Ok` when the pods would accept this config (modulo TLS file contents, see module docs).
+pub fn validate_config(config: &Config) -> Result<(), Invalid> {
+    let copy = without_tls(config);
     let Err(e) = ferrum_config::validate(&copy) else {
         return Ok(());
     };
     let mut routes = BTreeSet::new();
-    if let Some(i) = route_index(e.field())
+    if let Some(i) = index_in(e.field(), "upstreams[")
+        && let Some(upstream) = config.upstreams.get(i)
+    {
+        let users = config
+            .routes
+            .iter()
+            .filter(|r| upstream_ids(r).any(|id| id == upstream.id));
+        routes.extend(users.filter_map(route_key));
+    }
+    if let Some(i) = index_in(e.field(), "routes[")
         && let Some(r) = config.routes.get(i)
         && let Some(k) = route_key(r)
     {
@@ -53,10 +82,18 @@ pub fn validate_config(config: &Config) -> Result<(), Invalid> {
     })
 }
 
-/// `routes[12].pathPrefix` -> 12
-fn route_index(field: &str) -> Option<usize> {
-    let rest = field.strip_prefix("routes[")?;
+/// `routes[12].pathPrefix`, `routes[` -> 12
+fn index_in(field: &str, list: &str) -> Option<usize> {
+    let rest = field.strip_prefix(list)?;
     rest[..rest.find(']')?].parse().ok()
+}
+
+/// Ids of the upstreams a compiled route uses (single upstream, weighted backends, mirrors).
+pub fn upstream_ids(route: &ferrum_model::Route) -> impl Iterator<Item = &str> {
+    std::iter::once(route.upstream.as_str())
+        .chain(route.backends.iter().filter_map(|b| b.upstream.as_deref()))
+        .chain(route.mirrors.iter().map(|m| m.upstream.as_str()))
+        .filter(|id| !id.is_empty())
 }
 
 /// The HTTPRoute a compiled route came from. Ids are `<namespace>/<name>/r<rule>m<match>/...` (see

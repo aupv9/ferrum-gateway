@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use ferrum_config::TlsAssets;
 use ferrum_k8s_provider::{
     Initial, ObjectRef, PodIdentity, ServeConfig, Target, Timing,
     contract::{Asset, FORMAT, SecretMeta, digest, encode_secret, listener_hash},
@@ -31,12 +32,12 @@ struct MockTarget {
 }
 
 impl Target for MockTarget {
-    fn preflight(&self, _: &Config) -> Result<(), String> {
+    fn preflight(&self, _: &Config, _: &TlsAssets) -> Result<(), String> {
         *self.preflights.lock().unwrap() += 1;
         Ok(())
     }
 
-    fn install(&self, revision: u64, _: &Config) -> Result<(), String> {
+    fn install(&self, revision: u64, _: &Config, _: &TlsAssets) -> Result<(), String> {
         if let Some(message) = self.fail_install.lock().unwrap().clone() {
             return Err(message);
         }

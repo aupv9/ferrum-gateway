@@ -26,6 +26,8 @@ use gateway_api::apis::standard::httproutes::{
     HttpRouteRulesMatchesQueryParamsType, HttpRouteRulesRetry,
 };
 
+use ferrum_config::{MAX_CERTIFICATE_HOSTS, name_covers};
+
 use crate::delegated::{Delegation, Owner};
 use crate::hostname::{effective_hosts, valid_host};
 use crate::jwt::{JwtBinder, JwtBinding};
@@ -72,6 +74,8 @@ struct ListenerInfo<'a> {
     resolved: Condition,
     /// First valid certificate (cert asset id, key asset id).
     cert: Option<(String, String)>,
+    /// DNS names of `cert`.
+    cert_names: Vec<String>,
     cert_ok: bool,
     programmable: bool,
     attached: BTreeSet<ObjectKey>,
@@ -171,6 +175,7 @@ pub(crate) fn translate(
         ctx.gw_owner = ctx.ns_owner(&gw_key.namespace);
     }
     let mut listeners = analyze_listeners(&mut ctx, gw_key, &gw.spec.listeners);
+    let mut certificates = plan_certificates(&mut listeners);
 
     // Routes, oldest first then by name (spec precedence), so that `order` is deterministic.
     let mut routes: Vec<_> = view
@@ -367,67 +372,24 @@ pub(crate) fn translate(
     }
 
     // Config.
-    let mut ports: BTreeMap<u16, PortBuild> = BTreeMap::new();
-    for listener in listeners.iter().filter(|l| l.programmable) {
-        let port = ports.entry(listener.port).or_insert_with(|| PortBuild {
-            proto: listener.proto,
-            certs: Vec::new(),
-        });
-        if listener.proto == Proto::Https
-            && let Some((cert, key)) = &listener.cert
-        {
-            let position = port
-                .certs
-                .iter()
-                .position(|c| &c.cert == cert && &c.key == key);
-            let entry = match position {
-                Some(position) => &mut port.certs[position],
-                None => {
-                    port.certs.push(CertBuild {
-                        cert: cert.clone(),
-                        key: key.clone(),
-                        san_default: false,
-                    });
-                    let last = port.certs.len() - 1;
-                    &mut port.certs[last]
-                }
-            };
-            entry.san_default |= listener.hostname.is_none();
-        }
-    }
+    let ports: BTreeMap<u16, Proto> = listeners
+        .iter()
+        .filter(|l| l.programmable)
+        .map(|l| (l.port, l.proto))
+        .collect();
     let mut config_listeners = Vec::new();
     let mut service_ports = Vec::new();
-    for (port, build) in ports {
-        let tls = (build.proto == Proto::Https).then(|| {
-            // One entry per distinct certificate (Ferrum rejects a name served by two entries), with
-            // names taken from the certificate's SANs. The certificate of the listener without a
-            // hostname is the default, else the first one. Listener hostnames are deliberately not
-            // written as `hosts`: they need not be covered by the certificate's SAN names (conformance
-            // certificates use `*`), and Ferrum would reject the whole configuration.
-            let default_index = build.certs.iter().position(|c| c.san_default).unwrap_or(0);
-            let certificates = build
-                .certs
-                .iter()
-                .enumerate()
-                .map(|(index, c)| ListenerCertificate {
-                    cert_file: PathBuf::from(format!("assets/{}", c.cert)),
-                    key_file: PathBuf::from(format!("assets/{}", c.key)),
-                    hosts: Vec::new(),
-                    default: index == default_index,
-                    tenant: None,
-                })
-                .collect();
-            ListenerTls {
-                cert_file: None,
-                key_file: None,
-                certificates,
-                strict_sni: false,
-            }
+    for (port, proto) in ports {
+        let tls = (proto == Proto::Https).then(|| ListenerTls {
+            cert_file: None,
+            key_file: None,
+            certificates: certificates.remove(&port).unwrap_or_default(),
+            strict_sni: false,
         });
         config_listeners.push(Listener {
             name: format!("p{port}"),
             bind: SocketAddr::new(opts.listen_ip, port),
-            protocol: if build.proto == Proto::Https {
+            protocol: if proto == Proto::Https {
                 ListenerProtocol::Https
             } else {
                 ListenerProtocol::Http
@@ -596,18 +558,6 @@ fn empty_outcome(generation: i64) -> GatewayOutcome {
     }
 }
 
-struct PortBuild {
-    proto: Proto,
-    certs: Vec<CertBuild>,
-}
-
-struct CertBuild {
-    cert: String,
-    key: String,
-    /// Used by a listener without hostname: it is the default certificate.
-    san_default: bool,
-}
-
 fn referenced_assets(config: &Config, all: &BTreeMap<String, Asset>) -> Vec<Asset> {
     let mut ids = BTreeSet::new();
     for route in &config.routes {
@@ -761,6 +711,7 @@ fn analyze_listener<'a>(
             "all references are resolved",
         ),
         cert: None,
+        cert_names: Vec::new(),
         cert_ok: true,
         programmable: false,
         attached: BTreeSet::new(),
@@ -913,25 +864,27 @@ fn analyze_listener<'a>(
             };
             ctx.deps.secrets.insert(key.clone());
             match ctx.view.tls_secret(&key) {
-                SecretLookup::Found(secret)
-                    if looks_like_pem(&secret.cert_pem, &secret.key_pem) =>
-                {
-                    if info.cert.is_none() {
-                        let cert = Asset::new(secret.cert_pem);
-                        let key = Asset::new(secret.key_pem);
-                        info.cert = Some((cert.id.clone(), key.id.clone()));
-                        ctx.assets.insert(cert.id.clone(), cert);
-                        ctx.assets.insert(key.id.clone(), key);
+                SecretLookup::Found(secret) => {
+                    match ferrum_config::check_server_pem(&secret.cert_pem, &secret.key_pem) {
+                        Ok(names) if info.cert.is_none() => {
+                            let cert = Asset::new(secret.cert_pem);
+                            let key = Asset::new(secret.key_pem);
+                            info.cert = Some((cert.id.clone(), key.id.clone()));
+                            info.cert_names = names;
+                            ctx.assets.insert(cert.id.clone(), cert);
+                            ctx.assets.insert(key.id.clone(), key);
+                        }
+                        Ok(_) => {}
+                        Err(why) => {
+                            cert_problem.get_or_insert((
+                                "InvalidCertificateRef",
+                                format!(
+                                    "Secret {}/{} cannot be served: {why}",
+                                    key.namespace, key.name
+                                ),
+                            ));
+                        }
                     }
-                }
-                SecretLookup::Found(_) => {
-                    cert_problem.get_or_insert((
-                        "InvalidCertificateRef",
-                        format!(
-                            "Secret {} does not hold a PEM certificate and key",
-                            key.name
-                        ),
-                    ));
                 }
                 SecretLookup::NotFound => {
                     cert_problem.get_or_insert((
@@ -975,13 +928,123 @@ fn analyze_listener<'a>(
     info
 }
 
-fn looks_like_pem(cert: &[u8], key: &[u8]) -> bool {
-    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-        haystack.windows(needle.len()).any(|w| w == needle)
+/// The `certificates` of every HTTPS port, one entry per distinct certificate.
+///
+/// Normally `hosts` stays empty: a certificate is selected by its own SAN names. Listener
+/// hostnames are not written there, because they need not be covered by the names (conformance
+/// certificates use `*`) and Ferrum refuses such a host. The certificate of the listener without a
+/// hostname is the default, else the first one.
+///
+/// Ferrum also refuses a name served by two certificates, one with too many names, and one without
+/// a name that is not the default. Any of these would invalidate the whole Gateway, so:
+/// - a contested name goes to the certificate of the listener with that hostname, else to the
+///   first in listener order, and every certificate then lists the hosts it serves;
+/// - a certificate left without a name is dropped: whoever asks for its names gets a certificate
+///   that covers them;
+/// - a listener whose certificate has no DNS name and is not the default cannot work, and only
+///   that listener is refused.
+fn plan_certificates(infos: &mut [ListenerInfo<'_>]) -> BTreeMap<u16, Vec<ListenerCertificate>> {
+    struct Plan {
+        ids: (String, String),
+        names: Vec<String>,
+        listeners: Vec<usize>,
     }
-    contains(cert, b"-----BEGIN CERTIFICATE-----")
-        && contains(key, b"-----BEGIN ")
-        && contains(key, b"PRIVATE KEY-----")
+    let mut ports: BTreeMap<u16, Vec<Plan>> = BTreeMap::new();
+    for (index, info) in infos.iter().enumerate() {
+        let Some(ids) = info.cert.as_ref().filter(|_| info.programmable) else {
+            continue;
+        };
+        let plans = ports.entry(info.port).or_default();
+        match plans.iter_mut().find(|p| &p.ids == ids) {
+            Some(plan) => plan.listeners.push(index),
+            None => plans.push(Plan {
+                ids: ids.clone(),
+                names: info.cert_names.clone(),
+                listeners: vec![index],
+            }),
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (port, mut plans) in ports {
+        let default = plans
+            .iter()
+            .position(|p| p.listeners.iter().any(|&l| infos[l].hostname.is_none()))
+            .unwrap_or(0);
+        let default_ids = plans[default].ids.clone();
+        plans.retain(|plan| {
+            let selectable = !plan.names.is_empty() || plan.ids == default_ids;
+            if !selectable {
+                for &listener in &plan.listeners {
+                    let info = &mut infos[listener];
+                    info.cert = None;
+                    info.cert_ok = false;
+                    info.programmable = false;
+                    info.resolved = cond(
+                        "ResolvedRefs",
+                        false,
+                        "InvalidCertificateRef",
+                        "the certificate has no DNS name to select it by, and another certificate is the default of this port",
+                    );
+                }
+            }
+            selectable
+        });
+
+        let mut seen = BTreeSet::new();
+        let explicit = plans.iter().any(|p| p.names.len() > MAX_CERTIFICATE_HOSTS)
+            || !plans.iter().flat_map(|p| &p.names).all(|n| seen.insert(n));
+        let mut hosts: Vec<Vec<String>> = vec![Vec::new(); plans.len()];
+        let mut owner: BTreeMap<String, usize> = BTreeMap::new();
+        if explicit {
+            let mut claim = |name: &str, position: usize| {
+                if hosts[position].len() < MAX_CERTIFICATE_HOSTS && !owner.contains_key(name) {
+                    owner.insert(name.to_owned(), position);
+                    hosts[position].push(name.to_owned());
+                }
+            };
+            for (position, plan) in plans.iter().enumerate() {
+                for hostname in plan
+                    .listeners
+                    .iter()
+                    .filter_map(|&l| infos[l].hostname.as_ref())
+                {
+                    if plan.names.iter().any(|n| name_covers(n, hostname)) {
+                        claim(hostname, position);
+                    }
+                }
+            }
+            for (position, plan) in plans.iter().enumerate() {
+                for name in &plan.names {
+                    claim(name, position);
+                }
+            }
+        }
+        // The default keeps its place without a name of its own only when it has none at all.
+        let default = plans
+            .iter()
+            .position(|p| p.ids == default_ids)
+            .map_or(0, |position| match plans[position].names.first() {
+                Some(name) if explicit && hosts[position].is_empty() => {
+                    owner.get(name).copied().unwrap_or(position)
+                }
+                _ => position,
+            });
+        let certificates = plans
+            .iter()
+            .zip(hosts)
+            .enumerate()
+            .filter(|(position, (_, hosts))| !explicit || !hosts.is_empty() || *position == default)
+            .map(|(position, (plan, hosts))| ListenerCertificate {
+                cert_file: PathBuf::from(format!("assets/{}", plan.ids.0)),
+                key_file: PathBuf::from(format!("assets/{}", plan.ids.1)),
+                hosts,
+                default: position == default,
+                tenant: None,
+            })
+            .collect();
+        out.insert(port, certificates);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------

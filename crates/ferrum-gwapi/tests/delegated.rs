@@ -1419,3 +1419,179 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// One object never invalidates the whole Gateway: what the pods check is refused per route
+// ---------------------------------------------------------------------------------------------
+
+fn message(out: &GatewayOutcome, ns: &str, name: &str) -> String {
+    let route = out
+        .routes
+        .iter()
+        .find(|r| r.route.namespace == ns && r.route.name == name);
+    route.expect("route").parents[0].conditions[0]
+        .message
+        .clone()
+}
+
+#[test]
+fn fr17_k8s_platform_route_is_charged_to_the_owner_of_its_service() {
+    let budget = |max: usize| {
+        let mut p = policy(json!({}));
+        p.tenants[0].budgets.max_endpoints = max;
+        p
+    };
+    let view = scenario(&[
+        svc("ns-acme", "web"),
+        manual_endpoints("ns-acme", "web", &["10.1.0.1", "10.1.0.2"], "IPv4"),
+        ref_grant("ns-acme", "infra", "web"),
+        route(
+            "infra",
+            "over",
+            &["www.example.org"],
+            ("ns-acme", "web"),
+            T0,
+        ),
+        svc("ns-globex", "web"),
+        route(
+            "ns-globex",
+            "ok",
+            &["globex.example.com"],
+            ("ns-globex", "web"),
+            T0,
+        ),
+    ]);
+    let out = run(&view, Some(budget(1)));
+    assert_eq!(
+        accepted(&out, "infra", "over"),
+        (false, "TenantQuotaExceeded".into())
+    );
+    assert!(message(&out, "infra", "over").contains("endpoint budget"));
+    assert_eq!(accepted(&out, "ns-globex", "ok"), (true, "Accepted".into()));
+    ferrum_config::validate(&out.config).expect("only the route over budget is left out");
+    // Positive control: within the budget the platform route is served.
+    let out = run(&view, Some(budget(2)));
+    assert_eq!(accepted(&out, "infra", "over"), (true, "Accepted".into()));
+    ferrum_config::validate(&out.config).expect("valid");
+}
+
+#[test]
+fn fr17_k8s_long_service_names_can_be_granted() {
+    let ns = format!("infra-{}", "n".repeat(57));
+    let name = format!("s{}", "v".repeat(62));
+    let other = format!("s{}w", "v".repeat(61));
+    assert_eq!((ns.len(), name.len(), other.len()), (63, 63, 63));
+    let grant = |n: &str| json!({"owner": "platform", "kind": "upstream", "name": n, "to": "acme"});
+    let policy = policy(json!({
+        "platformNamespaces": ["infra", &ns],
+        "grants": [grant(&name), grant(&other)]
+    }));
+    let view = scenario(&[
+        format!("---\napiVersion: v1\nkind: Namespace\nmetadata: {{name: {ns}}}\n"),
+        svc(&ns, &name),
+        svc(&ns, &other),
+        ref_grant(&ns, "ns-acme", &name),
+        ref_grant(&ns, "ns-acme", &other).replace("allow-", "allow-other-"),
+        route("ns-acme", "r1", &["acme.example.com"], (&ns, &name), T0),
+        route("ns-acme", "r2", &["a.acme.example.com"], (&ns, &other), T0),
+    ]);
+    let out = run(&view, Some(policy));
+    for r in ["r1", "r2"] {
+        assert_eq!(accepted(&out, "ns-acme", r), (true, "Accepted".into()));
+        assert_eq!(resolved(&out, "ns-acme", r), (true, "ResolvedRefs".into()));
+    }
+    // `<ns>.<name>.80` has 130 characters, 128 is the limit; the two ids stay distinct.
+    assert_eq!(out.config.upstreams.len(), 2);
+    assert!(out.config.upstreams.iter().all(|u| u.id.len() == 128));
+    ferrum_config::validate(&out.config).expect("the emitted Grants are valid");
+}
+
+#[test]
+fn fr17_k8s_grant_limit_refuses_the_route_that_would_exceed_it() {
+    let per_route = 60;
+    let routes = ferrum_model::MAX_GRANTS / per_route + 1;
+    let mut parts = vec![
+        "---\napiVersion: gateway.networking.k8s.io/v1beta1\nkind: ReferenceGrant\nmetadata: {name: g, namespace: infra}\nspec:\n  from: [{group: gateway.networking.k8s.io, kind: HTTPRoute, namespace: ns-acme}]\n  to: [{group: \"\", kind: Service}]\n".to_owned(),
+    ];
+    for r in 0..routes {
+        // One Service per route, one upstream per port.
+        let ports: Vec<String> = (1..=per_route)
+            .map(|p| format!("{{name: p{p}, port: {p}, targetPort: 8080}}"))
+            .collect();
+        parts.push(format!(
+            "---\napiVersion: v1\nkind: Service\nmetadata: {{name: s{r}, namespace: infra}}\nspec: {{ports: [{}]}}\n",
+            ports.join(", ")
+        ));
+        let refs: Vec<String> = (1..=per_route)
+            .map(|p| format!("{{name: s{r}, namespace: infra, port: {p}}}"))
+            .collect();
+        parts.push(format!(
+            "---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata: {{name: r{r:02}, namespace: ns-acme, creationTimestamp: \"{T0}\"}}\nspec:\n  parentRefs: [{{name: shared, namespace: infra}}]\n  hostnames: [r{r}.acme.example.com]\n  rules:\n  - backendRefs: [{}]\n",
+            refs.join(", ")
+        ));
+    }
+    let policy = policy(json!({
+        "grants": [{"owner": "platform", "kind": "upstream", "name": "*", "to": "acme"}]
+    }));
+    let out = run(&scenario(&parts), Some(policy));
+    let last = format!("r{:02}", routes - 1);
+    assert_eq!(accepted(&out, "ns-acme", "r00"), (true, "Accepted".into()));
+    assert_eq!(
+        accepted(&out, "ns-acme", &last),
+        (false, "TenantQuotaExceeded".into())
+    );
+    assert!(message(&out, "ns-acme", &last).contains("1024 references"));
+    ferrum_config::validate(&out.config).expect("the other routes are published");
+}
+
+#[test]
+fn fr17_k8s_whole_route_policy_is_checked_per_route() {
+    let with = |name: &str, host: &str, extra: &str| {
+        route("ns-acme", name, &[host], ("ns-acme", "web"), T0)
+            .trim_end()
+            .to_owned()
+            + &format!("\n    {extra}\n")
+    };
+    let view = scenario(&[
+        svc("ns-acme", "web"),
+        with(
+            "cors",
+            "a.acme.example.com",
+            "filters: [{type: CORS, cors: {allowOrigins: [\"*\"], allowCredentials: true}}]",
+        ),
+        with(
+            "slow",
+            "b.acme.example.com",
+            "timeouts: {backendRequest: 3600s}",
+        ),
+        with("ok", "c.acme.example.com", "timeouts: {backendRequest: 1s}"),
+    ]);
+    let out = run(&view, Some(policy(json!({}))));
+    for (name, why) in [("cors", "allowCredentials"), ("slow", "backendTimeoutMs")] {
+        assert_eq!(
+            accepted(&out, "ns-acme", name),
+            (false, "TenantQuotaExceeded".into()),
+            "{name}"
+        );
+        let text = message(&out, "ns-acme", name);
+        assert!(text.contains(why), "{name}: {text}");
+    }
+    assert_eq!(accepted(&out, "ns-acme", "ok"), (true, "Accepted".into()));
+    ferrum_config::validate(&out.config).expect("valid");
+}
+
+#[test]
+fn fr16_wildcard_over_an_ipv4_address_is_reported_by_the_translator() {
+    let view = scenario(&[
+        svc("infra", "web"),
+        route("infra", "bad", &["\"*.10.0.0.1\""], ("infra", "web"), T0),
+        route("infra", "ok", &["www.example.org"], ("infra", "web"), T0),
+    ]);
+    let out = run(&view, None);
+    assert_eq!(
+        accepted(&out, "infra", "bad"),
+        (false, "UnsupportedValue".into())
+    );
+    assert_eq!(accepted(&out, "infra", "ok"), (true, "Accepted".into()));
+    ferrum_config::validate(&out.config).expect("valid");
+}

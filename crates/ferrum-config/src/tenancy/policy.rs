@@ -1,6 +1,8 @@
 //! Policy checks shared by `compose` (per slice object) and `verify_composed` (per tagged
 //! object), so the two can never disagree.
 
+use std::collections::BTreeMap;
+
 use ferrum_model::{Config, Route, TenancyConfig, Tenant, Upstream, parse_route_host};
 use ferrum_tenancy::{
     CompiledDestination, DenyReason, ExclusionReason, PLATFORM_OWNER, Verdict, covered_by_any,
@@ -34,10 +36,14 @@ pub(crate) fn grant_allows(tenancy: &TenancyConfig, owner: &str, names: &[&str],
     })
 }
 
-/// Listener permission. Kubernetes-style tenants (no `listeners`, some `gateways`) skip the check
-/// because the translator owns it.
+/// A Kubernetes-style tenant: no `listeners`, some `gateways`.
+pub(crate) fn gateway_tenant(tenant: &Tenant) -> bool {
+    tenant.listeners.is_empty() && !tenant.gateways.is_empty()
+}
+
+/// Listener permission. Kubernetes-style tenants skip the check because the translator owns it.
 pub(crate) fn listener_permitted(tenant: &Tenant, listener: &str) -> bool {
-    if tenant.listeners.is_empty() && !tenant.gateways.is_empty() {
+    if gateway_tenant(tenant) {
         return true;
     }
     tenant.listeners.iter().any(|l| l == listener)
@@ -122,6 +128,47 @@ pub(crate) fn endpoint_violation(
         }
     }
     None
+}
+
+/// What the policy of `tenant` forbids in `route`, taken alone: exactly what the publish-time
+/// check ([`super::verify_composed`]) refuses, for the Kubernetes translator.
+pub fn tenant_route_violation(
+    route: &Route,
+    tenant: &Tenant,
+    dest: &CompiledDestination,
+) -> Option<String> {
+    route_policy_violation(route, tenant, dest).map(|v| format!("{}: {}", v.field, v.message))
+}
+
+/// [`tenant_route_violation`] for the tagged routes of one config.
+pub(crate) struct RoutePolicy<'a> {
+    tenants: BTreeMap<&'a str, (&'a Tenant, CompiledDestination)>,
+}
+
+impl<'a> RoutePolicy<'a> {
+    pub(crate) fn new(config: &'a Config) -> Self {
+        let tenants = config.tenancy.iter().flat_map(|t| &t.tenants);
+        Self {
+            tenants: tenants
+                .filter_map(|t| {
+                    let dest = compile_destination(t, config, &[]).ok()?;
+                    Some((t.id.as_str(), (t, dest)))
+                })
+                .collect(),
+        }
+    }
+
+    /// Routes without a tenant, or of one that is not usable (a config-level error), pass.
+    pub(crate) fn check(&self, route: &Route) -> Result<(), crate::ConfigError> {
+        let known = route.tenant.as_deref().and_then(|t| self.tenants.get(t));
+        match known.and_then(|(tenant, dest)| route_policy_violation(route, tenant, dest)) {
+            Some(v) => Err(crate::ConfigError::new(
+                format!("route.{}", v.field),
+                v.message,
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Route policy independent of references: host claim, timeout cap, websocket flag, JWKS URL.

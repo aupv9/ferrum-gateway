@@ -12,6 +12,14 @@ use ferrum_gwapi::{
     Options, ReferenceGrant, SecretLookup, Service, TlsSecret,
 };
 use k8s_openapi::api::core::v1::Secret;
+use openssl::{
+    asn1::Asn1Time,
+    ec::{EcGroup, EcKey},
+    hash::MessageDigest,
+    nid::Nid,
+    pkey::{PKey, Private},
+    x509::{X509, X509NameBuilder, extension::SubjectAlternativeName},
+};
 use serde_json::{Value, json};
 
 pub const CLASS: &str = "ferrum";
@@ -32,6 +40,7 @@ pub struct FixtureView {
 
 pub enum SecretKind {
     Valid,
+    Pem(TlsSecret),
     Wrong,
     Malformed(String),
 }
@@ -282,6 +291,7 @@ impl ClusterView for FixtureView {
     fn tls_secret(&self, key: &ObjectKey) -> SecretLookup {
         match self.secrets.get(key) {
             Some(SecretKind::Valid) => SecretLookup::Found(test_cert()),
+            Some(SecretKind::Pem(secret)) => SecretLookup::Found(copy(secret)),
             Some(SecretKind::Wrong) => SecretLookup::WrongType,
             Some(SecretKind::Malformed(why)) => SecretLookup::Malformed(why.clone()),
             // Created by the conformance Go code at run time, not by a manifest.
@@ -326,6 +336,52 @@ pub fn test_cert() -> TlsSecret {
     }
 }
 
+/// A self-signed certificate for `sans`, valid from `from` to `until` (days relative to now).
+pub fn make_cert(sans: &[&str], key: &PKey<Private>, from: i64, until: i64) -> TlsSecret {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let at = |days: i64| Asn1Time::from_unix(now + days * 86_400).unwrap();
+    let mut name = X509NameBuilder::new().unwrap();
+    // A CN that is no DNS name, so that it never stands in for a missing SAN.
+    name.append_entry_by_text("CN", "ferrum test").unwrap();
+    let name = name.build();
+    let mut builder = X509::builder().unwrap();
+    builder.set_version(2).unwrap();
+    builder.set_subject_name(&name).unwrap();
+    builder.set_issuer_name(&name).unwrap();
+    builder.set_pubkey(key).unwrap();
+    builder.set_not_before(&at(from)).unwrap();
+    builder.set_not_after(&at(until)).unwrap();
+    if !sans.is_empty() {
+        let mut san = SubjectAlternativeName::new();
+        for name in sans {
+            san.dns(name);
+        }
+        let san = san.build(&builder.x509v3_context(None, None)).unwrap();
+        builder.append_extension(san).unwrap();
+    }
+    builder.sign(key, MessageDigest::sha256()).unwrap();
+    TlsSecret {
+        cert_pem: builder.build().to_pem().unwrap(),
+        key_pem: key.private_key_to_pem_pkcs8().unwrap(),
+    }
+}
+
+/// `TlsSecret` is deliberately not `Clone`: it holds a private key.
+pub fn copy(secret: &TlsSecret) -> TlsSecret {
+    TlsSecret {
+        cert_pem: secret.cert_pem.clone(),
+        key_pem: secret.key_pem.clone(),
+    }
+}
+
+pub fn ec_key() -> PKey<Private> {
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap()
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn scratch_dir(tag: &str) -> PathBuf {
@@ -351,7 +407,7 @@ pub fn assert_loads(outcome: &GatewayOutcome, what: &str) {
     }
     let path = dir.join("ferrum.json");
     std::fs::write(&path, serde_json::to_vec(&outcome.config).unwrap()).unwrap();
-    let result = ferrum_config::load_with_assets(&path);
+    let result = ferrum_config::load_with_assets_limited(&path, 8 * 1024 * 1024);
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(error) = result {
         panic!("{what}: translated config rejected by ferrum_config: {error:?}");

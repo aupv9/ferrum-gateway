@@ -95,7 +95,7 @@ The fields `tenants[].listeners`, `tokenFile` and `assetDir` belong to the stand
 | `maxWritesPerMinute` | 30 |
 | `rate` | none (`requestsPerSecond` and `burst` when set) |
 
-In Kubernetes mode the controller enforces route, upstream and endpoint counts when it translates the Gateway, and the data plane enforces runtime budgets such as in-flight requests and the rate limit from the policy subset embedded in the configuration. Fields that only concern the standalone admin API, such as `maxWritesPerMinute`, do not apply to Kubernetes tenants.
+In Kubernetes mode the controller enforces route, upstream and endpoint counts when it translates the Gateway (a tenant's Service counts against that tenant whoever's route uses it, platform routes included), and the data plane enforces runtime budgets such as in-flight requests and the rate limit from the policy subset embedded in the configuration. Fields that only concern the standalone admin API, such as `maxWritesPerMinute`, do not apply to Kubernetes tenants.
 
 The platform validates that the tenants' route budgets, added together, fit in the route pool, so one tenant cannot evict another's routes by growing.
 
@@ -109,7 +109,7 @@ The platform validates that the tenants' route budgets, added together, fit in t
 |---|---|---|
 | `TenantNotPermitted` | route `Accepted=False` | The namespace is unassigned, or the Gateway is not in the tenant's `gateways`. |
 | `HostNotOwned` | route `Accepted=False` | No route hostname is covered by the tenant's `hosts`. |
-| `TenantQuotaExceeded` | route `Accepted=False` | The tenant is over a route, upstream or endpoint budget. |
+| `TenantQuotaExceeded` | route `Accepted=False` | The tenant is over a route, upstream or endpoint budget, or the route asks for something its policy does not allow, such as a timeout above `maxTimeoutMs` or CORS credentials with origin `*`. The message names the limit. Also when the Gateway has reached 1024 references to Services of other owners. |
 | `RefNotPermitted` | route `ResolvedRefs=False` | A cross-tenant Service has no ReferenceGrant plus platform grant. |
 | `RefNotPermitted` | listener `ResolvedRefs=False` | A listener references another tenant's TLS Secret (always denied). |
 

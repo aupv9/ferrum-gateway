@@ -43,7 +43,7 @@ Read `Programmed` reason and message first.
 | `Pending`: "waiting for the Service address" | The Service has no ClusterIP yet. | Wait. If it persists, `kubectl get svc fg-...` and check the controller logs for apply errors. |
 | `Pending`: "waiting for a ready replica at revision N" | No Ready pod has applied revision N. | `kubectl get pods`. Look at pod events (`ImagePullBackOff`, `CrashLoopBackOff`, failing probes). Check the status ConfigMap for ACKs. |
 | `Invalid`: "no listener can be programmed" | Every listener is invalid. The controller removes the Deployment and Service. | Read each listener's `Accepted`, `Conflicted` and `ResolvedRefs` conditions and fix them. |
-| `Invalid`: "compiled configuration is invalid and was not published (the last good revision keeps serving): ..." | The compiled configuration failed validation, for example a duplicate listener or certificates over the size cap. | Fix the cause named in the message. The previous revision keeps serving meanwhile. |
+| `Invalid`: "compiled configuration is invalid and was not published (the last good revision keeps serving): ..." | The compiled configuration failed validation, for example certificates over the size cap. | Fix the cause named in the message. The previous revision keeps serving meanwhile, and `status.addresses` keeps its address. |
 | `Invalid`: "data plane rejected revision N: ..." | Every pod rejected the revision (NACK). | See [Data plane rejected the config](#the-data-plane-rejected-the-config). |
 
 `Programmed=True` with a message such as `1 of 2 replicas at revision 5` is healthy but not fully converged. If a "WARNING" about routes left out appears, see `RouteLimitExceeded` below.
@@ -60,7 +60,7 @@ Read `Programmed` reason and message first.
 | Listener `Accepted=False/Invalid` | The hostname is not valid. |
 | Listener `ResolvedRefs=False/InvalidRouteKinds` | `allowedRoutes.kinds` lists kinds other than `HTTPRoute` and `GRPCRoute`. |
 | Listener `Conflicted=True/ProtocolConflict` or `HostnameConflict` | Another listener on the same port uses a different protocol, or the same protocol and hostname. Change the port or hostname. |
-| Listener `ResolvedRefs=False/InvalidCertificateRef` | The `certificateRef` is missing, is not a core `Secret`, does not exist, or is not a valid `kubernetes.io/tls` Secret. |
+| Listener `ResolvedRefs=False/InvalidCertificateRef` | The `certificateRef` is missing, is not a core `Secret`, does not exist, or is not a valid `kubernetes.io/tls` Secret. Also when the data plane could not serve it: the PEM does not parse, the key is encrypted or belongs to another certificate, OpenSSL refuses a weak key, or the certificate has no DNS name and another one is the default of the port. The message says which. Fix the Secret. Only this listener is left out. |
 | Listener `ResolvedRefs=False/RefNotPermitted` | The Secret is in another namespace without a `ReferenceGrant`, or (with tenancy) belongs to another tenant. |
 | Listener `Programmed=False/Invalid` | The listener cannot be programmed, usually following one of the above. |
 | GatewayClass `Accepted=False/InvalidParameters` | `spec.parametersRef` is set. Not supported. |
