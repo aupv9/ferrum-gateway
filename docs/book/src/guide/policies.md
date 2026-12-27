@@ -129,6 +129,8 @@ upstreams:
 
 The secret file must hold at least 32 bytes and be readable only by its owner (`chmod 600`), or `ferrum check --deep` and `ferrum run` fail. `ferrum check` without `--deep` does not read it. `hmacSecretFile` requires an `HS*` algorithm, and `jwks` is not allowed with one.
 
+The secret is read at startup and on every reload or admin API write, never in between. To rotate it, replace the file and send `SIGHUP`: the same path is enough, the configuration does not have to change. A route has one secret, so tokens signed with the old one are rejected from that moment. A secret file that cannot be used rejects the reload and leaves the old secret active. To overlap two keys during a rotation, use a JWKS.
+
 ### API keys and other schemes
 
 The gateway has no built-in API key, basic-auth or external-authorization mechanism. Use JWTs, or authenticate in front of or behind the gateway. A rate limit keyed on a header (below) is a throttle, not authentication.

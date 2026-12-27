@@ -209,7 +209,7 @@ Every admin action, successful or refused, is one JSON line. With `persistenceDi
 
 With `persistenceDir`, the gateway writes the active revision and the retained history to `state.json` with a crash-safe sequence (temporary file, fsync, rename, directory fsync) and keeps the previous generation as `state.prev.json`.
 
-- **The persisted state wins at startup.** On restart the gateway starts from `state.json`, not from the configuration file, and validates it again. An edit to the file takes effect only after you submit it: send `SIGHUP`, or `PUT` it.
+- **The persisted state wins at startup.** On restart the gateway starts from `state.json`, not from the configuration file, and validates it again. An edit to the file takes effect only after you submit it: send `SIGHUP`, or `PUT` it. The `admin` section is the exception: it always comes from the file, and it replaces the one in the recovered revision and in the history. To change it, edit the file and restart.
 - A damaged `state.json` falls back to `state.prev.json` (`recoveredFromBackup: true` in `/v1/status`). If every generation is damaged, startup fails with exit code 1 instead of silently using the file.
 - If the install step fails after a commit, the revision stays committed, the API answers `503`, `/readyz` answers `503`, and `appliedRevision` lags `committedRevision`. Fix forward with another `PUT`.
 

@@ -55,6 +55,8 @@ struct Cfg {
     acme_max_config_bytes: Option<usize>,
     /// Add an https listener and let acme use it.
     tls: bool,
+    /// Add an `admin` section with this token file (created).
+    admin_token: Option<&'static str>,
 }
 
 impl Default for Cfg {
@@ -63,6 +65,7 @@ impl Default for Cfg {
             acme_writes: 30,
             acme_max_config_bytes: None,
             tls: false,
+            admin_token: None,
         }
     }
 }
@@ -117,7 +120,7 @@ fn platform_config(dir: &Path, cfg: &Cfg) -> Config {
     if let Some(bytes) = cfg.acme_max_config_bytes {
         acme_budgets["maxConfigBytes"] = json!(bytes);
     }
-    let value = json!({
+    let mut value = json!({
         "apiVersion": "ferrum.io/v1alpha1",
         "listeners": listeners,
         "tenancy": {"tenants": [
@@ -131,6 +134,13 @@ fn platform_config(dir: &Path, cfg: &Cfg) -> Config {
                     "pathPrefix": "/healthz", "upstream": "shared"}],
         "upstreams": [{"id": "shared", "endpoints": [{"address": "10.0.9.1:8080", "weight": 1}]}],
     });
+    if let Some(name) = cfg.admin_token {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join(name);
+        fs::write(&file, TOKEN).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        value["admin"] = json!({"bind": "127.0.0.1:9901", "authTokenFile": file, "persistenceDir": state_dir(dir)});
+    }
     ferrum_config::parse(value.to_string().as_bytes()).expect("fixture parses")
 }
 
@@ -2089,6 +2099,34 @@ async fn f030_sidecar_recovers_slices_and_repairs_a_crash_between_commit_and_app
     drop(env);
     let env = env_in(d.path(), &cfg, TenantHooks::default());
     assert_eq!(env.manager.current().revision, revision);
+}
+
+// A restart with a changed `admin` section: the sidecar and state.json still hold the old one, and
+// composing from it would make the data plane refuse every later tenant write.
+#[tokio::test]
+async fn f030_a_restart_adopts_the_admin_section_of_the_file() {
+    let d = tmp();
+    let cfg = |name| Cfg {
+        admin_token: Some(name),
+        ..Cfg::default()
+    };
+    {
+        let env = env_in(d.path(), &cfg("old.token"), TenantHooks::default());
+        assert_eq!(env.put_acme(1, &acme_slice("/first")).await.status, 200);
+    }
+    let env = env_in(d.path(), &cfg("new.token"), TenantHooks::default());
+    let running = platform_config(d.path(), &cfg("new.token")).admin;
+    assert_eq!(env.manager.current().config.admin, running);
+    assert_eq!(env.manager.current().revision, 2, "no revision churn");
+    assert_eq!(env.service.platform_view().1.admin, running);
+
+    assert_eq!(env.put_acme(2, &acme_slice("/second")).await.status, 200);
+    assert_eq!(env.manager.current().config.admin, running);
+    let platform = env.service.platform_revision();
+    env.service
+        .rollback_platform(platform, 1)
+        .expect("rollback");
+    assert_eq!(env.manager.current().config.admin, running);
 }
 
 #[tokio::test]

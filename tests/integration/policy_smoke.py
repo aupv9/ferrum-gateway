@@ -4,6 +4,8 @@ breaker, FR-05 least-active balancing and header transforms. Runs against target
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import hashlib
+import hmac
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -55,9 +57,6 @@ class Key:
         elif alg == "none":
             return signing + "."
         else:  # forged HS256 using the public modulus as secret (algorithm confusion attempt)
-            import hashlib
-            import hmac
-
             signature = hmac.new(self.n.encode(), signing.encode(), hashlib.sha256).digest()
         return f"{signing}.{b64(signature)}"
 
@@ -120,7 +119,7 @@ def endpoints(*servers):
     return [{"address": f"{HOST}:{s.server_port}", "weight": 1} for s in servers]
 
 
-def build_config(port, jwks_path, upstreams):
+def build_config(port, jwks_path, secret_path, upstreams):
     jwt = {
         "issuers": [ISS],
         "audiences": [AUD],
@@ -143,6 +142,9 @@ def build_config(port, jwks_path, upstreams):
         {"id": "claimkey", "pathPrefix": "/claimkey", "upstream": "plain",
          "auth": {"jwt": jwt},
          "rateLimit": {"requestsPerSecond": 1, "burst": 2, "key": "jwtClaim", "claim": "sub"}},
+        {"id": "hmac", "pathPrefix": "/hmac", "upstream": "plain",
+         "auth": {"jwt": {"issuers": [ISS], "audiences": [AUD], "algorithms": ["HS256"],
+                          "hmacSecretFile": str(secret_path)}}},
         {"id": "flaky", "pathPrefix": "/flaky", "upstream": "flaky"},
         {"id": "balanced", "pathPrefix": "/balanced", "upstream": "balanced"},
     ]
@@ -152,6 +154,13 @@ def build_config(port, jwks_path, upstreams):
         "routes": [dict(r, listener="http", host="localhost") for r in routes],
         "upstreams": [dict(u) for u in upstreams],
     }
+
+
+def write_secret(path, text):
+    staging = path.with_suffix(".next")
+    staging.write_text(text)
+    staging.chmod(0o600)
+    staging.replace(path)
 
 
 def write_config(path, value):
@@ -221,6 +230,22 @@ def check_jwt(port, metrics_port, key1, key2, process, jwks_path, config_path, c
     eventually(lambda: get(port, "/secure", {"Authorization": f"Bearer {key2.token()}"})[0] == 200, "the rotated key")
     assert get(port, "/secure", {"Authorization": f"Bearer {key1.token()}"})[0] == 401
     print("PASS FR-12 JWKS rotation applies on reload and retires the old key")
+
+
+def check_hmac_rotation(port, process, secret_path, old, new):
+    def call(secret):
+        claims = {"iss": ISS, "aud": AUD, "exp": int(time()) + 300, "sub": "u1"}
+        signing = f"{b64(json.dumps({'alg': 'HS256', 'typ': 'JWT'}))}.{b64(json.dumps(claims))}"
+        signature = hmac.new(secret.encode(), signing.encode(), hashlib.sha256).digest()
+        return get(port, "/hmac", {"Authorization": f"Bearer {signing}.{b64(signature)}"})[0]
+
+    assert (call(old), call(new)) == (200, 401)
+    # Same path, unchanged config: only the content of the file differs.
+    write_secret(secret_path, new)
+    process.send_signal(signal.SIGHUP)
+    eventually(lambda: call(new) == 200, "the rotated HMAC secret")
+    assert call(old) == 401, "the replaced HMAC secret is still accepted"
+    print("PASS FR-12 HMAC secret rotated in place applies on reload and retires the old secret")
 
 
 def check_rate_limit(port, metrics_port):
@@ -304,6 +329,8 @@ def main():
         key1, key2 = Key(directory, "k1"), Key(directory, "k2")
         jwks_path = directory / "jwks.json"
         jwks_path.write_text(json.dumps({"keys": [key1.jwk()]}))
+        secret_path = directory / "hmac.secret"
+        write_secret(secret_path, "a" * 48)
         port, metrics_port = free_port(), free_port()
         upstreams = [
             {"id": "plain", "endpoints": endpoints(plain)},
@@ -311,13 +338,14 @@ def main():
              "circuitBreaker": {"failureThreshold": 3, "openDurationMs": 1000, "halfOpenMaxProbes": 1}},
             {"id": "balanced", "endpoints": endpoints(a, b), "loadBalancing": "leastActiveRequests"},
         ]
-        config = build_config(port, jwks_path, upstreams)
+        config = build_config(port, jwks_path, secret_path, upstreams)
         config_path = directory / "gateway.json"
         write_config(config_path, config)
         log_path = directory / "gateway.log"
         with gateway(binary, config_path, port, metrics_port, log_path) as process:
             token = key1.token()
             check_jwt(port, metrics_port, key1, key2, process, jwks_path, config_path, config)
+            check_hmac_rotation(port, process, secret_path, "a" * 48, "b" * 48)
             check_rate_limit(port, metrics_port)
             check_pre_auth_and_claim_key(port, metrics_port, key2)
             check_breaker(port, metrics_port, flaky)

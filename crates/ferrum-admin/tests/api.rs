@@ -644,6 +644,54 @@ async fn file_audit_sink_writes_json_lines() {
     assert_eq!(sink.dropped(), 0);
 }
 
+// The process runs with the `admin` section of the file, so a recovered revision (and its
+// history, for rollback) describes that one and everything else stays as committed.
+#[test]
+fn fr14_recovered_state_takes_the_admin_section_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let with_admin = |prefix: &str, token: &str| {
+        let mut config = parse(prefix);
+        let file = token_file(dir.path(), token, TOKEN, 0o600);
+        config.admin = Some(admin_cfg(
+            serde_json::json!({"bind": "127.0.0.1:9901"}),
+            &file,
+        ));
+        config
+    };
+    let open = |initial: Config| {
+        ConfigService::open(
+            initial,
+            5,
+            Some(StateStore::open(&state).unwrap()),
+            Arc::new(NoopApplier),
+        )
+        .unwrap()
+    };
+    let first = open(with_admin("/one", "old.token"));
+    first.apply(1, with_admin("/two", "old.token")).unwrap();
+    drop(first);
+    // The old token is gone after the rotation; recovery must not need it.
+    std::fs::remove_file(dir.path().join("old.token")).unwrap();
+
+    let running = with_admin("/from-file", "new.token");
+    let service = open(running.clone());
+    let current = service.current();
+    assert_eq!(current.revision, 2);
+    assert_eq!(current.config.admin, running.admin);
+    assert_eq!(
+        current.config.routes[0].path_prefix.as_deref(),
+        Some("/two")
+    );
+    service.rollback(2, 1).unwrap();
+    let rolled_back = service.current();
+    assert_eq!(rolled_back.config.admin, running.admin);
+    assert_eq!(
+        rolled_back.config.routes[0].path_prefix.as_deref(),
+        Some("/one")
+    );
+}
+
 // TDD section 8: persist before publish; recover the committed revision after a crash.
 #[tokio::test]
 async fn persistence_recovers_last_known_good_after_restart() {
