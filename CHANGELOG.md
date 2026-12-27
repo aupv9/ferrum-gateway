@@ -32,6 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Security:** a reload or admin API write that changes, adds or removes the `admin` section is refused (`422` on the API), as documented. It was reported as applied while the running admin server kept accepting the old token and identities. Clients that `PUT` a configuration without the `admin` section must now include it unchanged; `GET /v1/config` returns it.
 - After a restart, the `admin` section of the configuration file replaces the one in the persisted state and its history, so `GET /v1/config` shows the section in use and writes and rollbacks keep working after it was changed.
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
+- A circuit breaker decides a half-open trial when the response headers arrive. One long-lived response (WebSocket, event stream, gRPC stream) used to hold the trial slot, and every other request got `503` until it ended.
+- Slow uploads no longer open the circuit of a healthy backend: a `504` or `413` the gateway makes itself is neutral, and so is a read timeout while the client is still sending. An elapsed `backendTimeoutMs` after the response headers now counts as a failure; it counted as a success.
+- `backendTimeoutMs` no longer cuts an open WebSocket. For a WebSocket handshake it now bounds the connect only; `timeoutMs` bounds the wait for the `101`.
+- A retry goes to an endpoint the request has not tried yet. With unequal weights or `leastActiveRequests` it could return to the one that had just failed.
+- Answers the gateway makes itself (redirects, `401`, `403`, `429`, `5xx`) carry the route's CORS headers. Without them a browser hides the status from the page.
+- `policy_reject_total` reports the documented reasons. Every JWT refusal except `expired`, `not_yet_valid` and `missing_claim` was counted as `other`; alerts that match `other` need an update.
+- A request mirrored from an HTTP/2 upstream to an HTTP/1 one is sent as `HTTP/1.1`. Its request line said `HTTP/2`.
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
 
 ### Known limitations

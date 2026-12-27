@@ -75,7 +75,7 @@ When a `healthCheck` is configured, failed attempts to open a connection to an e
 
 ## Retries
 
-The gateway can retry a failed attempt against another endpoint. Retries are conservative by design: they never replay a request that might have side effects.
+The gateway can retry a failed attempt. The retry goes to an endpoint this request has not tried yet, and to the same one again only when no other is available. Retries are conservative by design: they never replay a request that might have side effects.
 
 ### What is retried
 
@@ -96,7 +96,7 @@ A route without a `retry` block still retries once with a 10% budget. Set `retry
 | Key | Default | Meaning |
 |---|---|---|
 | `maxExtraAttempts` | 1 | Retries after the first attempt. `0` disables retries. Up to 1, or up to 3 when `codes` is set. |
-| `budgetPercent` | 20 | Caps retries as a percentage of requests, 1 to 100. |
+| `budgetPercent` | 20 | Caps retries as a percentage of the retries the route allows, 1 to 100. |
 | `minRetriesPerSecond` | 0 | Optional floor, 0 to 100, so a quiet route can still retry. |
 | `codes` | none | Upstream status codes (400 to 599, at most 32) that trigger a retry. |
 | `backoffMs` | none | Base delay before a retry, 1 to 5000. It doubles per retry and is jittered down by up to a quarter. |
@@ -105,7 +105,7 @@ A route without a `retry` block still retries once with a 10% budget. Set `retry
 
 ### The retry budget
 
-Retries can multiply load on a struggling backend. The budget prevents that. It is kept per upstream: every first attempt earns `budgetPercent` percent of a retry, a retry costs one whole retry, and at most 10 retries are banked. With one extra attempt and `budgetPercent: 20`, retries are at most about 20% of requests, even during a total outage. `minRetriesPerSecond` adds a small separate allowance so a low-traffic route can still retry. A retry whose backoff would not fit before the route deadline is refused without spending budget.
+Retries can multiply load on a struggling backend. The budget prevents that. It is kept per upstream: every first attempt earns `budgetPercent` percent of the retries the route allows (`maxExtraAttempts`), a retry costs one whole retry, and at most 10 retries are banked. With one extra attempt and `budgetPercent: 20`, retries are at most about 20% of requests, even during a total outage. `minRetriesPerSecond` adds a small separate allowance so a low-traffic route can still retry. A retry whose backoff would not fit before the route deadline is refused without spending budget.
 
 Every decision is counted in `retry_budget_total{result="allowed|exhausted"}`. Connect failures against an endpoint are counted in `upstream_connect_failures_total{kind}` even when the retry hides them from clients. See [Observability](observability.md#useful-queries).
 
@@ -124,12 +124,14 @@ States:
 ```text
 closed --(failureThreshold consecutive failures)--> open
 open --(openDurationMs elapsed)--> half-open
-half-open --(trial request succeeds)--> closed
+half-open --(trial request answered below 500)--> closed
 half-open --(trial request fails)--> open (timer restarts)
 ```
 
+A trial is decided when the response headers arrive (for a WebSocket, the `101`), so a long-lived stream does not keep other requests waiting. The circuit then closes on probation: until one request has completed successfully, a single failure opens it again.
+
 - A **failure** is an upstream error (connection failure, reset, upstream timeout) or a `5xx` response. A `4xx` is a success for the breaker, and a success resets the failure streak.
-- Errors the gateway generates itself (route deadline `504`, internal faults) and clients that disconnect are neutral.
+- Errors the gateway generates itself (route deadline `504`, body over the limit `413`, internal faults) and clients that disconnect are neutral. So is a backend that stays silent while the client is still sending the request body. An elapsed `backendTimeoutMs` is a failure.
 - While an endpoint's circuit is open, the gateway skips it. If every endpoint of the upstream is open (or unhealthy), the request gets `503`.
 - The gauge `circuit_breaker_state{upstream}` reports the worst state among the upstream's endpoints: 0 closed, 1 half-open, 2 open.
 
@@ -147,7 +149,7 @@ A breaker complements health checks: probes catch an endpoint that is down, and 
 
 `tests/integration/stream_smoke.py` pins `timeoutMs: 0`: a Server-Sent Events stream outlives the 30 s default, a route without `timeoutMs` is still cut at 30 s, and an explicit `timeoutMs` is still enforced.
 
-For WebSocket routes, `timeoutMs` bounds the handshake and each idle gap afterward. See [WebSocket and gRPC](websocket-grpc.md). Connection-level budgets (header arrival, keep-alive, TLS handshake) are environment variables, see [Reload, drain and lifecycle](lifecycle.md#runtime-budgets).
+For WebSocket routes, `timeoutMs` bounds the handshake and each idle gap afterward. `backendTimeoutMs` then limits only the time to connect (still at most 5 s), and the response of a backend that declines the upgrade. See [WebSocket and gRPC](websocket-grpc.md). Connection-level budgets (header arrival, keep-alive, TLS handshake) are environment variables, see [Reload, drain and lifecycle](lifecycle.md#runtime-budgets).
 
 ## Limits that protect the gateway
 

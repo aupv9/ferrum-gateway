@@ -89,8 +89,10 @@ def main(binary):
                 assert live.seen.count("POST") == ok, "a POST was replayed"
             print("PASS POST is never replayed after a connect error")
 
-            tight = [call(port, "GET", "/tight/x") for _ in range(20)]
-            assert tight.count(502) >= 5, tight
+            # About half of the first attempts hit the refused endpoint; at most 10 banked retries
+            # (earned by the calls above) can hide that.
+            tight = [call(port, "GET", "/tight/x") for _ in range(60)]
+            assert tight.count(502) >= 15, tight
             print("PASS route.retry.budgetPercent bounds retries")
 
             # FR-08 floor: with the same 1% budget, `minRetriesPerSecond` lets a low-traffic route

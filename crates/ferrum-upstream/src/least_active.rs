@@ -120,12 +120,17 @@ impl LeastActivePool {
 
     /// Select an endpoint; the returned lease counts as one active request until dropped.
     pub fn select(&self) -> Result<Lease, SelectError> {
+        self.select_excluding(&[])
+    }
+
+    /// Same, without the endpoints listed in `excluded` (those a request has already tried).
+    pub fn select_excluding(&self, excluded: &[SocketAddr]) -> Result<Lease, SelectError> {
         let mut state = self.lock();
         let n = state.slots.len();
         let cursor = state.cursor;
         let mut candidates: Vec<usize> = (0..n)
             .map(|k| (cursor + k) % n.max(1))
-            .filter(|&i| state.slots[i].healthy)
+            .filter(|&i| state.slots[i].healthy && !excluded.contains(&state.slots[i].address))
             .collect();
         if candidates.is_empty() {
             return Err(SelectError::NoHealthyEndpoint);
@@ -179,6 +184,13 @@ pub struct Lease {
 impl Lease {
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// See [`BreakerPermit::answered`].
+    pub fn answered(&mut self, healthy: bool) {
+        if let Some(p) = &mut self.permit {
+            p.answered(healthy);
+        }
     }
 
     pub fn success(self) {

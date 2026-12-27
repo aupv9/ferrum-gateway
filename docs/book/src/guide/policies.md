@@ -75,7 +75,7 @@ upstreams:
 | `jwks` | none | Public keys: `file` and/or `url` (https only). Required for asymmetric algorithms. |
 | `hmacSecretFile` | none | Shared secret for `HS*` algorithms. |
 | `clockSkewSecs` | 60 | Tolerance for `exp` and `nbf`, at most 300. |
-| `requiredClaims` | none | Claims that must be present (up to 64 names). |
+| `requiredClaims` | none | Claims that must be present (up to 16 names). |
 | `tokenSource` | `authorization` / `Bearer` | `header` and `prefix` the token is read from. An empty `prefix` means the whole header value is the token. |
 | `preAuthRateLimit` | none | Per-client-IP limit evaluated before signature verification. |
 
@@ -234,7 +234,7 @@ routes:
 
 > **Warning:** `allowOrigins: ['*']` together with `allowCredentials: true` reflects every request `Origin` with credentials allowed. Prefer explicit origins. In multi-tenant mode this combination is refused for tenant routes.
 
-A preflight is an `OPTIONS` request with `Origin` and `Access-Control-Request-Method`. The gateway answers it itself, before route authentication and the route rate limit, and it never reaches the backend. Other requests with an `Origin` get the CORS response headers added and `Vary: Origin`.
+A preflight is an `OPTIONS` request with `Origin` and `Access-Control-Request-Method`. The gateway answers it itself, before route authentication and the route rate limit, and it never reaches the backend. Other requests with an `Origin` get the CORS response headers added and `Vary: Origin`, also on answers the gateway makes itself (redirects, `401`, `403`, `429` and `5xx`), so a page can read the status. To let it read `Retry-After` or `WWW-Authenticate` as well, list them in `exposeHeaders`.
 
 ## Next steps
 

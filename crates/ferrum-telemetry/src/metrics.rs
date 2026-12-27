@@ -122,14 +122,6 @@ impl PolicyRejectReason {
     pub fn as_str(self) -> &'static str {
         POLICY_REASONS[self as usize].1
     }
-
-    /// Map an arbitrary string onto the fixed set; unknown values become `Other`.
-    pub fn from_label(label: &str) -> Self {
-        POLICY_REASONS
-            .iter()
-            .find(|(_, name)| *name == label)
-            .map_or(Self::Other, |(reason, _)| *reason)
-    }
 }
 
 /// Why a tenant-attributed request was rejected by a tenant budget (label `reason`).
@@ -1629,7 +1621,7 @@ mod tests {
     fn v02_metrics_are_bounded_and_rendered() {
         let metrics = Metrics::new(1);
         metrics.record_policy_reject(PolicyRejectReason::Expired);
-        metrics.record_policy_reject(PolicyRejectReason::from_label("attacker-chosen"));
+        metrics.record_policy_reject(PolicyRejectReason::Other);
         metrics.record_rate_limited(Some("orders"));
         metrics.record_rate_limited(Some("orders"));
         metrics.record_rate_limited(Some("bad?label"));

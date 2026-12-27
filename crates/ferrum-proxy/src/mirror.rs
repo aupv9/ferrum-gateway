@@ -19,7 +19,7 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
-use ferrum_model::RouteMirror;
+use ferrum_model::{RouteMirror, UpstreamProtocol};
 use ferrum_telemetry::{Metrics, MirrorOutcome};
 use pingora::{
     Error, Result, connectors::http::Connector, http::RequestHeader, upstreams::peer::HttpPeer,
@@ -237,7 +237,8 @@ impl MirrorHub {
                 },
                 None => None,
             };
-            let Ok(request) = mirror_header(&header, body.len()) else {
+            let protocol = target.pool.settings.protocol;
+            let Ok(request) = mirror_header(&header, body.len(), protocol) else {
                 self.drop_copy(&target, MirrorOutcome::DropOther);
                 continue;
             };
@@ -336,8 +337,17 @@ impl MirrorHub {
 
 /// The request a mirror receives: the primary's method, target and headers (after route
 /// modifiers), without hop-by-hop headers and with framing recomputed for the copied body.
-fn mirror_header(source: &RequestHeader, body_len: usize) -> Result<RequestHeader> {
+fn mirror_header(
+    source: &RequestHeader,
+    body_len: usize,
+    protocol: UpstreamProtocol,
+) -> Result<RequestHeader> {
     let mut request = source.clone();
+    // The copy carries the version of the primary's connection, not of the mirror's.
+    request.set_version(match protocol {
+        UpstreamProtocol::Http1 => http::Version::HTTP_11,
+        UpstreamProtocol::Http2 => http::Version::HTTP_2,
+    });
     for name in STRIPPED {
         request.remove_header(name);
     }
@@ -437,7 +447,7 @@ mod tests {
             .unwrap();
         source.insert_header("content-length", "999").unwrap();
         source.insert_header("x-keep", "1").unwrap();
-        let out = mirror_header(&source, 5).unwrap();
+        let out = mirror_header(&source, 5, UpstreamProtocol::Http1).unwrap();
         assert_eq!(out.method.as_str(), "POST");
         assert_eq!(
             out.uri.path_and_query().unwrap().as_str(),
@@ -448,7 +458,13 @@ mod tests {
         assert_eq!(out.headers.get("content-length").unwrap(), "5");
         assert!(out.headers.get("connection").is_none());
         assert!(out.headers.get("transfer-encoding").is_none());
-        let empty = mirror_header(&source, 0).unwrap();
+        let empty = mirror_header(&source, 0, UpstreamProtocol::Http1).unwrap();
         assert!(empty.headers.get("content-length").is_none());
+        // An HTTP/1 mirror of an HTTP/2 primary gets an HTTP/1.1 request line, and vice versa.
+        source.set_version(http::Version::HTTP_2);
+        let out = mirror_header(&source, 0, UpstreamProtocol::Http1).unwrap();
+        assert_eq!(out.version, http::Version::HTTP_11);
+        let out = mirror_header(&out, 0, UpstreamProtocol::Http2).unwrap();
+        assert_eq!(out.version, http::Version::HTTP_2);
     }
 }
