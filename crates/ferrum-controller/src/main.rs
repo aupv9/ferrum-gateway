@@ -229,6 +229,7 @@ async fn run(cfg: Config) -> Result<(), String> {
         opts,
         Settings {
             image: cfg.data_plane_image.clone(),
+            image_pull_secrets: cfg.data_plane_image_pull_secrets.clone(),
             replicas: cfg.default_replicas,
             service_type: cfg.service_type.clone(),
             data_plane_resources: cfg.data_plane_resources.clone(),

@@ -32,13 +32,29 @@ docker build --file deploy/docker/Dockerfile \
 
 Then make the image available to the cluster:
 
-- **Registry.** Tag and push it, then set `image.repository` and `image.tag` (and `imagePullSecrets` if the registry needs credentials).
+- **Registry.** Tag and push it, then set `image.repository` and `image.tag`. For a registry that needs credentials, see [Private registry](#private-registry).
 - **k3d.** `k3d image import ferrum-gateway:dev --cluster <name> --mode direct`. This imports the image into every node of the cluster, which matters because data-plane pods can be scheduled on any node. Use `imagePullPolicy: Never` (`--set image.pullPolicy=Never`) so nodes never try to pull.
 - **kind.** `kind load docker-image ferrum-gateway:dev`.
 
 > **Warning:** If the image is missing on a node, pods scheduled there stay in `ImagePullBackOff` or `ErrImageNeverPull`. See [Troubleshooting](troubleshooting.md#a-pod-is-in-imagepullbackoff).
 
 The chart passes the same image to provisioned data planes unless you set `dataPlane.image`.
+
+### Private registry
+
+Data-plane pods run in the namespace of their Gateway, and Kubernetes reads a pull Secret only from the pod's own namespace. Create the Secret in the release namespace **and in the namespace of every Gateway**, under the same name:
+
+```sh
+for ns in ferrum-system edge; do
+  kubectl -n "$ns" create secret docker-registry regcred \
+    --docker-server=registry.example.com --docker-username=<user> --docker-password=<token>
+done
+helm upgrade --install ferrum deploy/helm/ferrum-gateway -n ferrum-system \
+  --set image.repository=registry.example.com/ferrum-gateway --set image.tag=<tag> \
+  --set 'imagePullSecrets[0].name=regcred'
+```
+
+The controller passes the names on to the data-plane pods and never copies the Secret. Set `dataPlane.imagePullSecrets` when the data planes need other names, or `[]` for none.
 
 ## Install
 
@@ -122,7 +138,7 @@ helm upgrade ferrum deploy/helm/ferrum-gateway -n ferrum-system \
 
 Helm does not touch the CRDs on upgrade. When a new chart pins a newer Gateway API version, apply the new CRDs yourself (`kubectl apply --server-side -f <manifest>`).
 
-Changing `dataPlane.resources`, `dataPlane.replicas` or `dataPlane.image` makes the controller roll every managed data-plane Deployment. Plan for that when you change them.
+Changing `dataPlane.resources`, `dataPlane.replicas`, `dataPlane.image` or the pull secrets makes the controller roll every managed data-plane Deployment. Plan for that when you change them.
 
 ## Uninstall
 
@@ -141,7 +157,8 @@ The full list, with defaults, is in [Controller flags and Helm values](../refere
 
 | Value | Default | Use |
 |---|---|---|
-| `image.repository`, `image.tag`, `image.pullPolicy` | `ferrum-gateway`, `dev`, `IfNotPresent` | The image for the controller and, by default, the data planes. |
+| `image.repository`, `image.tag`, `image.pullPolicy` | `ghcr.io/aupv9/ferrum-gateway`, empty (`v<appVersion>`), `IfNotPresent` | The image for the controller and, by default, the data planes. |
+| `imagePullSecrets`, `dataPlane.imagePullSecrets` | `[]`, same as `imagePullSecrets` | Pull secrets of a [private registry](#private-registry). |
 | `dataPlane.image` | empty (same as `image`) | A different data-plane image. |
 | `dataPlane.replicas` | `2` | Replicas of every provisioned data-plane Deployment. |
 | `dataPlane.resources` | requests `25m` / `96Mi`, no limit | Data-plane container resources. Validated at controller start. |

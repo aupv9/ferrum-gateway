@@ -11,7 +11,7 @@ Ferrum targets Gateway API **v1.7.0**, standard channel. The official conformanc
 | `GATEWAY-HTTP` | 40 passed, 0 failed, 0 skipped | 33 passed, 0 failed, 0 skipped |
 | `GATEWAY-GRPC` | 17 passed, 0 failed, 0 skipped | 2 passed, 0 failed, 0 skipped |
 
-The suite summary reads "Core tests succeeded. Extended tests succeeded." for both profiles. The newest committed report is [`ferrum-20261207-220038.yaml`](https://github.com/aupv9/ferrum-gateway/blob/main/tests/conformance/reports/v1.7.0/ferrum-20261207-220038.yaml). Earlier reports are in [`tests/conformance/reports/v1.7.0/`](https://github.com/aupv9/ferrum-gateway/tree/main/tests/conformance/reports/v1.7.0). Four provisional tests also passed: `GatewayPreserveForeignConditions`, `HTTPRoutePreserveForeignStatus`, `HTTPRouteRetryWithBackendTimeout` and `HTTPRouteRetryWithRequestTimeout`.
+The suite summary reads "Core tests succeeded. Extended tests succeeded." for both profiles. The newest committed report is [`ferrum-20261220-183623.yaml`](https://github.com/aupv9/ferrum-gateway/blob/main/tests/conformance/reports/v1.7.0/ferrum-20261220-183623.yaml). Earlier reports are in [`tests/conformance/reports/v1.7.0/`](https://github.com/aupv9/ferrum-gateway/tree/main/tests/conformance/reports/v1.7.0). Four provisional tests also passed: `GatewayPreserveForeignConditions`, `HTTPRoutePreserveForeignStatus`, `HTTPRouteRetryWithBackendTimeout` and `HTTPRouteRetryWithRequestTimeout`.
 
 How the results were produced:
 

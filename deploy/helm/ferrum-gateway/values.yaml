@@ -4,6 +4,8 @@ image:
   repository: ghcr.io/aupv9/ferrum-gateway
   tag: ""
   pullPolicy: IfNotPresent
+# Pull secrets ([{name: regcred}]) of the controller, in the release namespace. The data-plane pods get the same names;
+# they run in the namespace of their Gateway, so create the Secret there as well.
 imagePullSecrets: []
 
 replicaCount: 2            # controller replicas; one is leader, all serve /readyz
@@ -65,6 +67,9 @@ controller:
 dataPlane:
   # Image of provisioned per-Gateway data planes. Empty = same as `image`.
   image: ""
+  # Pull secrets of the data-plane pods, by name in the namespace of each Gateway (--data-plane-image-pull-secrets).
+  # null = same names as `imagePullSecrets`; [] = none. A change rolls every managed data-plane Deployment.
+  imagePullSecrets: null
   replicas: 2              # --default-replicas; conformance values set 1
   # Resources of the provisioned data-plane container (--data-plane-resources, validated by the controller at start;
   # an invalid value makes the controller exit). Changing it rolls every managed data-plane Deployment.

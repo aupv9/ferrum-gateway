@@ -16,6 +16,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- define "ferrum.image" -}}{{ printf "%s:%s" .Values.image.repository (default (printf "v%s" .Chart.AppVersion) .Values.image.tag) }}{{- end -}}
 {{- define "ferrum.dataPlaneImage" -}}{{ default (include "ferrum.image" .) .Values.dataPlane.image }}{{- end -}}
+{{- /* Comma separated names. `dataPlane.imagePullSecrets` unset (null) means the ones of the controller. */ -}}
+{{- define "ferrum.dataPlaneImagePullSecrets" -}}
+{{- $s := .Values.dataPlane.imagePullSecrets -}}
+{{- if kindIs "invalid" $s -}}{{- $s = .Values.imagePullSecrets -}}{{- end -}}
+{{- $names := list -}}
+{{- range $s -}}{{- $names = append $names .name -}}{{- end -}}
+{{- join "," $names -}}
+{{- end -}}
 {{- /*
 FR-19: the DistributedRateLimitPolicy document (ratelimit.yaml). The values map is passed through as is (the controller
 rejects unknown fields and exits 1), with apiVersion and kind added when absent. Tenant budgets need tenancy.

@@ -20,6 +20,8 @@ pub struct Spec<'a> {
     pub gw: &'a ObjectKey,
     pub gw_uid: &'a str,
     pub image: &'a str,
+    /// Pull Secrets in the namespace of the Gateway; empty leaves the field out.
+    pub image_pull_secrets: &'a [String],
     pub replicas: i32,
     pub service_type: &'a str,
     pub listener_hash: &'a str,
@@ -316,7 +318,7 @@ pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
         }));
         security_context["fsGroup"] = json!(RATELIMIT_FS_GROUP);
     }
-    let deployment = json!({
+    let mut deployment = json!({
         "apiVersion": "apps/v1", "kind": "Deployment",
         "metadata": meta(spec, &names.deployment),
         "spec": {
@@ -369,6 +371,12 @@ pub fn build_with_resources(spec: &Spec<'_>, resources: &Value) -> Objects {
         },
     });
 
+    if !spec.image_pull_secrets.is_empty() {
+        let names = spec.image_pull_secrets.iter();
+        deployment["spec"]["template"]["spec"]["imagePullSecrets"] =
+            names.map(|name| json!({"name": name})).collect();
+    }
+
     let pdb = (spec.replicas >= 2).then(|| {
         json!({
             "apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
@@ -403,6 +411,7 @@ pub fn config_secret(
         gw,
         gw_uid,
         image: "",
+        image_pull_secrets: &[],
         replicas: 0,
         service_type: "",
         listener_hash: "",
@@ -466,6 +475,7 @@ mod tests {
             gw: &g,
             gw_uid: "uid-1",
             image: "ferrum:test",
+            image_pull_secrets: &[],
             replicas,
             service_type: "ClusterIP",
             listener_hash: lh,
@@ -614,6 +624,7 @@ mod tests {
             gw: &g,
             gw_uid: "uid-1",
             image: "ferrum:test",
+            image_pull_secrets: &[],
             replicas: 1,
             service_type: "ClusterIP",
             listener_hash: "h",
@@ -668,6 +679,7 @@ mod tests {
             gw: &g,
             gw_uid: "uid-1",
             image: "ferrum:test",
+            image_pull_secrets: &[],
             replicas: 2,
             service_type: "ClusterIP",
             listener_hash: "h1",
@@ -781,6 +793,7 @@ mod tests {
             gw: &g,
             gw_uid: "uid-1",
             image: "ferrum:test",
+            image_pull_secrets: &[],
             replicas: 2,
             service_type: "ClusterIP",
             listener_hash: "h1",

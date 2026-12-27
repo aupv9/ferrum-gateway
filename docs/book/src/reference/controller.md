@@ -14,6 +14,7 @@ Usage: `ferrum-controller [flags]`. A flag wins over its environment variable. A
 | `--leader-election <bool>` | `FERRUM_LEADER_ELECTION` | `true` | Lease leader election. Accepts `true`, `1`, `yes`, `on`, `false`, `0`, `no`, `off`. A bare `--leader-election` means `true`. |
 | `--lease-name <name>` | `FERRUM_LEASE_NAME` | `ferrum-controller-leader` | Name of the Lease. |
 | `--data-plane-image <image>` | `FERRUM_DATA_PLANE_IMAGE` | none, **required** | Image of provisioned data planes. Must contain the `ferrum` binary built with the `kubernetes` feature. |
+| `--data-plane-image-pull-secrets <list>` | `FERRUM_DATA_PLANE_IMAGE_PULL_SECRETS` | none | Comma-separated names of image pull Secrets for provisioned data-plane pods. The kubelet looks them up in the namespace of the Gateway; the controller does not copy them. |
 | `--default-replicas <n>` | `FERRUM_DEFAULT_REPLICAS` | `2` | Data-plane replicas per Gateway, 1 to 100. |
 | `--data-plane-resources <json>` | `FERRUM_DATA_PLANE_RESOURCES` | requests `cpu: 25m`, `memory: 96Mi`, no limit | JSON object with `requests` and `limits` maps. Only `cpu`, `memory` and `ephemeral-storage`, positive string quantities, limit not below request. Invalid input is a usage error. |
 | `--service-type <type>` | `FERRUM_SERVICE_TYPE` | `ClusterIP` | Service type of provisioned data planes: `ClusterIP`, `NodePort` or `LoadBalancer`. |
@@ -68,10 +69,10 @@ Defaults come from `deploy/helm/ferrum-gateway/values.yaml`. Set values with `--
 
 | Value | Default | Description |
 |---|---|---|
-| `image.repository` | `ferrum-gateway` | Image repository. One image holds `ferrum` and `ferrum-controller`. |
-| `image.tag` | `dev` | Image tag. |
+| `image.repository` | `ghcr.io/aupv9/ferrum-gateway` | Image repository. One image holds `ferrum` and `ferrum-controller`. |
+| `image.tag` | empty | Image tag. Empty means `v<appVersion>`, the image released with the chart. |
 | `image.pullPolicy` | `IfNotPresent` | Pull policy of the controller. The conformance values use `Never`. |
-| `imagePullSecrets` | `[]` | Pull secrets of the controller Deployment. |
+| `imagePullSecrets` | `[]` | Pull secrets of the controller Deployment, for example `[{name: regcred}]`. The data-plane pods use the same names unless `dataPlane.imagePullSecrets` is set. |
 | `nameOverride` | `""` | Chart name override. |
 | `fullnameOverride` | `ferrum-controller` | Name of the controller objects. |
 
@@ -88,13 +89,14 @@ Defaults come from `deploy/helm/ferrum-gateway/values.yaml`. Set values with `--
 | `controller.resources` | requests `50m` CPU, `256Mi` memory; limit `512Mi` memory | Controller container resources. Sized from measurements at the 10,000-route cap with the jemalloc build (see the comment in `values.yaml`). Raise the limit to `1Gi` if you use a glibc-allocator build. |
 | `controller.extraArgs` | `[]` | Extra controller arguments, for example `--service-type=LoadBalancer`, `--log-format=json`. |
 
-The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--leader-election`, `--lease-name`, `--data-plane-image`, `--default-replicas`, `--metrics-addr=0.0.0.0:8081`, `--debounce-ms` and `--supported-features`. It adds `--data-plane-resources` when `dataPlane.resources` is set, `--tenancy-configmap` when `tenancy.enabled` is true, `--rate-limit-policy` when `distributedRateLimit.enabled` is true, and `--jwt-policy` when `jwt.enabled` is true.
+The chart always passes `--controller-name`, `--class-name`, `--namespace`, `--leader-election`, `--lease-name`, `--data-plane-image`, `--default-replicas`, `--metrics-addr=0.0.0.0:8081`, `--debounce-ms` and `--supported-features`. It adds `--data-plane-image-pull-secrets` when pull secrets are set, `--data-plane-resources` when `dataPlane.resources` is set, `--tenancy-configmap` when `tenancy.enabled` is true, `--rate-limit-policy` when `distributedRateLimit.enabled` is true, and `--jwt-policy` when `jwt.enabled` is true.
 
 ### Data plane
 
 | Value | Default | Description |
 |---|---|---|
 | `dataPlane.image` | `""` (same as `image`) | Image of provisioned data planes. |
+| `dataPlane.imagePullSecrets` | `null` (same as `imagePullSecrets`) | `--data-plane-image-pull-secrets`. The Secret must exist in the namespace of every Gateway. `[]` means none. A change rolls every managed data-plane Deployment. |
 | `dataPlane.replicas` | `2` | `--default-replicas`. The conformance values set `1`. |
 | `dataPlane.resources` | `requests: {cpu: 25m, memory: 96Mi}` | `--data-plane-resources`, rendered as JSON. A change rolls every managed data-plane Deployment. Helm merges maps, so remove one default key with `--set dataPlane.resources.requests.cpu=null`. Set `dataPlane.resources=null` to omit the flag and use the controller's built-in default. |
 | `dataPlane.ackPolicy.enabled` | `false` | Create a `ValidatingAdmissionPolicy` and binding that lets a data-plane pod write only its own ACK key. Needs Kubernetes 1.30 or newer. |

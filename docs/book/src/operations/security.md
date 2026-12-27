@@ -22,7 +22,7 @@ Ferrum is pre-1.0 and has had no independent security audit. The project reviewe
 - **Config handling.** Config files are size-capped (1 MiB), unknown fields are rejected, and TLS material is read once through a size-capped reader and then used from memory, never reopened.
 - **Request isolation across reloads.** A request keeps the immutable snapshot it started with; a failed validation never publishes a candidate.
 
-The security regression suite (`tests/security/security_suite.py`) drives the real binary with hostile traffic for these cases and runs in CI.
+The security regression suite (`tests/security/security_suite.py`) drives the real binary with hostile traffic for these cases and runs in CI, as does the multi-tenant one (`tests/security/tenant_security_suite.py`).
 
 ## Limits and slowloris budgets
 
@@ -54,8 +54,8 @@ Counters `header_timeouts_total`, `tls_handshake_failures_total`, `connections_r
 
 - Use certificates from a CA you control or trust, and keep key files `chmod 600` and unencrypted (the gateway cannot prompt).
 - Use `strictSni: true` when every client sends SNI and you do not want a default certificate served to unknown names.
-- TLS session tickets are keyed per listener at start and not rotated with certificates; restart to invalidate tickets after a key compromise.
-- A rollback re-applies the current certificate files, not the old bytes.
+- Sessions and tickets issued before a certificate change are not resumed afterwards: those clients do a full handshake with the new certificate.
+- A rollback restores the certificate bytes that were validated for the target revision, as long as they have not expired, not what the files hold now. After a key compromise, do not roll back to a revision that served the compromised key.
 
 ## Admin API
 

@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Private registries on Kubernetes:** `imagePullSecrets` now reach the data-plane pods, through the new controller flag `--data-plane-image-pull-secrets`. They were set on the controller only, so every Gateway stayed in `ImagePullBackOff`. The Secret must exist in the namespace of each Gateway; `dataPlane.imagePullSecrets` overrides the names. An installation that sets `imagePullSecrets` rolls its data planes once on upgrade.
 - An HTTPRoute and a GRPCRoute with the same Service port no longer share one upstream protocol. The older route decided it for both, so an HTTP/1.1 server answered `502` on the HTTPRoute, or gRPC calls went out over HTTP/1.1. The upstream of a GRPCRoute backend without `appProtocol: kubernetes.io/h2c` is now named `<namespace>/<service>:<port>-h2c`: adjust dashboards that select it by the `upstream` label, and tenants' `maxUpstreams` and `maxEndpoints` if a Service is shared this way.
 - One bad object no longer stops all changes to a Kubernetes Gateway:
   - A TLS Secret the data plane cannot serve (broken PEM, wrong or encrypted key, weak key) refuses its listener with `InvalidCertificateRef`. Two certificates with a common DNS name on one port work: the name goes to the listener with that `hostname`, else to the first one.

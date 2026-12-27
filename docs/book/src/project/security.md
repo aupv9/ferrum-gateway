@@ -10,7 +10,7 @@ A maintainer acknowledges the report, agrees on a severity with you, prepares a 
 
 ## Supported versions
 
-No release has been tagged yet; fixes land on `main`.
+Fixes land on `main` and are published in the next release. Before 1.0 only the newest release line (0.1.x) is supported.
 
 ## Related
 

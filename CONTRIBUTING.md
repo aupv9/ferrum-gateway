@@ -42,13 +42,16 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 
 cargo build --workspace --all-features --locked
-for t in standalone health failure lifecycle policy retry admin admin_hardening otel tls_sni v03_routes \
+for t in standalone health failure lifecycle policy retry stream admin admin_hardening otel tls_sni v03_routes \
          tenant_isolation tenant_ssrf tenant_listener connect_failure_metric; do
   python3 -B tests/integration/${t}_smoke.py target/debug/ferrum || break
 done
 python3 -B tests/security/security_suite.py target/debug/ferrum
 python3 -B tests/security/tenant_security_suite.py target/debug/ferrum
 python3 -B tests/pilot/tenant_pilot.py target/debug/ferrum
+for t in tests/integration/helm_*.py; do   # need helm and PyYAML, skipped without them
+  FERRUM_CONTROLLER=target/debug/ferrum-controller python3 -B "$t" || break
+done
 ```
 
 Dependency changes must also pass `cargo deny --all-features check` (policy in [`deny.toml`](deny.toml), rationale in [`docs/dependencies.md`](docs/dependencies.md)). Changes to the Kubernetes controller or chart should be checked against a local cluster with the smoke suite (`tests/k8s/run.sh`) and the Gateway API conformance suite (`tests/conformance/`); see [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) for how these are run. A native Linux run is available on macOS through `tests/linux/run.sh gate arm64`.

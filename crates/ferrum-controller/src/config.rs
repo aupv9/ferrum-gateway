@@ -21,6 +21,10 @@ Flags (environment variable in brackets):
   --leader-election <bool>      Lease leader election [FERRUM_LEADER_ELECTION] (default true)
   --lease-name <name>           Lease name [FERRUM_LEASE_NAME] (default ferrum-controller-leader)
   --data-plane-image <image>    Image of provisioned data planes [FERRUM_DATA_PLANE_IMAGE] (required)
+  --data-plane-image-pull-secrets <list>
+                                Comma separated Secret names for the image pulls of provisioned data planes
+                                [FERRUM_DATA_PLANE_IMAGE_PULL_SECRETS] (default none). Each must exist in the
+                                namespace of every Gateway; the controller does not copy it
   --default-replicas <n>        Data-plane replicas per Gateway [FERRUM_DEFAULT_REPLICAS] (default 2)
   --data-plane-resources <json> Data-plane container resources, JSON object with requests and limits maps
                                 [FERRUM_DATA_PLANE_RESOURCES] (default requests cpu 25m memory 96Mi, no limit)
@@ -47,6 +51,8 @@ pub struct Config {
     pub leader_election: bool,
     pub lease_name: String,
     pub data_plane_image: String,
+    /// Names of pull Secrets, looked up by the kubelet in the namespace of the Gateway.
+    pub data_plane_image_pull_secrets: Vec<String>,
     pub default_replicas: i32,
     /// Validated resources for the provisioned data-plane container; `None` = built-in default.
     pub data_plane_resources: Option<serde_json::Value>,
@@ -128,6 +134,29 @@ fn parse_bool(s: &str) -> Result<bool, String> {
     }
 }
 
+/// Comma separated Secret names (DNS subdomains), without duplicates.
+fn parse_secret_names(list: &str) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let valid = name.len() <= 253
+            && name.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            });
+        if !valid {
+            return Err(format!("{name:?} is not a Secret name"));
+        }
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 const VALUE_FLAGS: &[&str] = &[
     "controller-name",
     "class-name",
@@ -135,6 +164,7 @@ const VALUE_FLAGS: &[&str] = &[
     "leader-election",
     "lease-name",
     "data-plane-image",
+    "data-plane-image-pull-secrets",
     "default-replicas",
     "data-plane-resources",
     "service-type",
@@ -219,6 +249,14 @@ impl Config {
             .unwrap_or_else(|| "ferrum-controller-leader".into());
         let data_plane_image = get("data-plane-image", "FERRUM_DATA_PLANE_IMAGE")
             .ok_or_else(|| usage("--data-plane-image is required".into()))?;
+        let data_plane_image_pull_secrets = get(
+            "data-plane-image-pull-secrets",
+            "FERRUM_DATA_PLANE_IMAGE_PULL_SECRETS",
+        )
+        .map(|v| parse_secret_names(&v))
+        .transpose()
+        .map_err(|e| usage(format!("--data-plane-image-pull-secrets: {e}")))?
+        .unwrap_or_default();
         let default_replicas = match get("default-replicas", "FERRUM_DEFAULT_REPLICAS") {
             Some(v) => v
                 .parse::<i32>()
@@ -285,6 +323,7 @@ impl Config {
             leader_election,
             lease_name,
             data_plane_image,
+            data_plane_image_pull_secrets,
             default_replicas,
             data_plane_resources,
             service_type,
@@ -394,6 +433,31 @@ mod tests {
         // bare --leader-election means true
         let c = Config::parse(&args(&["--leader-election"]), &env).expect("parse");
         assert!(c.leader_election);
+    }
+
+    #[test]
+    fn fr16_image_pull_secrets_flag_is_a_list_of_secret_names() {
+        let parse = |v: &str| {
+            Config::parse(
+                &args(&[
+                    "--data-plane-image",
+                    "i",
+                    "--data-plane-image-pull-secrets",
+                    v,
+                ]),
+                &no_env,
+            )
+            .map(|c| c.data_plane_image_pull_secrets)
+        };
+        assert_eq!(
+            parse("regcred, ghcr.pull,regcred").expect("ok"),
+            ["regcred", "ghcr.pull"]
+        );
+        let none = Config::parse(&args(&["--data-plane-image", "i"]), &no_env).expect("ok");
+        assert!(none.data_plane_image_pull_secrets.is_empty());
+        for bad in ["Upper", "ns/name", "-x", "a..b", "a b"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

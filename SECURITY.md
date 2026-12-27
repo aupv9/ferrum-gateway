@@ -4,11 +4,12 @@ Ferrum Gateway sits on the network edge: it terminates TLS, authenticates reques
 
 ## Supported versions
 
-Ferrum Gateway has not tagged a release yet. Security fixes are made on the `main` branch. Once releases exist, this table will list the supported release lines.
+Security fixes are made on the `main` branch and published in the next release. Before 1.0 only the newest release line is supported.
 
 | Version | Supported |
 |---|---|
-| `main` (0.1.x development) | Yes |
+| `main` | Yes |
+| 0.1.x | Yes |
 
 ## Reporting a vulnerability
 
