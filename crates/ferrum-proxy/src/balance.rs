@@ -33,6 +33,18 @@ impl Pick {
         }
     }
 
+    /// The endpoint sent response headers; decides a half-open trial (FR-14).
+    pub(crate) fn answered(&mut self, healthy: bool) {
+        match self {
+            Self::Lease(lease) => lease.answered(healthy),
+            Self::Permit { permit, .. } => {
+                if let Some(permit) = permit {
+                    permit.answered(healthy);
+                }
+            }
+        }
+    }
+
     pub(crate) fn success(self) {
         match self {
             Self::Lease(lease) => lease.success(),
@@ -92,12 +104,31 @@ impl Selector {
         }
     }
 
-    pub(crate) fn pick(&self, health: &WeightedPool) -> Result<Pick, PickError> {
+    /// Choose an endpoint. Those in `tried` (earlier attempts of the same request) are used only
+    /// when no other endpoint is available (FR-08).
+    pub(crate) fn pick(
+        &self,
+        health: &WeightedPool,
+        tried: &[SocketAddr],
+    ) -> Result<Pick, PickError> {
+        if !tried.is_empty()
+            && let Ok(pick) = self.pick_excluding(health, tried)
+        {
+            return Ok(pick);
+        }
+        self.pick_excluding(health, &[])
+    }
+
+    fn pick_excluding(
+        &self,
+        health: &WeightedPool,
+        tried: &[SocketAddr],
+    ) -> Result<Pick, PickError> {
         match self {
             Self::Weighted { breakers } => {
                 // Each breaker-rejected endpoint is excluded from the next selection, so the loop
                 // ends after at most one attempt per endpoint whatever the weights are.
-                let mut excluded: Vec<SocketAddr> = Vec::new();
+                let mut excluded: Vec<SocketAddr> = tried.to_vec();
                 loop {
                     let Some(address) = health.select_excluding(&excluded) else {
                         return Err(if excluded.is_empty() {
@@ -129,10 +160,12 @@ impl Selector {
                 for address in pool.addresses() {
                     pool.set_healthy(address, health.is_eligible(address));
                 }
-                pool.select().map(Pick::Lease).map_err(|error| match error {
-                    SelectError::NoHealthyEndpoint => PickError::NoEndpoint,
-                    SelectError::CircuitOpen => PickError::CircuitOpen,
-                })
+                pool.select_excluding(tried)
+                    .map(Pick::Lease)
+                    .map_err(|error| match error {
+                        SelectError::NoHealthyEndpoint => PickError::NoEndpoint,
+                        SelectError::CircuitOpen => PickError::CircuitOpen,
+                    })
             }
         }
     }
@@ -205,14 +238,14 @@ mod tests {
             let (settings, addresses) = upstream(lb, true);
             let health = WeightedPool::new(addresses.iter().copied());
             let selector = Selector::build(&settings, &addresses);
-            let first = selector.pick(&health).ok().unwrap();
+            let first = selector.pick(&health, &[]).ok().unwrap();
             let failed = first.address();
             first.failure();
-            let second = selector.pick(&health).ok().unwrap();
+            let second = selector.pick(&health, &[]).ok().unwrap();
             assert_ne!(second.address(), failed);
             second.failure();
             assert!(matches!(
-                selector.pick(&health),
+                selector.pick(&health, &[]),
                 Err(PickError::CircuitOpen)
             ));
             assert_eq!(selector.breaker_state(), Some(MetricState::Open));
@@ -230,7 +263,7 @@ mod tests {
         let selector = Selector::build(&settings, &addresses);
         // Trip the heavy endpoint's breaker.
         loop {
-            let pick = selector.pick(&health).ok().unwrap();
+            let pick = selector.pick(&health, &[]).ok().unwrap();
             if pick.address() == heavy {
                 pick.failure();
                 break;
@@ -239,11 +272,39 @@ mod tests {
         }
         for _ in 0..100 {
             let pick = selector
-                .pick(&health)
+                .pick(&health, &[])
                 .ok()
                 .expect("light endpoint is healthy");
             assert_eq!(pick.address(), light);
             pick.success();
+        }
+    }
+
+    // FR-08: a retry goes to another endpoint whatever the weights and loads are, and back to the
+    // same one only when there is no other.
+    #[test]
+    fn retry_avoids_the_endpoints_already_tried() {
+        for lb in [
+            LoadBalancing::WeightedRoundRobin,
+            LoadBalancing::LeastActiveRequests,
+        ] {
+            let (settings, mut addresses) = upstream(lb, true);
+            addresses[0].1 = NonZeroU32::new(1000).unwrap();
+            let (heavy, light) = (addresses[0].0, addresses[1].0);
+            let health = WeightedPool::new(addresses.iter().copied());
+            let selector = Selector::build(&settings, &addresses);
+            for _ in 0..20 {
+                let retry = selector.pick(&health, &[heavy]).ok().unwrap();
+                assert_eq!(retry.address(), light);
+                retry.success();
+            }
+            let last = selector.pick(&health, &[heavy, light]).ok().unwrap();
+            assert!([heavy, light].contains(&last.address()));
+            last.success();
+            // The other endpoint's circuit is open: the tried one is better than a 503.
+            selector.pick(&health, &[heavy]).ok().unwrap().failure();
+            let again = selector.pick(&health, &[heavy]).ok().unwrap();
+            assert_eq!(again.address(), heavy);
         }
     }
 
@@ -253,9 +314,9 @@ mod tests {
         let (settings, addresses) = upstream(LoadBalancing::LeastActiveRequests, false);
         let health = WeightedPool::new(addresses.iter().copied());
         let selector = Selector::build(&settings, &addresses);
-        let busy = selector.pick(&health).ok().unwrap();
+        let busy = selector.pick(&health, &[]).ok().unwrap();
         for _ in 0..5 {
-            let other = selector.pick(&health).ok().unwrap();
+            let other = selector.pick(&health, &[]).ok().unwrap();
             assert_ne!(other.address(), busy.address());
             other.success();
         }

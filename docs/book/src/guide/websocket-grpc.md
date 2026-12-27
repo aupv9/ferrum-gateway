@@ -108,7 +108,7 @@ Behavior:
 
 - The client request must be one clean HTTP/1.1 `GET` with `Connection: upgrade` and `Upgrade: websocket`. Any other upgrade (including `h2c`) and any upgrade on a route without `websocket: true` is refused with `400`.
 - The handshake goes through the route's policies, so authentication and rate limits apply to it. A backend that declines the upgrade has its response passed back to the client.
-- After the `101` response the route deadline stops bounding the total connection lifetime. Instead, `timeoutMs` (the time left when the upgrade completed) bounds each idle gap, so an active connection can live for hours while a silent one is closed. Send periodic pings if you need a connection to survive quiet periods longer than that.
+- After the `101` response the route deadline stops bounding the total connection lifetime. Instead, `timeoutMs` (the time left when the upgrade completed) bounds each idle gap, so an active connection can live for hours while a silent one is closed. Send periodic pings if you need a connection to survive quiet periods longer than that. `backendTimeoutMs` does not apply to an open WebSocket.
 - An upgraded connection holds one `limits.maxInFlight` permit for its whole life. A gateway with `maxInFlight: 10000` can hold at most 10,000 requests and WebSocket connections together.
 - `limits.maxBodyBytes` does not apply to WebSocket messages. Per-tenant caps exist in multi-tenant mode (`budgets.maxWebsocketConnections`, default 64).
 - WebSocket upgrades are never retried and never mirrored.

@@ -53,7 +53,7 @@ Fixed label sets: `method_class` is `read` (GET, HEAD, OPTIONS, TRACE), `write` 
 | `healthy_endpoints` | gauge | none | Upstream endpoints currently eligible for traffic, summed over all upstreams. |
 | `config_revision` | gauge | none | Applied configuration revision. |
 | `reload_total` | counter | `result` = `success`, `failure` | Configuration reload attempts (SIGHUP, admin API, Kubernetes updates). |
-| `policy_reject_total` | counter | `reason` | JWT rejections: `missing_credentials`, `invalid_token`, `expired`, `not_yet_valid`, `issuer`, `audience`, `signature`, `algorithm`, `missing_claim`, `other`. Zero series are omitted. |
+| `policy_reject_total` | counter | `reason` | JWT rejections: `missing_credentials`, `invalid_token`, `expired`, `not_yet_valid`, `issuer`, `audience`, `signature`, `algorithm`, `missing_claim`. `signature` includes tokens signed with a key that is not in the key set. Zero series are omitted. |
 | `rate_limited_total` | counter | `route` | Requests rejected with 429. |
 | `circuit_breaker_state` | gauge | `upstream` | 0 closed, 1 half-open, 2 open. |
 | `retry_budget_total` | counter | `result` = `allowed`, `exhausted` | Retry decisions of the retry budget. |

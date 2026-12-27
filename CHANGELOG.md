@@ -21,6 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - An HTTPRoute and a GRPCRoute with the same Service port no longer share one upstream protocol. The older route decided it for both, so an HTTP/1.1 server answered `502` on the HTTPRoute, or gRPC calls went out over HTTP/1.1. The upstream of a GRPCRoute backend without `appProtocol: kubernetes.io/h2c` is now named `<namespace>/<service>:<port>-h2c`: adjust dashboards that select it by the `upstream` label, and tenants' `maxUpstreams` and `maxEndpoints` if a Service is shared this way.
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
+- A circuit breaker decides a half-open trial when the response headers arrive. One long-lived response (WebSocket, event stream, gRPC stream) used to hold the trial slot, and every other request got `503` until it ended.
+- Slow uploads no longer open the circuit of a healthy backend: a `504` or `413` the gateway makes itself is neutral, and so is a read timeout while the client is still sending. An elapsed `backendTimeoutMs` after the response headers now counts as a failure; it counted as a success.
+- `backendTimeoutMs` no longer cuts an open WebSocket. For a WebSocket handshake it now bounds the connect only; `timeoutMs` bounds the wait for the `101`.
+- A retry goes to an endpoint the request has not tried yet. With unequal weights or `leastActiveRequests` it could return to the one that had just failed.
+- Answers the gateway makes itself (redirects, `401`, `403`, `429`, `5xx`) carry the route's CORS headers. Without them a browser hides the status from the page.
+- `policy_reject_total` reports the documented reasons. Every JWT refusal except `expired`, `not_yet_valid` and `missing_claim` was counted as `other`; alerts that match `other` need an update.
+- A request mirrored from an HTTP/2 upstream to an HTTP/1 one is sent as `HTTP/1.1`. Its request line said `HTTP/2`.
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
 
 ### Known limitations

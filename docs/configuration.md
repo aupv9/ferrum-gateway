@@ -203,7 +203,8 @@ Events and long streams; not on tenant routes), plus optional policies applied i
   Limit: before response headers the attempt is cut exactly at the bound (504). After headers the bound is
   enforced per read of the upstream (read timeout equals the bound) and at the next body chunk, so a backend that
   drips bytes can exceed it by up to one read interval, and the cut is a connection reset (the status line was
-  already sent), not a 504.
+  already sent), not a 504. On a WebSocket handshake it bounds the connect and a declined upgrade only; an open
+  WebSocket is bounded by its idle gaps (`timeoutMs`).
 - `mirrors[]` (at most 8; only with `upstream`/`backends`): `upstream` (must exist; tenant slices may use local or
   granted references) plus optional `percent` (0..=100) **or** `fraction` (`numerator` 0..=`denominator`, `denominator`
   1..=1000000, default 100); neither means every request. Mirror responses are discarded. Mirrors run on a shared

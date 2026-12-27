@@ -212,7 +212,10 @@ def check_jwt(port, metrics_port, key1, key2, process, jwks_path, config_path, c
         if expected == 401:
             assert response.getheader("www-authenticate"), name
     text = metrics(metrics_port)
-    assert "policy_reject_total" in text and 'reason="expired"' in text, text
+    # Two or more cases may share a reason; none of them may fall back to `other`.
+    for reason in ("missing_credentials", "issuer", "audience", "expired", "algorithm", "signature", "invalid_token"):
+        assert f'policy_reject_total{{reason="{reason}"}}' in text, (reason, text)
+    assert 'policy_reject_total{reason="other"} ' not in text or 'policy_reject_total{reason="other"} 0' in text, text
     print("PASS FR-12 wrong iss/aud/exp/alg/signature/key and missing token are rejected")
 
     # JWKS rotation: swap to key2 only, SIGHUP, verify the switch.

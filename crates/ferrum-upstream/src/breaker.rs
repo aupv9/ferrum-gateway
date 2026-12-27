@@ -208,6 +208,32 @@ pub struct BreakerPermit {
 }
 
 impl BreakerPermit {
+    /// The endpoint answered with response headers. This decides a half-open trial, so a
+    /// long-lived response (WebSocket, event stream) does not hold the trial slot until it ends.
+    ///
+    /// A healthy answer closes the circuit on probation: until a request completes successfully,
+    /// one failure opens it again, so an endpoint that breaks off its responses stays out. The
+    /// permit then reports like any other. Without a trial this does nothing.
+    pub fn answered(&mut self, healthy: bool) {
+        if !self.probe {
+            return;
+        }
+        let mut inner = self.breaker.lock();
+        if inner.generation != self.generation {
+            return;
+        }
+        if healthy {
+            inner.state = BreakerState::Closed;
+            inner.generation += 1;
+            inner.consecutive_failures = self.breaker.config.failure_threshold.saturating_sub(1);
+            inner.probes_in_flight = 0;
+            self.generation = inner.generation;
+            self.probe = false;
+        } else {
+            self.breaker.trip(&mut inner);
+        }
+    }
+
     pub fn success(mut self) {
         self.reported = true;
         self.breaker.report(self.generation, self.probe, true);
@@ -293,6 +319,63 @@ mod tests {
         assert!(b.try_acquire().is_err());
         clock.advance(Duration::from_secs(5));
         assert!(b.try_acquire().is_ok());
+    }
+
+    // FR-14: a stream answered by a half-open endpoint closes the circuit while it still runs.
+    #[test]
+    fn answered_probe_closes_the_circuit_before_it_ends() {
+        let (b, clock) = make(3, 1);
+        (0..3).for_each(|_| fail(&b));
+        clock.advance(Duration::from_secs(10));
+        let mut stream = b.try_acquire().unwrap();
+        assert!(b.try_acquire().is_err(), "the only trial slot is taken");
+        stream.answered(true);
+        assert_eq!(b.state(), BreakerState::Closed);
+        b.try_acquire().unwrap().success();
+        // The probation ended with that success; the stream now counts as one ordinary failure.
+        stream.failure();
+        assert_eq!(b.state(), BreakerState::Closed);
+    }
+
+    #[test]
+    fn a_response_broken_off_on_probation_reopens_the_circuit() {
+        let (b, clock) = make(3, 1);
+        (0..3).for_each(|_| fail(&b));
+        clock.advance(Duration::from_secs(10));
+        let mut trial = b.try_acquire().unwrap();
+        trial.answered(true);
+        trial.failure();
+        assert_eq!(b.state(), BreakerState::Open);
+    }
+
+    #[test]
+    fn a_server_error_answer_reopens_the_circuit_once() {
+        let (b, clock) = make(1, 1);
+        fail(&b);
+        clock.advance(Duration::from_secs(10));
+        let mut trial = b.try_acquire().unwrap();
+        trial.answered(false);
+        assert_eq!(b.state(), BreakerState::Open);
+        clock.advance(Duration::from_secs(10));
+        let next = b.try_acquire().unwrap();
+        trial.failure();
+        assert_eq!(
+            b.state(),
+            BreakerState::HalfOpen,
+            "the late report is stale"
+        );
+        next.success();
+    }
+
+    #[test]
+    fn answers_outside_a_trial_change_nothing() {
+        let (b, _) = make(2, 1);
+        fail(&b);
+        let mut permit = b.try_acquire().unwrap();
+        permit.answered(true);
+        permit.answered(false);
+        permit.failure();
+        assert_eq!(b.state(), BreakerState::Open, "the streak was not reset");
     }
 
     #[test]
