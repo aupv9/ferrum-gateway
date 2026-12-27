@@ -28,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Service references between tenants work when namespace and Service name together are longer than about 120 characters. The upstream id of such a Service now ends in a digest.
 - `status.addresses` of a Gateway is kept while an invalid configuration leaves the last good revision serving. It was removed, which made DNS automation drop the records.
 - Tenant routes no longer count twice against the route pool, which refused valid configurations when the tenants' `maxRoutes` almost filled it (standalone and Kubernetes).
+- **Security:** an `hmacSecretFile` replaced in place now takes effect on reload. The reload was reported as applied, but the old secret stayed valid and tokens signed with the new one got `401` until a restart or another change to the route's `jwt` section.
+- **Security:** a reload or admin API write that changes, adds or removes the `admin` section is refused (`422` on the API), as documented. It was reported as applied while the running admin server kept accepting the old token and identities. Clients that `PUT` a configuration without the `admin` section must now include it unchanged; `GET /v1/config` returns it.
+- After a restart, the `admin` section of the configuration file replaces the one in the persisted state and its history, so `GET /v1/config` shows the section in use and writes and rollbacks keep working after it was changed.
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
 

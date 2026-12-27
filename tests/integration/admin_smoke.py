@@ -152,6 +152,21 @@ def main(binary):
             assert api(admin, "GET", "/v1/status")[1]["committedRevision"] == 1
             print("PASS If-Match 428/400/412, invalid 422, listener change rejected before commit")
 
+            # So does the admin section: the running admin server would keep honouring the old one.
+            other_token = directory / "other.token"
+            other_token.write_text("o" * 48)
+            other_token.chmod(0o600)
+            rotated = json.loads(json.dumps(second))
+            rotated["admin"]["authTokenFile"] = str(other_token)
+            removed = {key: value for key, value in second.items() if key != "admin"}
+            for candidate in (rotated, removed):
+                for method, target in (("PUT", "/v1/config"), ("POST", "/v1/config:validate")):
+                    status, data, _ = api(admin, method, target, candidate, headers={"If-Match": '"1"'})
+                    assert status == 422 and "restart" in data["message"], (method, data)
+            assert api(admin, "GET", "/v1/status")[1]["committedRevision"] == 1
+            assert api(admin, "GET", "/v1/config", token="o" * 48)[0] == 403
+            print("PASS admin section change rejected with 422 on PUT and validate, nothing committed")
+
             # Apply publishes atomically to the data plane.
             status, data, _ = api(admin, "PUT", "/v1/config", second, headers={"If-Match": '"1"'})
             assert status == 200 and data["revision"] == 2 and data["previousRevision"] == 1, data
@@ -209,10 +224,30 @@ def main(binary):
             assert view["revision"] == 5, view
         print("PASS persisted last-known-good (revision 5) wins over the file on restart")
 
+        # Rotating the admin token file name needs a restart. The persisted state still names the old
+        # one; writes, SIGHUP and rollback must work with the section the process now runs with.
+        moved = config(gateway_port, admin, state, two.server_port)
+        moved["admin"]["authTokenFile"] = str(other_token)
+        replace_config(path, moved)
+        token_file.unlink()
+        with gateway(binary, path, gateway_port, admin, metrics) as process:
+            new = "o" * 48
+            assert api(admin, "GET", "/v1/config")[0] == 403
+            status, view, _ = api(admin, "GET", "/v1/config", token=new)
+            assert status == 200 and view["revision"] == 5, view
+            assert view["config"]["admin"]["authTokenFile"] == str(other_token), view
+            assert served_by(gateway_port) == "one"
+            process.send_signal(signal.SIGHUP)
+            eventually(lambda: served_by(gateway_port) == "two", "SIGHUP after the admin change")
+            status, data, _ = api(admin, "POST", "/v1/config:rollback", {"targetRevision": 5}, token=new,
+                                  headers={"If-Match": '"6"'})
+            assert status == 200 and served_by(gateway_port) == "one", data
+        print("PASS restart with a new admin section: old token refused, SIGHUP and rollback still work")
+
         # Damaged current generation falls back to the previous generation.
         (state / "state.json").write_text("{ truncated")
         with gateway(binary, path, gateway_port, admin, metrics):
-            status, data, _ = api(admin, "GET", "/v1/status")
+            status, data, _ = api(admin, "GET", "/v1/status", token="o" * 48)
             assert data["recoveredFromBackup"] is True, data
         print("PASS corrupt state.json recovers from state.prev.json")
 

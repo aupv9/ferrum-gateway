@@ -329,7 +329,7 @@ impl TenantService {
             .recover()
             .map_err(|e| TenantError::Unavailable(e.to_string()))?
         {
-            Some(r) => r.state,
+            Some(r) => with_admin_of(r.state, initial),
             None => initial_state(initial)?,
         };
         let composed = compose_state(&state, &asset_root, reserved)?;
@@ -353,7 +353,7 @@ impl TenantService {
             .map_err(|e| TenantError::Unavailable(e.to_string()))?;
         let fresh = recovered.is_none();
         let (mut state, from_backup) = match recovered {
-            Some(r) => (r.state, r.from_backup),
+            Some(r) => (with_admin_of(r.state, &initial), r.from_backup),
             None => {
                 // No sidecar: start from the recovered composed configuration when it already
                 // is a tenancy configuration, otherwise from the file. The file also wins when
@@ -1013,6 +1013,13 @@ fn initial_state(source: &Config) -> Result<State, TenantError> {
     }
     sync_tenants(&mut state);
     Ok(state)
+}
+
+/// A recovered sidecar with the `admin` section the process runs with (see
+/// [`ConfigService::open`]): composing with an older one would be refused as a change to it.
+fn with_admin_of(mut state: State, running: &Config) -> State {
+    state.platform_base.admin.clone_from(&running.admin);
+    state
 }
 
 fn compose_state(

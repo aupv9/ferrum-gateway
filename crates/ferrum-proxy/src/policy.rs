@@ -272,7 +272,8 @@ pub(crate) struct Policies {
 
 impl Policies {
     /// Verifiers and limiters are reused from `previous` when their config is unchanged, so
-    /// token-bucket state survives a reload. A reused verifier re-reads its JWKS file so key
+    /// token-bucket state survives a reload. A reused verifier re-reads its JWKS file, and a
+    /// verifier with an HMAC secret file is always built anew (it holds no other state), so key
     /// rotation by file takes effect on reload; a failure rejects the reload.
     #[cfg(test)]
     pub(crate) fn compile(routes: &[Route], previous: Option<&Self>) -> Result<Self, SetupError> {
@@ -322,6 +323,9 @@ impl Policies {
                     }
                     let reusable = old
                         .filter(|o| o.jwt_config.as_ref() == Some(config))
+                        // The config names the secret file only: equal configs do not mean an
+                        // equal secret, and a reused verifier would keep accepting the old one.
+                        .filter(|_| config.hmac_secret_file.is_none())
                         .filter(|o| {
                             url_host.is_none()
                                 || same_dest(o.jwks_dest.as_ref(), jwks_dest.as_ref())
@@ -658,6 +662,43 @@ pub(crate) mod tests {
         ));
         // Other clients are unaffected.
         assert!(policy.enforce(&valid, ip_b, 1_800_000_000).is_ok());
+    }
+
+    // FR-12: a secret replaced in place (same path, unchanged config) takes effect on reload and
+    // retires the old one, while the rate-limit buckets of the route survive.
+    #[test]
+    fn fr12_reload_rereads_an_hmac_secret_rotated_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let ip: Option<std::net::IpAddr> = Some("10.0.0.1".parse().unwrap());
+        let now = 1_800_000_000;
+        let routes = [jwt_route(dir.path(), Some((1, 100)), true)];
+        let first = Policies::compile(&routes, None).unwrap();
+        let old = request(&hs256(&[7u8; 40], "alice"), "x");
+        assert!(first.routes["j"].enforce(&old, ip, now).is_ok());
+
+        std::fs::write(dir.path().join("secret"), [9u8; 40]).unwrap();
+        let second = Policies::compile(&routes, Some(&first)).unwrap();
+        let policy = &second.routes["j"];
+        assert!(matches!(
+            policy.enforce(&old, ip, now),
+            Err(Rejection::Auth(_))
+        ));
+        let bob = request(&hs256(&[9u8; 40], "bob"), "x");
+        assert!(policy.enforce(&bob, ip, now).is_ok());
+        // Alice spent her only token before the reload.
+        let alice = request(&hs256(&[9u8; 40], "alice"), "x");
+        assert!(matches!(
+            policy.enforce(&alice, ip, now),
+            Err(Rejection::Limited(_))
+        ));
+        assert!(Arc::ptr_eq(
+            first.routes["j"].pre_auth.as_ref().unwrap(),
+            policy.pre_auth.as_ref().unwrap()
+        ));
+
+        // An unusable secret rejects the reload instead of keeping the old one silently.
+        std::fs::write(dir.path().join("secret"), b"short").unwrap();
+        assert!(Policies::compile(&routes, Some(&second)).is_err());
     }
 
     // Without the optional pre-auth limit the behaviour is unchanged (no limiter compiled).

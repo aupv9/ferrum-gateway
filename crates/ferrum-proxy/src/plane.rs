@@ -8,7 +8,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use ferrum_config::RevisionManager;
-use ferrum_model::{Config, Listener};
+use ferrum_model::{AdminConfig, Config, Listener};
 use ferrum_telemetry::Metrics;
 use pingora::{server::ShutdownWatch, services::background::BackgroundService};
 use tokio::sync::{Semaphore, watch};
@@ -29,6 +29,8 @@ pub(crate) struct Immutables {
     pub listeners: Vec<Listener>,
     pub max_in_flight: usize,
     pub max_connections: usize,
+    /// The admin server reads its section (token, mTLS, bind, persistence) once at startup.
+    pub admin: Option<AdminConfig>,
 }
 
 impl Immutables {
@@ -55,6 +57,11 @@ impl Immutables {
         }
         if config.limits.max_connections != self.max_connections {
             return Err("limits.maxConnections changed; restart the process".into());
+        }
+        // Accepting this would report a rotated token or a removed identity as applied while the
+        // running admin server still honours the old one.
+        if config.admin != self.admin {
+            return Err("the admin section changed; restart the process".into());
         }
         Ok(())
     }
@@ -321,6 +328,7 @@ mod tests {
             listeners: c.listeners.clone(),
             max_in_flight: c.limits.max_in_flight,
             max_connections: c.limits.max_connections,
+            admin: c.admin.clone(),
         }
     }
 
@@ -338,5 +346,37 @@ mod tests {
             let e = im.check(&changed).expect_err("must require a restart");
             assert!(e.to_string().contains("restart"), "{e}");
         }
+    }
+
+    // FR-14: the admin server never re-reads its section, so changing, adding or removing it is
+    // refused instead of being reported as applied.
+    #[test]
+    fn fr14_reload_cannot_change_the_admin_section() {
+        let with_admin = |port: u16, token: &str, history: usize| {
+            let yaml = format!(
+                "apiVersion: ferrum.io/v1alpha1\nlisteners:\n  - {{name: a, bind: '127.0.0.1:18081', protocol: http}}\nadmin: {{bind: '127.0.0.1:{port}', authTokenFile: {token}, historySize: {history}}}\nupstreams: []\nroutes: []\n"
+            );
+            ferrum_config::parse(yaml.as_bytes()).expect("config")
+        };
+        let base = with_admin(9901, "/etc/ferrum/admin.token", 20);
+        let without = Config {
+            admin: None,
+            ..base.clone()
+        };
+        let im = immutables(&base);
+        assert!(im.check(&base).is_ok());
+        for candidate in [
+            with_admin(9901, "/etc/ferrum/other.token", 20),
+            with_admin(9902, "/etc/ferrum/admin.token", 20),
+            with_admin(9901, "/etc/ferrum/admin.token", 7),
+            without.clone(),
+        ] {
+            let e = im.check(&candidate).expect_err("must require a restart");
+            assert!(e.to_string().contains("admin section"), "{e}");
+        }
+        assert!(
+            immutables(&without).check(&base).is_err(),
+            "admin added by a reload"
+        );
     }
 }
