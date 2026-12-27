@@ -644,6 +644,109 @@ async fn file_audit_sink_writes_json_lines() {
     assert_eq!(sink.dropped(), 0);
 }
 
+#[tokio::test]
+async fn fr14_credential_headers_are_hidden_and_survive_a_put_of_the_view() {
+    let h = start().await;
+    let with_key = br#"{"apiVersion":"ferrum.io/v1alpha1","listeners":[{"name":"web","bind":"127.0.0.1:18080","protocol":"http"}],
+        "routes":[{"id":"r","listener":"web","host":"*","pathPrefix":"/","upstream":"u",
+        "headers":{"request":{"set":[{"name":"x-api-key","value":"upstream-credential"}]}}}],
+        "upstreams":[{"id":"u","endpoints":[{"address":"127.0.0.1:1","weight":1}]}]}"#;
+    let put = async |revision: &str, body: &[u8]| {
+        authed(
+            &h,
+            "PUT",
+            "/v1/config",
+            &[JSON, ("if-match", revision)],
+            body,
+        )
+        .await
+    };
+    assert_eq!(put("1", with_key).await.status, 200);
+    let view = authed(&h, "GET", "/v1/config", &[], b"").await;
+    assert!(!view.body.contains("upstream-credential"), "{}", view.body);
+    let mut edited = view.json()["config"].clone();
+    edited["routes"][0]["pathPrefix"] = serde_json::json!("/v2");
+    let r = put("2", edited.to_string().as_bytes()).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let config = serde_json::to_string(&*h.manager.current().config).unwrap();
+    assert!(config.contains("upstream-credential") && config.contains("/v2"));
+    edited["routes"][0]["id"] = serde_json::json!("renamed");
+    let r = put("3", edited.to_string().as_bytes()).await;
+    assert_eq!(
+        (r.status, r.json()["code"].clone()),
+        (422, "redacted_value".into())
+    );
+}
+
+// Every refused write leaves a record, also when it is refused before the body is parsed.
+#[tokio::test]
+async fn fr14_writes_refused_early_are_audited() {
+    let h = start_with(service(Arc::new(NoopApplier)), 64, None).await;
+    let long = [b' '; 100];
+    for (method, path, headers, body, status) in [
+        ("PUT", "/v1/config", vec![JSON], &b"{}"[..], 428),
+        (
+            "PUT",
+            "/v1/config",
+            vec![JSON, ("if-match", "x")],
+            b"{}",
+            400,
+        ),
+        ("POST", "/v1/config:rollback", vec![JSON], b"{}", 428),
+        (
+            "POST",
+            "/v1/config:rollback",
+            vec![JSON, ("if-match", "1")],
+            &long,
+            413,
+        ),
+    ] {
+        let before = h.audit.records().len();
+        let r = authed(&h, method, path, &headers, body).await;
+        assert_eq!(r.status, status, "{path}: {}", r.body);
+        let records = h.audit.records();
+        assert_eq!(records.len(), before + 1, "{path} {status}");
+        assert_eq!(records[before].result, "invalid");
+    }
+}
+
+#[test]
+fn fr14_a_sighup_reload_is_audited() {
+    let service =
+        Arc::new(ConfigService::open(parse("/one"), 5, None, Arc::new(NoopApplier)).unwrap());
+    let audit = Arc::new(MemoryAuditSink::new(10));
+    let reload = ferrum_admin::FileReload::new(service, None, audit.clone());
+    assert_eq!(reload.submit(Ok(parse("/two"))), Ok(2));
+    let mut invalid = parse("/three");
+    invalid.routes[0].upstream = "missing".into();
+    assert!(reload.submit(Ok(invalid)).is_err());
+    assert!(reload.submit(Err("cannot read the file".into())).is_err());
+    let seen: Vec<_> = audit
+        .records()
+        .into_iter()
+        .map(|r| {
+            assert_eq!(
+                (r.actor.as_str(), r.action.as_str()),
+                ("system:sighup", "reload")
+            );
+            (
+                r.prior_revision,
+                r.new_revision,
+                r.digest.is_some(),
+                r.result,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Some(1), Some(2), true, "ok".to_owned()),
+            (Some(2), None, true, "invalid".to_owned()),
+            (Some(2), None, false, "invalid".to_owned()),
+        ]
+    );
+}
+
 // The process runs with the `admin` section of the file, so a recovered revision (and its
 // history, for rollback) describes that one and everything else stays as committed.
 #[test]
@@ -689,6 +792,51 @@ fn fr14_recovered_state_takes_the_admin_section_of_the_file() {
     assert_eq!(
         rolled_back.config.routes[0].path_prefix.as_deref(),
         Some("/one")
+    );
+}
+
+// A changed listener is refused by every reload with "restart the process", so the restart has to
+// apply it although the persisted state wins otherwise.
+#[test]
+fn fr14_a_restart_applies_the_listeners_and_limits_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |initial: Config| {
+        ConfigService::open(
+            initial,
+            5,
+            Some(StateStore::open(dir.path()).unwrap()),
+            Arc::new(NoopApplier),
+        )
+        .unwrap()
+    };
+    let first = open(parse("/one"));
+    first.apply(1, parse("/two")).unwrap();
+    drop(first);
+
+    let mut file = parse("/from-file");
+    let mut extra = file.listeners[0].clone();
+    extra.name = "extra".into();
+    extra.bind.set_port(extra.bind.port() + 1);
+    file.listeners.push(extra);
+    file.limits.max_in_flight = 321;
+    let service = open(file.clone());
+    let current = service.current();
+    assert_eq!(current.revision, 3, "a new revision, not a silent change");
+    assert_eq!(current.config.listeners, file.listeners);
+    assert_eq!(current.config.limits.max_in_flight, 321);
+    assert_eq!(
+        current.config.routes[0].path_prefix.as_deref(),
+        Some("/two"),
+        "everything that reloads live stays as persisted"
+    );
+    // The file is now applicable without another restart, and so is every retained revision.
+    service.rollback(3, 1).unwrap();
+    assert_eq!(service.current().config.listeners, file.listeners);
+    drop(service);
+    assert_eq!(
+        open(file).current().revision,
+        4,
+        "no churn on the next start"
     );
 }
 

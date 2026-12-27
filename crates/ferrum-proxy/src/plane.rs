@@ -289,8 +289,9 @@ pub trait Extension: Send + Sync + 'static {
 }
 
 /// Callback that submits a freshly loaded config for SIGHUP reloads, returning the new
-/// revision. When set, SIGHUP goes through the same path as the admin API.
-pub type ReloadHook = Arc<dyn Fn(Config) -> Result<u64, String> + Send + Sync>;
+/// revision. When set, SIGHUP goes through the same path as the admin API. It also receives the
+/// reason when the file could not be loaded, so that the attempt can be audited.
+pub type ReloadHook = Arc<dyn Fn(Result<Config, String>) -> Result<u64, String> + Send + Sync>;
 
 /// Optional integration points for `ferrum_proxy::run`.
 #[derive(Default)]

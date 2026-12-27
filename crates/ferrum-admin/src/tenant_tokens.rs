@@ -7,7 +7,9 @@
 //! - Only SHA-256 digests are kept; digests are compared in constant time over every entry.
 //! - Token files are read with the same bounds as `admin.authTokenFile` (regular file, at most
 //!   4096 bytes, owner-only, at least 32 bytes) and never more than once per observed change
-//!   (identity: device, inode, size, mtime).
+//!   (identity: device, inode, size, mtime, ctime, so a mode or owner change counts too). A
+//!   refused file is read again on every sync, because what is wrong with it may be another file
+//!   (equal tokens) or the directory it is in.
 //! - A file that becomes unusable (missing, too short, group-readable, equal to another token)
 //!   disables that tenant's token (fail closed) until it is fixed; the previous token does not
 //!   linger.
@@ -73,26 +75,30 @@ pub(crate) struct Fingerprint {
     ino: u64,
     len: u64,
     mtime_ns: i128,
+    /// Changes with the mode and the owner, which the mtime does not.
+    ctime_ns: i128,
 }
 
 impl Fingerprint {
     fn of(meta: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
-        let (dev, ino, mtime_ns) = {
+        let (dev, ino, mtime_ns, ctime_ns) = {
             use std::os::unix::fs::MetadataExt;
             (
                 meta.dev(),
                 meta.ino(),
                 i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+                i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
             )
         };
         #[cfg(not(unix))]
-        let (dev, ino, mtime_ns) = (0, 0, 0);
+        let (dev, ino, mtime_ns, ctime_ns) = (0, 0, 0, 0);
         Self {
             dev,
             ino,
             len: meta.len(),
             mtime_ns,
+            ctime_ns,
         }
     }
 }
@@ -240,7 +246,7 @@ impl TokenTable {
 
     /// Reconcile with the platform configuration and the files.
     fn sync(&mut self, service: &TenantService, events: &mut Vec<TokenEvent>) {
-        let wanted = service.token_files();
+        let mut wanted = service.token_files();
         // Removed tenants and tokens whose file reference is gone.
         let mut kept = Vec::with_capacity(self.entries.len());
         for entry in std::mem::take(&mut self.entries) {
@@ -267,6 +273,12 @@ impl TokenTable {
             }
         }
         self.entries = kept;
+        // Refused files last: a token equal to another one is usable once that one is replaced.
+        wanted.sort_by_key(|(id, _)| {
+            self.entries
+                .iter()
+                .any(|e| e.tenant.as_str() == id && e.last_error.is_some())
+        });
         for (id, path) in wanted {
             let Ok(tenant) = TenantId::parse(&id) else {
                 continue;
@@ -274,7 +286,8 @@ impl TokenTable {
             let existing = self.entries.iter().position(|e| e.tenant == tenant);
             if let Some(i) = existing {
                 let entry = &self.entries[i];
-                let unchanged = entry.path.as_deref() == Some(path.as_path())
+                let unchanged = entry.last_error.is_none()
+                    && entry.path.as_deref() == Some(path.as_path())
                     && entry.fingerprint.is_some()
                     && entry.fingerprint
                         == std::fs::metadata(&path).ok().map(|m| Fingerprint::of(&m));

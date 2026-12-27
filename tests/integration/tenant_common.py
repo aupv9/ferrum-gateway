@@ -313,12 +313,12 @@ def served_certificate(port, sni):
             return tls.getpeercert(binary_form=True)
 
 
-def https_get(port, sni, path="/echo"):
+def https_get(port, sni, path="/echo", headers=None):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     with closing(HTTPSConnection(HOST, port, timeout=5, context=context)) as connection:
-        connection.request("GET", path, headers={"Host": sni})
+        connection.request("GET", path, headers={"Host": sni, **(headers or {})})
         response = connection.getresponse()
         return response.status, response.read().decode(errors="replace")
 

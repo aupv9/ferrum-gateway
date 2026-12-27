@@ -194,14 +194,16 @@ Other tenant endpoints:
 | `GET /v1/tenants/{t}/status` | Revisions, readiness, usage, budgets, live in-flight and WebSocket counts, excluded objects. |
 | `GET /v1/tenants/{t}/audit?limit=N` | The tenant's last N audit records. |
 | `GET /v1/tenants/{t}/metrics` | Prometheus series for this tenant only. |
-| `PUT /v1/tenants/{t}/assets/{name}` | Upload a PEM certificate or key, at most 1 MiB. Contents can never be read back. |
+| `PUT /v1/tenants/{t}/assets/{name}` | Upload a PEM certificate or key, a JSON Web Key Set or an HMAC secret (32 to 4096 bytes), at most 1 MiB. Contents can never be read back. |
 | `POST /v1/tenants/{t}/config:rollback` | Republish an earlier revision of the tenant's own slice as a new revision. |
 
 Rules to know:
 
 - A tenant cannot call `/v1/config`, `/v1/status`, `/metrics` or `/v1/tenants`. Those answer `403 platform_only`. Another tenant's path answers `404`, the same as any unknown path.
+- To rotate a certificate to a new key, upload both files under their existing names, in either order. The first upload answers `202` with `"pending": true` and the old pair stays in service; the second puts both in place at once.
+- An upload that would stop a route or certificate from being served, such as a certificate for another host, is refused with `422 asset_unusable` and the old file stays.
 - Files in a slice (`caFile`, `jwks.file`, `hmacSecretFile`, certificate and key) are names of assets the tenant uploaded, resolved inside the tenant's asset directory.
-- The platform token and every tenant token must be different. Tenant tokens reload without a restart: add, rotate or remove one and it takes effect on the next request. The old token stops working at once.
+- The platform token and every tenant token must be different. Tenant tokens reload without a restart: add, rotate or remove one and it takes effect on the next request. The old token stops working at once. A `chmod` is enough to disable a token (readable by others) or to repair it.
 - Each tenant has a write budget (`maxWritesPerMinute`). Over it the API answers `429 write_rate_exceeded` with `Retry-After`.
 - With mTLS, a certificate identity may carry `tenant: <id>` and the role `write` or `readOnly`. The bearer token must belong to the same scope as the certificate.
 - Platform scope can do everything tenants can, plus read the platform base and all tenants (`GET /v1/tenants`).

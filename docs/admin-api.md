@@ -41,7 +41,7 @@ paths (route existence is not leaked). Errors are `{code, message, field, reques
 |---|---|---|
 | `GET /healthz` | liveness | no auth |
 | `GET /readyz` | 200 only when every listener accepts and the committed revision is applied; 503 while starting, draining or after an apply failure | no auth; same readiness as the proxy operations port |
-| `GET /v1/config` | active config (secrets redacted, file paths kept) | `ETag: "N"` |
+| `GET /v1/config` | active config (secrets redacted, file paths kept; see [Redaction](#redaction)) | `ETag: "N"` |
 | `POST /v1/config:validate` | full validation incl. asset files and a dry-run compile against the live data plane | JSON or YAML body; changes nothing |
 | `PUT /v1/config` | publish a new config | `If-Match: "N"` required |
 | `POST /v1/config:rollback` | body `{"targetRevision": N}`; republishes retained content as a **new** revision | `If-Match` required; 404 if not retained |
@@ -66,13 +66,33 @@ Status codes: 400 syntax or bad `If-Match`; 401 missing/malformed credentials; 4
   503, `/readyz` returns 503 and `appliedRevision` lags `committedRevision`; a later `PUT`
   fixes forward.
 
+## Redaction
+
+A view (`GET /v1/config`, `?view=composed`, a tenant slice) shows `[redacted]` for the value of
+every header or query entry `{name, value}` whose name says that it is a credential (it contains
+`auth`, `key`, `token`, `secret`, `password`, `credential`, `cookie`, `session` or `signature`),
+for inline secrets and for URL credentials. File paths stay. The view can be edited and sent back:
+on `PUT` and `config:validate` the marker stands for the value of the same entry (same route,
+backend upstream, list and header name) in the active configuration. A marker without such an
+entry, for example under a renamed route, is 422 `redacted_value`. A saved view is therefore not a
+complete configuration file.
+
 ## Persistence and recovery
 
 `persistenceDir/state.json` holds the active revision and the retained history. A commit writes
 a 0600 temp file, fsyncs, hard-links the old file to `state.prev.json`, renames, and fsyncs the
 directory. On startup the persisted state wins over the file config (and is re-validated), except
-for the `admin` section: the process runs with the one in the file, so it replaces the section of
-the recovered revision, of the history and (multi-tenant mode) of the platform base. A
+for the settings that only a restart can change. They come from the file, in the recovered
+revision, in the history and (multi-tenant mode) in the platform base:
+
+- the `admin` section;
+- the listener set with each listener's `bind`, `protocol`, `tenant` and `maxConnections`. A
+  listener that both sides have keeps its persisted certificates; a new one is taken whole.
+  Recovered routes whose listener is gone are left out and named on stderr;
+- `limits.maxInFlight`, `limits.maxConnections` and `tenancy.tenants[].budgets.maxConnections`.
+
+A change other than of the `admin` section is committed as a new revision. The rest of the file
+takes effect with a SIGHUP or `PUT`, which is accepted now that the listeners match. A
 damaged `state.json` falls back to `state.prev.json` (`recoveredFromBackup: true`); if every
 generation is damaged startup fails with exit code 1 instead of silently using the file.
 
@@ -82,7 +102,8 @@ One JSON line per action to `persistenceDir/audit.jsonl` (rotated to `.1` at 10 
 queue, drops are counted) or to stderr (`audit {...}`) when no persistence dir is configured:
 `{timestampMs, requestId, actor, action, priorRevision, newRevision, digest, result}`. No
 bodies and no secrets. The actor is `token@<peer-ip>` or `token@unix` (single shared token, no
-RBAC yet).
+RBAC yet). A SIGHUP reload is recorded as action `reload` by actor `system:sighup`, also when the
+file could not be loaded (`invalid`, without a digest).
 
 ## Multi-tenant mode (v0.4)
 
@@ -111,8 +132,9 @@ The scope of a request is derived from the authenticated credential, never from 
   request, without restarting the admin server (the platform token `admin.authTokenFile` and
   `admin.mtls` are still read at start-up). A removed tenant's token, and the previous token after a
   rotation, are rejected with 403 at once. Token files are re-read only when their identity (device,
-  inode, size, mtime) changes, with the same bounds as the admin token (regular file, 32..=4096
-  bytes, owner-only); a file that becomes unusable (missing, too short, group-readable, equal to
+  inode, size, mtime, ctime, so a `chmod` counts) changes, with the same bounds as the admin token
+  (regular file, 32..=4096 bytes, owner-only); a refused file is checked again on the next unknown
+  token. A file that becomes unusable (missing, too short, group-readable, equal to
   another admin token) disables that tenant's token until it is fixed (fail closed). Each change is
   audited as `tenant:token:loaded|rotated|removed|rejected` by actor `system:tenant-token-reload`
   (tenant and a reason only, never a token or digest). A tenant token that was valid at start-up
@@ -148,8 +170,8 @@ The scope of a request is derived from the authenticated credential, never from 
 | `GET /v1/tenants/{t}/status` | platform or own | `{tenantRevision, composedRevision, appliedRevision, ready, usage, budgets, runtime:{inFlight, websockets}, excluded, excludedTruncated}`; `excluded` lists only this tenant's objects |
 | `GET /v1/tenants/{t}/audit?limit=N` | platform or own | JSON array of the tenant's last `N` (1..=256, default 100) audit records from a bounded in-memory ring (256 per tenant); the audit file keeps everything |
 | `GET /v1/tenants/{t}/metrics` | platform or own | Prometheus text restricted to series with `tenant="{t}"` (503 `metrics_unavailable` without an exporter) |
-| `PUT /v1/tenants/{t}/assets/{name}` | own write or platform | raw PEM body (certificate or private key), at most 1 MiB; name `[a-z0-9._-]{1,64}`, no leading dot; written 0600 and atomically into the tenant asset directory (`<persistenceDir>/tenants/{t}/`, or `Tenant.assetDir`); at most 32 assets and 4 MiB per tenant (422 `asset_quota_exceeded`). Replacing an asset that the slice references republishes the composed config (certificate rotation, `composedRevision` in the answer). 200 `{name, sha256, bytes, notAfter?}` |
-| `GET /v1/tenants/{t}/assets` | platform or own | JSON array of `{name, sha256, bytes, notAfter?}`. **Contents are never readable**: `GET .../assets/{name}` is 405 |
+| `PUT /v1/tenants/{t}/assets/{name}` | own write or platform | raw body, at most 1 MiB: a PEM certificate or unencrypted PEM private key, a JSON Web Key Set, or an HMAC secret of 32 to 4096 bytes (anything else is 422 `invalid_asset`); name `[a-z0-9._-]{1,64}`, no leading dot; written 0600 and atomically into the tenant asset directory (`<persistenceDir>/tenants/{t}/`, or `Tenant.assetDir`); at most 32 assets and 4 MiB per tenant (422 `asset_quota_exceeded`). Replacing an asset that the slice references republishes the composed config (`composedRevision` in the answer). An upload never takes a served object out of service: one half of a new certificate pair waits for the other (202 with `pending: true` and `message`, the old pair stays in use, the second upload puts both in place), and a file that would exclude an object is 422 `asset_unusable`. 200 `{name, kind, sha256?, bytes, notAfter?}`; `kind` is `certificate`, `privateKey`, `jwks` or `secret`, and a secret has no `sha256`, here or in the audit log |
+| `GET /v1/tenants/{t}/assets` | platform or own | JSON array of `{name, kind?, sha256?, bytes, notAfter?, pending?}`. **Contents are never readable**: `GET .../assets/{name}` is 405 |
 | `DELETE /v1/tenants/{t}/assets/{name}` | own write or platform | 409 `asset_in_use` while the live slice references the file; 404 if absent |
 
 Rules shared by every tenant write:

@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **JWT authentication on Kubernetes (FR-12).** The Helm values `jwt.*` (controller flag `--jwt-policy`) bind JWT policies to HTTPRoutes and GRPCRoutes by name. Keys come from an https JWKS URL or are given inline (public keys only). A targeted route is served with its policy or refused, tenant limits (`jwksHosts`, `maxJwksUrls`, `maxRateLimitKeys`) apply, and an invalid policy stops the controller at start. New metrics `ferrum_controller_jwt_policy_loaded` and `ferrum_controller_jwt_targets`. Off by default. Routes that no policy names stay unauthenticated; read [the guide](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/kubernetes/jwt-authentication.md) before relying on it.
 - Book pages: [Distributed rate limiting](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/guide/distributed-rate-limiting.md), [on Kubernetes](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/kubernetes/distributed-rate-limiting.md) and the [runbook](https://github.com/aupv9/ferrum-gateway/blob/main/docs/book/src/operations/distributed-rate-limiting.md); configuration, controller and metrics references updated.
 
+- A tenant can upload JSON Web Key Sets and HMAC secrets as assets, so `auth.jwt` works in a tenant slice with `jwks.file` or `hmacSecretFile`. Only PEM files were accepted, and the default budget does not allow a JWKS URL.
+
 ### Changed
 
 - Routes with the same JWKS URL and settings share one key store and one background refresh, instead of one per route. A route added by a reload starts with the keys already loaded.
@@ -25,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a restart, the `admin` section of the configuration file replaces the one in the persisted state and its history, so `GET /v1/config` shows the section in use and writes and rollbacks keep working after it was changed.
 - Tenant-route references are validated against the composed configuration (found by the FR-19 integration suite).
 - Idle Redis connections that a middlebox dropped silently are no longer reused: TCP keepalive (15 s / 5 s), a 30 s idle cap, and a silent loss after at least 1 s idle no longer counts towards the breaker (FR-19 F-2).
+- With `admin.persistenceDir`, a restart applies the listeners, `limits.maxInFlight` and `limits.maxConnections` of the configuration file. The persisted ones came back, and a reload with the new ones was refused with "restart the process", so they could never be changed.
+- A tenant that rotates a certificate to a new key no longer loses it between the two uploads. The first file waits (`202`, `pending`) and the old pair stays in service until the second one arrives. An upload that would take a served certificate or route out is refused with `422 asset_unusable`; it was accepted with `200`.
+- **Security:** `GET /v1/config` and the tenant views hide the values of credential headers such as `x-api-key`. A view that is edited and sent back keeps them.
+- **Security:** `chmod` alone on a tenant token file is noticed: a token file that becomes readable by others is disabled at once, and one that is fixed works again. Both needed a rewrite of the file.
+- **Security:** SIGHUP reloads, and admin API writes refused for their `If-Match`, query or body size, are recorded in the audit log.
 
 ### Known limitations
 

@@ -4,7 +4,7 @@ use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use ferrum_admin::{
-    AdminServer, AuditSink, ConfigApplier, ConfigManager, ConfigService, FileAuditSink,
+    AdminServer, AuditSink, ConfigApplier, ConfigManager, ConfigService, FileAuditSink, FileReload,
     StderrAuditSink, TenantHooks, TenantOptions, TenantService,
 };
 use ferrum_config::{StateStore, TlsAssets, collect_assets, config_digest};
@@ -208,28 +208,13 @@ pub fn prepare(config: Config, assets: TlsAssets) -> Result<Prepared, String> {
     let server = AdminServer::from_config_with_tenancy(
         &admin,
         manager,
-        audit,
+        audit.clone(),
         Some(Arc::new(move || metrics_plane.render_metrics())),
         tenants.clone(),
     )
     .map_err(|e| format!("admin: {e}"))?;
-    extras.reload = Some(match tenants {
-        // SIGHUP in delegated mode is a platform write: tenant objects in the file are refused
-        // and tenant slices stay as the tenants left them.
-        Some(tenants) => Arc::new(move |candidate| {
-            tenants
-                .put_platform(None, candidate, &[])
-                .map(|write| write.applied.revision)
-                .map_err(|e| e.to_string())
-        }),
-        None => Arc::new(move |candidate| {
-            let expected = service.current().revision;
-            service
-                .apply(expected, candidate)
-                .map(|applied| applied.revision)
-                .map_err(|e| e.to_string())
-        }),
-    });
+    let reload = FileReload::new(service, tenants, audit);
+    extras.reload = Some(Arc::new(move |loaded| reload.submit(loaded)));
     extras
         .extensions
         .push(("ferrum-admin".to_owned(), Arc::new(AdminExtension(server))));

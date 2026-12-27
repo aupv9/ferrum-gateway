@@ -17,10 +17,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    assets::public_digest,
     redact::{redact_config, redact_slice},
     server::{
         AdminScope, Ctx, Inner, ReqBody, Resp, config_error, error, json_resp, method_not_allowed,
-        parse_if_match, run_blocking, truncate,
+        parse_if_match, run_blocking, truncate, unredact,
     },
     tenants::{MAX_ASSET_BYTES, TenantError, TenantService, valid_asset_name},
 };
@@ -70,7 +71,7 @@ fn error_with(
     json_resp(status, &body)
 }
 
-fn result_of(error: &TenantError) -> &'static str {
+pub(crate) fn result_of(error: &TenantError) -> &'static str {
     match error {
         TenantError::Invalid { .. } => "invalid",
         TenantError::Conflict { .. } | TenantError::AssetInUse(_) => "conflict",
@@ -500,10 +501,25 @@ impl Inner {
             Ok(n) => n,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit_for(
+                    ctx,
+                    Some(tenant),
+                    "tenant.apply",
+                    None,
+                    None,
+                    None,
+                    "invalid",
+                );
                 return r;
             }
         };
-        let slice = match self.read_slice(ctx, req, service, tenant).await {
+        let slice = match self
+            .read_slice(ctx, req, service, tenant)
+            .await
+            .and_then(|slice| match service.tenant_slice(tenant) {
+                Some((revision, current)) if revision == expected => unredact(ctx, slice, &current),
+                _ => Ok(slice), // refused as a conflict below
+            }) {
             Ok(s) => s,
             Err(r) => {
                 self.manager.record_rejected();
@@ -545,7 +561,13 @@ impl Inner {
         if let Some(r) = self.rate_limited(ctx, tenant, "tenant.validate") {
             return r;
         }
-        let slice = match self.read_slice(ctx, req, service, tenant).await {
+        let slice = match self
+            .read_slice(ctx, req, service, tenant)
+            .await
+            .and_then(|slice| match service.tenant_slice(tenant) {
+                Some((_, current)) => unredact(ctx, slice, &current),
+                None => Ok(slice),
+            }) {
             Ok(s) => s,
             Err(r) => {
                 self.audit_for(
@@ -617,6 +639,15 @@ impl Inner {
             Ok(n) => n,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit_for(
+                    ctx,
+                    Some(tenant),
+                    "tenant.rollback",
+                    None,
+                    None,
+                    None,
+                    "invalid",
+                );
                 return r;
             }
         };
@@ -624,6 +655,15 @@ impl Inner {
             Ok(b) => b,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit_for(
+                    ctx,
+                    Some(tenant),
+                    "tenant.rollback",
+                    Some(expected),
+                    None,
+                    None,
+                    "invalid",
+                );
                 return r;
             }
         };
@@ -705,7 +745,7 @@ impl Inner {
                 return r;
             }
         };
-        let digest = sha256_hex(&bytes);
+        let digest = public_digest(&bytes);
         let worker = Arc::clone(service);
         let (owner, file) = (tenant.to_owned(), name.to_owned());
         let outcome = run_blocking(move || worker.put_asset(&owner, &file, &bytes))
@@ -719,14 +759,24 @@ impl Inner {
                     "tenant.asset.put",
                     None,
                     write.composed_revision,
-                    Some(digest),
-                    "ok",
+                    digest,
+                    if write.waiting.is_some() {
+                        "pending"
+                    } else {
+                        "ok"
+                    },
                 );
                 let mut body = serde_json::to_value(&write.asset).unwrap_or(Value::Null);
                 if let (Some(map), Some(rev)) = (body.as_object_mut(), write.composed_revision) {
                     map.insert("composedRevision".to_owned(), json!(rev));
                 }
-                json_resp(StatusCode::OK, &body)
+                let Some(reason) = write.waiting else {
+                    return json_resp(StatusCode::OK, &body);
+                };
+                if let Some(map) = body.as_object_mut() {
+                    map.insert("message".to_owned(), json!(reason));
+                }
+                json_resp(StatusCode::ACCEPTED, &body)
             }
             Err(e) => {
                 self.audit_for(
@@ -735,7 +785,7 @@ impl Inner {
                     "tenant.asset.put",
                     None,
                     None,
-                    Some(digest),
+                    digest,
                     result_of(&e),
                 );
                 tenant_error(ctx, &e)
@@ -890,6 +940,7 @@ impl Inner {
             Ok(n) => n,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "apply", None, None, None, "invalid");
                 return r;
             }
         };
@@ -897,10 +948,18 @@ impl Inner {
             Ok(r) => r,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "apply", Some(expected), None, None, "invalid");
                 return r;
             }
         };
-        let config = match self.read_config_body(ctx, req).await {
+        let config = match self.read_config_body(ctx, req).await.and_then(|c| {
+            let (revision, base) = service.platform_view();
+            if revision == expected {
+                unredact(ctx, c, &base)
+            } else {
+                Ok(c) // refused as a conflict below
+            }
+        }) {
             Ok(c) => c,
             Err(r) => {
                 self.manager.record_rejected();
@@ -930,9 +989,16 @@ impl Inner {
         let current = service.platform_revision();
         let remove = match remove_tenants(ctx, query) {
             Ok(r) => r,
-            Err(r) => return r,
+            Err(r) => {
+                self.audit(ctx, "validate", Some(current), None, None, "invalid");
+                return r;
+            }
         };
-        let config = match self.read_config_body(ctx, req).await {
+        let config = match self
+            .read_config_body(ctx, req)
+            .await
+            .and_then(|c| unredact(ctx, c, &service.platform_view().1))
+        {
             Ok(c) => c,
             Err(r) => {
                 self.audit(ctx, "validate", Some(current), None, None, "invalid");
@@ -979,6 +1045,7 @@ impl Inner {
             Ok(n) => n,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "rollback", None, None, None, "invalid");
                 return r;
             }
         };
@@ -986,6 +1053,7 @@ impl Inner {
             Ok(b) => b,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "rollback", Some(expected), None, None, "invalid");
                 return r;
             }
         };

@@ -194,10 +194,10 @@ def main(binary):
 
             # Audit log has the actions and no secrets or bodies.
             audit = (state / "audit.jsonl").read_text()
-            for action in ("apply", "rollback", "validate"):
+            for action in ("apply", "rollback", "validate", "reload"):
                 assert f'"action":"{action}"' in audit, audit
             assert TOKEN not in audit and "pathPrefix" not in audit
-            print("PASS audit log records apply/rollback/validate without secrets or bodies")
+            print("PASS audit log records apply/rollback/validate/reload without secrets or bodies")
 
             # Persist a state that differs from the file, then restart.
             api(admin, "PUT", "/v1/config", config(gateway_port, admin, state, one.server_port),
@@ -243,6 +243,28 @@ def main(binary):
                                   headers={"If-Match": '"6"'})
             assert status == 200 and served_by(gateway_port) == "one", data
         print("PASS restart with a new admin section: old token refused, SIGHUP and rollback still work")
+
+        # A listener change is refused by every reload with "restart the process", so the restart has
+        # to apply it. Everything that reloads live still comes from the persisted state until SIGHUP.
+        extra_port = free_port()
+        moved["listeners"].append({"name": "extra", "bind": f"{HOST}:{extra_port}", "protocol": "http"})
+        moved["routes"].append(dict(moved["routes"][0], id="extra", listener="extra"))
+        moved["limits"] = {"maxInFlight": 777}
+        with gateway(binary, path, gateway_port, admin, metrics) as process:
+            replace_config(path, moved)
+            process.send_signal(signal.SIGHUP)
+            eventually(lambda: '"result":"invalid"' in (state / "audit.jsonl").read_text().splitlines()[-1],
+                       "the refused reload in the audit log")
+            assert api(admin, "GET", "/v1/status", token=new)[1]["committedRevision"] == 7
+        with gateway(binary, path, gateway_port, admin, metrics) as process:
+            wait_for_listener(process, extra_port)
+            status, view, _ = api(admin, "GET", "/v1/config", token=new)
+            assert view["revision"] == 8 and view["config"]["limits"]["maxInFlight"] == 777, view
+            assert served_by(gateway_port) == "one" and get(extra_port)[0] == 404
+            process.send_signal(signal.SIGHUP)
+            eventually(lambda: get(extra_port)[0] == 200, "SIGHUP after the listener change")
+            assert served_by(extra_port) == "two" and served_by(gateway_port) == "two"
+        print("PASS restart applies a new listener and maxInFlight (revision 8), SIGHUP the rest")
 
         # Damaged current generation falls back to the previous generation.
         (state / "state.json").write_text("{ truncated")

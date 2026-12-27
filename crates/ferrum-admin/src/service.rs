@@ -15,6 +15,8 @@ use ferrum_config::{
 };
 use ferrum_model::Config;
 
+use crate::startup::{Taken, take_restart_only};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagerError {
     /// Semantic validation failed (HTTP 422).
@@ -165,16 +167,18 @@ pub struct ConfigService {
     assets: Mutex<VecDeque<(u64, Arc<TlsAssets>)>>,
     retained: usize,
     recovered_from_backup: bool,
+    /// The configuration file changed a restart-only setting of the recovered state.
+    restart_changed: bool,
 }
 
 impl ConfigService {
     /// Recover from `store` if it holds state (it wins over `initial`, per
     /// TDD section 8), otherwise start `initial` as revision 1 and commit it.
     ///
-    /// The `admin` section is the exception: the process runs with the one in `initial`, so it
-    /// replaces the section of every recovered revision. Otherwise the active revision would
-    /// describe an admin API that is not running, and every write or rollback after a restart
-    /// that changed the section would be refused as a change to it.
+    /// The settings the process reads once at start are the exception (see `startup.rs`): a
+    /// reload that changes one is refused, so they come from `initial`, here and in every
+    /// retained revision. A changed `admin` section is replaced in place; any other change makes
+    /// a new revision, because the data plane serves something else than the persisted one.
     pub fn open(
         initial: Config,
         retained_history: usize,
@@ -182,6 +186,8 @@ impl ConfigService {
         applier: Arc<dyn ConfigApplier>,
     ) -> Result<Self, ManagerError> {
         let mut from_backup = false;
+        let mut taken = Taken::default();
+        let delegated = initial.tenancy.is_some();
         let recovered = match &store {
             Some(store) => store
                 .recover()
@@ -191,9 +197,9 @@ impl ConfigService {
         let revisions = match recovered {
             Some(mut state) => {
                 from_backup = state.from_backup;
-                state.config.admin.clone_from(&initial.admin);
+                taken = take_restart_only(&mut state.config, &initial);
                 for (_, config) in &mut state.history {
-                    config.admin.clone_from(&initial.admin);
+                    take_restart_only(config, &initial);
                 }
                 RevisionManager::restore(
                     state.revision,
@@ -213,7 +219,7 @@ impl ConfigService {
             }
         };
         let applied = AtomicU64::new(revisions.current().revision);
-        Ok(Self {
+        let service = Self {
             revisions,
             store,
             applier,
@@ -222,7 +228,25 @@ impl ConfigService {
             assets: Mutex::new(VecDeque::new()),
             retained: retained_history,
             recovered_from_backup: from_backup,
-        })
+            restart_changed: taken.changed,
+        };
+        if !taken.dropped_routes.is_empty() {
+            eprintln!(
+                "Recovered routes left out because their listener is not in the configuration file: {}",
+                taken.dropped_routes.join(", ")
+            );
+        }
+        // In multi-tenant mode the composed configuration is adopted by `TenantService::open`.
+        if taken.changed && !delegated {
+            let config = (*service.current().config).clone();
+            service.adopt_startup(config)?;
+        }
+        Ok(service)
+    }
+
+    /// The configuration file changed a setting that only a restart can apply.
+    pub(crate) fn restart_changed(&self) -> bool {
+        self.restart_changed
     }
 
     /// Remember the validated assets the data plane started with (`revision` is the active

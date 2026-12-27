@@ -2013,6 +2013,202 @@ async fn fr17_assets_are_write_only_confined_and_bounded() {
     panic!("the asset count is not bounded");
 }
 
+impl Env {
+    async fn acme_asset(&self, name: &str, bytes: &[u8]) -> Reply {
+        let path = format!("/v1/tenants/acme/assets/{name}");
+        call(&self.server, Some(ACME_TOKEN), "PUT", &path, None, bytes).await
+    }
+
+    fn acme_file(&self, dir: &Path, name: &str) -> Vec<u8> {
+        fs::read(state_dir(dir).join("tenants/acme").join(name)).unwrap()
+    }
+
+    fn acme_excluded(&self) -> Vec<String> {
+        let status = self.service.tenant_status("acme").unwrap();
+        status.excluded.iter().map(|e| e.id.clone()).collect()
+    }
+}
+
+/// `(certificate, key)` in PEM.
+fn credentials(dir: &Path, stem: &str, host: &str) -> (Vec<u8>, Vec<u8>) {
+    let cert = write_cert(dir, stem, &[host]);
+    (cert, fs::read(dir.join(format!("{stem}.key"))).unwrap())
+}
+
+// The API takes one file per request, so a rotation to a new key passes through a state in which
+// the files do not match. The served certificate must survive it.
+#[tokio::test]
+async fn fr17_rotating_a_certificate_to_a_new_key_never_drops_it() {
+    let d = tmp();
+    let cfg = Cfg {
+        tls: true,
+        ..Cfg::default()
+    };
+    let env = env_in(d.path(), &cfg, TenantHooks::default());
+    let scratch = d.path().join("scratch");
+    let (old_cert, old_key) = credentials(&scratch, "old", "acme.example.com");
+    let (cert, key) = credentials(&scratch, "new", "acme.example.com");
+    assert_eq!(env.acme_asset("web.pem", &old_cert).await.status, 200);
+    assert_eq!(env.acme_asset("web.key", &old_key).await.status, 200);
+    let slice = json!({
+        "apiVersion": "ferrum.io/v1alpha1",
+        "certificates": [{"id": "web", "certFile": "web.pem", "keyFile": "web.key",
+                          "hosts": ["acme.example.com"], "listeners": ["secure"]}],
+    })
+    .to_string();
+    assert_eq!(env.put_acme(1, &slice).await.status, 200);
+    let revision = env.manager.current().revision;
+
+    let r = env.acme_asset("web.pem", &cert).await;
+    assert_eq!((r.status, r.json()["pending"].clone()), (202, json!(true)));
+    assert!(
+        r.json()["message"].as_str().unwrap().contains("web.key"),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        env.manager.current().revision,
+        revision,
+        "nothing published"
+    );
+    assert_eq!(env.acme_file(d.path(), "web.pem"), old_cert);
+    assert_eq!(env.acme_excluded(), Vec::<String>::new());
+    let list = env.acme("GET", "/v1/tenants/acme/assets", None, "").await;
+    let pending: Vec<_> = list
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["name"].clone(), a["pending"].clone()))
+        .collect();
+    assert_eq!(
+        pending,
+        [
+            (json!("web.key"), Value::Null),
+            (json!("web.pem"), json!(true))
+        ]
+    );
+
+    let r = env.acme_asset("web.key", &key).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["composedRevision"], json!(revision + 1));
+    assert_eq!(env.acme_file(d.path(), "web.pem"), cert);
+    assert_eq!(env.acme_file(d.path(), "web.key"), key);
+    assert_eq!(env.acme_excluded(), Vec::<String>::new());
+    let left = fs::read_dir(state_dir(d.path()).join("tenants/acme")).unwrap();
+    assert_eq!(left.count(), 2, "no pending file is left");
+
+    // A complete pair that cannot serve the host is refused, and the old one stays.
+    let (other_cert, other_key) = credentials(&scratch, "other", "elsewhere.example.com");
+    assert_eq!(env.acme_asset("web.pem", &other_cert).await.status, 202);
+    let r = env.acme_asset("web.key", &other_key).await;
+    assert_eq!((r.status, r.code().as_str()), (422, "asset_unusable"));
+    assert_eq!(env.acme_file(d.path(), "web.pem"), cert);
+    assert_eq!(env.acme_file(d.path(), "web.key"), key);
+    assert_eq!(env.acme_excluded(), Vec::<String>::new());
+    // So is a file of the wrong kind.
+    let r = env.acme_asset("web.pem", &key).await;
+    assert_eq!((r.status, r.code().as_str()), (422, "asset_unusable"));
+}
+
+// JWT for tenants: the default quota has no JWKS URLs, so the keys have to come from an asset.
+#[tokio::test]
+async fn fr12_fr17_a_tenant_can_upload_jwks_and_hmac_files() {
+    let d = tmp();
+    let env = env_in(d.path(), &Cfg::default(), TenantHooks::default());
+    let secret = "a-shared-secret-of-more-than-32-bytes";
+    let jwks = |kid: &str| {
+        json!({"keys": [{"kty": "EC", "kid": kid, "crv": "P-256", "alg": "ES256",
+                         "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                         "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]})
+        .to_string()
+    };
+    let r = env.acme_asset("idp.json", jwks("one").as_bytes()).await;
+    assert_eq!((r.status, r.json()["kind"].clone()), (200, json!("jwks")));
+    let r = env.acme_asset("hmac", secret.as_bytes()).await;
+    assert_eq!((r.status, r.json()["kind"].clone()), (200, json!("secret")));
+    let route = |id: &str, jwt: Value| {
+        json!({"id": id, "listener": "web", "host": "acme.example.com",
+               "pathPrefix": format!("/{id}"), "upstream": "u",
+               "auth": {"jwt": jwt}})
+    };
+    let common = |mut jwt: Value| {
+        jwt["issuers"] = json!(["https://idp.example.com"]);
+        jwt["audiences"] = json!(["api"]);
+        jwt
+    };
+    let slice = json!({
+        "apiVersion": "ferrum.io/v1alpha1",
+        "routes": [
+            route("ec", common(json!({"algorithms": ["ES256"], "jwks": {"file": "idp.json"}}))),
+            route("hs", common(json!({"algorithms": ["HS256"], "hmacSecretFile": "hmac"}))),
+        ],
+        "upstreams": [{"id": "u", "endpoints": [{"address": "10.20.0.5:8080", "weight": 1}]}],
+    })
+    .to_string();
+    let r = env.put_acme(1, &slice).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["excluded"], json!([]), "{}", r.body);
+
+    // Rotation publishes a new revision; a file that would take the route out is refused.
+    let revision = env.manager.current().revision;
+    let r = env.acme_asset("idp.json", jwks("two").as_bytes()).await;
+    assert_eq!(r.json()["composedRevision"], json!(revision + 1));
+    let r = env.acme_asset("idp.json", secret.as_bytes()).await;
+    assert_eq!((r.status, r.code().as_str()), (422, "asset_unusable"));
+    assert_eq!(env.acme_file(d.path(), "idp.json"), jwks("two").as_bytes());
+    assert_eq!(env.acme_excluded(), Vec::<String>::new());
+
+    // Neither the secret nor its digest leaves the process.
+    let digest = ferrum_config::sha256_hex(secret.as_bytes());
+    let list = env.acme("GET", "/v1/tenants/acme/assets", None, "").await;
+    let audit = format!("{:?}", env.audit.records());
+    for text in [&list.body, &audit] {
+        assert!(!text.contains(secret) && !text.contains(&digest), "{text}");
+    }
+}
+
+// The view hides credential headers; editing it and sending it back keeps them.
+#[tokio::test]
+async fn fr14_fr17_credential_headers_are_hidden_and_survive_an_edit() {
+    let d = tmp();
+    let env = env_in(d.path(), &Cfg::default(), TenantHooks::default());
+    let slice = json!({
+        "apiVersion": "ferrum.io/v1alpha1",
+        "routes": [{"id": "r", "listener": "web", "host": "acme.example.com", "pathPrefix": "/",
+                    "upstream": "u", "headers": {"request": {
+                        "set": [{"name": "x-api-key", "value": "upstream-credential"}]}}}],
+        "upstreams": [{"id": "u", "endpoints": [{"address": "10.20.0.5:8080", "weight": 1}]}],
+    });
+    assert_eq!(env.put_acme(1, &slice.to_string()).await.status, 200);
+    let view = env.acme("GET", "/v1/tenants/acme/config", None, "").await;
+    let composed = env
+        .platform("GET", "/v1/config?view=composed", None, "")
+        .await;
+    for r in [&view, &composed] {
+        assert!(r.body.contains("[redacted]"), "{}", r.body);
+        assert!(!r.body.contains("upstream-credential"), "{}", r.body);
+    }
+    let mut edited = view.json()["config"].clone();
+    edited["routes"][0]["pathPrefix"] = json!("/v2");
+    let r = env.put_acme(2, &edited.to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let route = &env.service.tenant_slice("acme").unwrap().1.routes[0];
+    let set = &route
+        .headers
+        .as_ref()
+        .unwrap()
+        .request
+        .as_ref()
+        .unwrap()
+        .set;
+    assert_eq!(set[0].value, "upstream-credential");
+    // The marker never becomes a value.
+    edited["routes"][0]["id"] = json!("renamed");
+    let r = env.put_acme(3, &edited.to_string()).await;
+    assert_eq!((r.status, r.code().as_str()), (422, "redacted_value"));
+}
+
 async fn globex_assets(env: &Env) -> usize {
     env.globex("GET", "/v1/tenants/globex/assets", None, "")
         .await
@@ -2127,6 +2323,39 @@ async fn f030_a_restart_adopts_the_admin_section_of_the_file() {
         .rollback_platform(platform, 1)
         .expect("rollback");
     assert_eq!(env.manager.current().config.admin, running);
+}
+
+// Same for the listeners: composing from the persisted platform base would bring the old set back.
+#[tokio::test]
+async fn f030_a_restart_adopts_the_listeners_of_the_file() {
+    let d = tmp();
+    {
+        let env = env_in(d.path(), &Cfg::default(), TenantHooks::default());
+        assert_eq!(env.put_acme(1, &acme_slice("/first")).await.status, 200);
+    }
+    let with_tls = Cfg {
+        tls: true,
+        ..Cfg::default()
+    };
+    let env = env_in(d.path(), &with_tls, TenantHooks::default());
+    let names = |config: &Config| -> Vec<String> {
+        config.listeners.iter().map(|l| l.name.clone()).collect()
+    };
+    let current = env.manager.current();
+    assert_eq!(names(&current.config), ["web", "secure"]);
+    assert_eq!(current.revision, 3);
+    assert_eq!(current.config.routes.len(), 2, "the tenant route survives");
+    let (platform, base) = env.service.platform_view();
+    assert_eq!(
+        (platform, names(&base)),
+        (2, vec!["web".into(), "secure".into()])
+    );
+    assert_eq!(env.put_acme(2, &acme_slice("/second")).await.status, 200);
+    drop(env);
+
+    let env = env_in(d.path(), &with_tls, TenantHooks::default());
+    assert_eq!(env.manager.current().revision, 4, "no churn");
+    assert_eq!(env.service.platform_revision(), 2);
 }
 
 #[tokio::test]

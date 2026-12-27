@@ -4,18 +4,24 @@ Two tenants plus the platform on one gateway: every row of the design section 5.
 live traffic and the admin API, quotas (429 / 503) with other tenants and the platform still
 served, attribution in metrics and audit, tenant visibility (404 / 403), forged headers,
 SIGHUP, platform PUT/rollback not touching slices, the removeTenants guard, budget lowering
-(visible exclusions) and recovery of slices after a restart.
+(visible exclusions), recovery of slices after a restart, a listener added by a restart, and
+certificate and JWT key rotation through the asset API.
 
 Usage: python3 -B tests/integration/tenant_isolation_smoke.py target/debug/ferrum
 """
 
+import base64
+import hashlib
+import hmac
 import json
+import ssl
 import sys
 import time
 
 from tenant_common import (
-    PLATFORM_TOKEN, TENANT_TOKENS, Report, eventually, http, platform_config, reasons, revision_of,
-    route, serve, slice_for, stack, tenant_entry, upstream, write_config,
+    HOST, PLATFORM_TOKEN, TENANT_TOKENS, Report, eventually, free_port, http, https_get, platform_config,
+    reasons, revision_of, route, self_signed, serve, served_certificate, slice_for, stack, tenant_entry,
+    upstream, write_config,
 )
 from concurrent.futures import ThreadPoolExecutor
 
@@ -314,6 +320,74 @@ def main(binary):
         slice_after = tenant_view(s, "acme", "/config")[1]
         r.check(slice_after["config"] == slice_before["config"] and s.serve("acme.test", "/app")[:2] == (200, "one")
                 and s.serve("globex.test", "/app")[:2] == (200, "two"), "slices recover from the sidecar after a restart")
+
+        # ---- a new listener needs a restart, and the restart applies it ---------------------
+        https_port = free_port()
+        platform_cert, platform_key = self_signed(s.directory, "platform", "platform.test")
+        wider = json.loads(json.dumps(s.config))
+        wider["listeners"].append({
+            "name": "https", "bind": f"{HOST}:{https_port}", "protocol": "https",
+            "tls": {"certFile": str(platform_cert), "keyFile": str(platform_key)}})
+        for tenant in wider["tenancy"]["tenants"]:
+            if tenant["id"] == "acme":
+                tenant["listeners"].append("https")
+        status, data = s.platform(wider, expect=None)
+        r.check(status == 422 and "restart" in data.get("message", ""), "a live listener change is refused", (status, data))
+        write_config(s.path, wider)
+        s.stop()
+        s.start()
+        r.check(https_get(https_port, "platform.test")[0] == 404 and s.serve("acme.test", "/app")[:2] == (200, "one"),
+                "the restart opens the new listener and keeps the recovered slices")
+        s.hup()
+        eventually(lambda: "https" in json.dumps(
+            next(t for t in s.api("GET", "/v1/config")[1]["config"]["tenancy"]["tenants"] if t["id"] == "acme")),
+            "SIGHUP to apply the rest of the file")
+        r.passed("SIGHUP is accepted after the restart")
+        s.config = wider
+
+        # ---- certificate rotation and JWT keys through the asset API ------------------------
+        def upload(name, content, wanted=200):
+            status, data, _ = s.api("PUT", f"/v1/tenants/acme/assets/{name}", token=TENANT_TOKENS["acme"],
+                                    raw=content, content_type="application/octet-stream")
+            assert status == wanted, (name, status, data)
+            return data
+
+        pairs = [self_signed(s.directory, stem, "acme.test") for stem in ("first", "second")]
+        der = [ssl.PEM_cert_to_DER_cert(cert.read_text()) for cert, _ in pairs]
+        secret, claims = b"k" * 48, {"iss": "https://idp.test", "aud": "api", "exp": int(time.time()) + 600}
+        upload("web.pem", pairs[0][0].read_bytes())
+        upload("web.key", pairs[0][1].read_bytes())
+        upload("hmac", secret)
+        s.slice("acme", slice_for(
+            [upstream("ua", one)],
+            [route("app", "acme.test", "/app", "ua"),
+             route("jwt", "acme.test", "/jwt", "ua", listener="https", auth={"jwt": {
+                 "issuers": [claims["iss"]], "audiences": [claims["aud"]], "algorithms": ["HS256"],
+                 "hmacSecretFile": "hmac"}})],
+            [{"id": "web", "certFile": "web.pem", "keyFile": "web.key", "hosts": ["acme.test"],
+              "listeners": ["https"]}]))
+
+        def bearer(key):
+            part = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+            signing = f"{part(json.dumps({'alg': 'HS256'}).encode())}.{part(json.dumps(claims).encode())}"
+            return f"Bearer {signing}.{part(hmac.new(key, signing.encode(), hashlib.sha256).digest())}"
+
+        def with_token(key):
+            return https_get(https_port, "acme.test", "/jwt", headers={"Authorization": bearer(key)})[0]
+
+        r.check(served_certificate(https_port, "acme.test") == der[0], "tenant certificate is served")
+        r.check(with_token(secret) == 200 and with_token(b"x" * 48) == 401,
+                "JWT with an uploaded HMAC secret works for a tenant")
+        waiting = upload("web.key", pairs[1][1].read_bytes(), wanted=202)
+        r.check(waiting.get("pending") is True and served_certificate(https_port, "acme.test") == der[0],
+                "a new key alone waits and the old certificate stays in service", waiting)
+        upload("web.pem", pairs[1][0].read_bytes())
+        r.check(served_certificate(https_port, "acme.test") == der[1], "the matching certificate completes the rotation")
+        upload("hmac", b"n" * 48)
+        r.check(with_token(b"n" * 48) == 200 and with_token(secret) == 401, "a rotated HMAC secret replaces the old one")
+        records = [json.loads(line) for line in (s.state / "audit.jsonl").read_text().splitlines()]
+        r.check(any(x["actor"] == "system:sighup" and x["result"] == "ok" for x in records),
+                "SIGHUP reloads are in the audit log")
 
         # ---- removeTenants guard ----------------------------------------------------------
         without = json.loads(json.dumps(s.config))

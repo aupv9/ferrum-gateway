@@ -30,7 +30,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9901/v1/status
 |---|---|---|
 | `GET /healthz`, `HEAD /healthz` | none | Liveness. `200 {"status":"ok"}`. |
 | `GET /readyz`, `HEAD /readyz` | none | `200 {"ready":true}` when every listener accepts and the committed revision is applied. `503 {"ready":false}` while starting, while draining, or after a failed apply. |
-| `GET /v1/config` | token | The active configuration with secrets redacted and file paths kept. Body `{"revision": N, "config": {...}}`, header `ETag: "N"`. |
+| `GET /v1/config` | token | The active configuration with secrets and credential header values redacted and file paths kept. A redacted value sent back on `PUT` keeps the value in use. Body `{"revision": N, "config": {...}}`, header `ETag: "N"`. |
 | `POST /v1/config:validate` | token | Full validation including asset files and a dry-run compile against the live data plane. Changes nothing. `200 {"valid": true, "digest": "..."}`. |
 | `PUT /v1/config` | token, role `write` | Publish a new configuration. Requires `If-Match`. `200 {"revision", "previousRevision", "digest"}`. |
 | `POST /v1/config:rollback` | token, role `write` | Body `{"targetRevision": N}`. Republishes retained content as a new revision. Requires `If-Match`. Same response as `PUT`. |
@@ -59,6 +59,7 @@ Changes to the `admin` section, to listeners, to `limits.maxInFlight` and to `li
 | Status | When |
 |---|---|
 | 200 | Success. |
+| 202 | Tenant asset stored, but it waits for the other half of its certificate (`pending`). |
 | 400 | Syntax error, invalid JSON body for rollback, bad `If-Match`. |
 | 401 | Missing or malformed credentials. |
 | 403 | Wrong token, or a certificate without an identity or role for this call. |
@@ -67,7 +68,7 @@ Changes to the `admin` section, to listeners, to `limits.maxInFlight` and to `li
 | 412 | `If-Match` does not match the current revision. |
 | 413 | Body over the cap. |
 | 415 | Unsupported content type. |
-| 422 | The document parsed but failed validation. `field` holds the path. |
+| 422 | The document parsed but failed validation, or it carries a `[redacted]` value with nothing to restore (`redacted_value`). `field` holds the path. |
 | 428 | `If-Match` missing on `PUT` or rollback. |
 | 429 | Authentication throttle (or, in tenant mode, a tenant write budget). |
 | 500 | Internal error (a bug; please report it). |
@@ -92,7 +93,7 @@ Codes you can see on the platform endpoints: `unauthenticated` (401), `forbidden
 
 ## Audit log
 
-One JSON line per action in `persistenceDir/audit.jsonl` (rotated to `.1` at 10 MiB), or on standard error prefixed `audit` when no persistence directory is set. Fields: `timestampMs`, `requestId`, `actor`, `action`, `priorRevision`, `newRevision`, `digest`, `result`. Bodies and secrets are never logged. The actor is `token@<peer-ip>` or `token@unix`. The queue is bounded and drops are counted.
+One JSON line per action in `persistenceDir/audit.jsonl` (rotated to `.1` at 10 MiB), or on standard error prefixed `audit` when no persistence directory is set. Fields: `timestampMs`, `requestId`, `actor`, `action`, `priorRevision`, `newRevision`, `digest`, `result`. Bodies and secrets are never logged. The actor is `token@<peer-ip>` or `token@unix`, and `system:sighup` for a reload (action `reload`). The queue is bounded and drops are counted.
 
 ## Multi-tenant endpoints
 
@@ -109,8 +110,8 @@ These exist only when the config has a `tenancy` section; otherwise `/v1/tenants
 | `GET /v1/tenants/{t}/status` | platform or own | Revisions, readiness, usage, budgets, runtime counts and excluded objects. |
 | `GET /v1/tenants/{t}/audit?limit=N` | platform or own | The tenant's last N audit records (1 to 256, default 100). |
 | `GET /v1/tenants/{t}/metrics` | platform or own | Prometheus text limited to the tenant's series. |
-| `PUT /v1/tenants/{t}/assets/{name}` | platform or own `write` | Upload a PEM (at most 1 MiB, 32 assets and 4 MiB per tenant). |
-| `GET /v1/tenants/{t}/assets` | platform or own | List assets (name, sha256, size, `notAfter`). Contents are never readable. |
+| `PUT /v1/tenants/{t}/assets/{name}` | platform or own `write` | Upload a PEM certificate or key, a JSON Web Key Set or an HMAC secret (at most 1 MiB, 32 assets and 4 MiB per tenant). 202 while half of a new certificate pair waits for the other; 422 `asset_unusable` when the file would take a served object out. |
+| `GET /v1/tenants/{t}/assets` | platform or own | List assets (name, kind, sha256 except for secrets, size, `notAfter`, `pending`). Contents are never readable. |
 | `DELETE /v1/tenants/{t}/assets/{name}` | platform or own `write` | Delete an asset; 409 while the live slice references it. |
 
 In tenant mode `GET /v1/config`, `PUT /v1/config` and the platform rollback work on the platform base config, and a tenant write is limited to `budgets.maxWritesPerMinute` per minute (429 `write_rate_exceeded` with `Retry-After`). The complete rules are in [Multi-tenancy](../guide/multi-tenancy.md) and in the repository reference linked above.
