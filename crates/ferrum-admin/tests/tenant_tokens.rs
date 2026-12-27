@@ -251,6 +251,71 @@ async fn fr17_an_unusable_token_file_fails_closed_and_recovers_when_fixed() {
     assert_eq!(status(&env, ADMIN).await, 200);
 }
 
+/// `chmod` leaves content, size and mtime alone.
+fn chmod(env: &Env, name: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(env.dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[tokio::test]
+async fn fr17_a_mode_change_alone_disables_and_restores_a_token() {
+    let env = env();
+    assert_eq!(status(&env, ACME).await, 200);
+    chmod(&env, "acme.token", 0o644);
+    assert_eq!(status(&env, ACME).await, 403, "readable by others");
+    chmod(&env, "acme.token", 0o600);
+    assert_eq!(
+        status(&env, ACME).await,
+        200,
+        "fixed without rewriting the file"
+    );
+    let rejected = actions(&env)
+        .iter()
+        .filter(|(a, _, _)| a == "tenant:token:rejected")
+        .count();
+    assert_eq!(rejected, 1);
+}
+
+#[tokio::test]
+async fn fr17_a_token_refused_as_a_duplicate_works_once_the_other_one_is_replaced() {
+    let env = env();
+    let acme = env.dir.join("acme.token");
+    let globex = put_token(&env.dir, "globex.token", GLOBEX, 0o600);
+    publish(
+        &env,
+        &[
+            ("globex", &globex, "globex.example.com"),
+            ("acme", &acme, "acme.example.com"),
+        ],
+        &[],
+    );
+    assert_eq!(status(&env, ACME).await, 200);
+    // Globex's file becomes a copy of acme's token and is refused.
+    put_token(&env.dir, "globex.token", ACME, 0o600);
+    assert_eq!(status(&env, GLOBEX).await, 403);
+    // Acme moves on; nobody touches globex's file again.
+    put_token(&env.dir, "acme.token", GLOBEX, 0o600);
+    let owner = |token: &'static str, tenant: &'static str| {
+        let server = &env.server;
+        async move {
+            let req = Request::builder()
+                .uri(format!("/v1/tenants/{tenant}/config"))
+                .header("host", "admin")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            server
+                .handle(req, Some("127.0.0.1".parse().unwrap()))
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(owner(ACME, "globex").await, 200, "no longer a duplicate");
+    assert_eq!(owner(GLOBEX, "acme").await, 200);
+    assert_ne!(owner(ACME, "acme").await, 200);
+}
+
 #[tokio::test]
 async fn fr17_a_flood_of_unknown_tokens_does_not_lock_out_a_rotated_token() {
     // Review fix: unknown-token syncs are rate bounded; legitimate rotation still gets through

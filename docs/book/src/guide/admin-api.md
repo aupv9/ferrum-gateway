@@ -122,7 +122,7 @@ curl -s -H "Authorization: Bearer $TOKEN" $ADMIN/v1/status
 curl -si -H "Authorization: Bearer $TOKEN" $ADMIN/v1/config
 ```
 
-The response is `{"config": {...}, "revision": N}` with an `ETag: "N"` header. Secrets are redacted and file paths are kept, so the view is safe to paste into a ticket. Other read-only endpoints are `GET /healthz`, `GET /readyz` and `GET /metrics`. `/healthz` and `/readyz` need no token, and every other path needs one, including paths that do not exist.
+The response is `{"config": {...}, "revision": N}` with an `ETag: "N"` header. Secrets are redacted and file paths are kept, so the view is safe to paste into a ticket. That includes header values such as `x-api-key` or `authorization`: you can still edit the view and `PUT` it back, because `[redacted]` stands for the value that the same header of the same route has now. Do not save the view as your configuration file. Other read-only endpoints are `GET /healthz`, `GET /readyz` and `GET /metrics`. `/healthz` and `/readyz` need no token, and every other path needs one, including paths that do not exist.
 
 ## Apply a new configuration
 
@@ -174,6 +174,7 @@ The body may be JSON (`Content-Type: application/json`) or YAML (`application/ya
 | `428` | `If-Match` header missing. |
 | `412` | Stale: another change landed first. Fetch the config again and redo the edit. |
 | `422` | The configuration is invalid. `field` names the key, for example `routes[0].timeoutMs`. Nothing was changed. |
+| `422 redacted_value` | A header value is `[redacted]`, but the active configuration has no such header on that route. Send the real value. |
 | `422` | The change touches something that needs a restart (listeners, `limits.maxInFlight`, `limits.maxConnections`, the `admin` section). Nothing was changed. |
 
 Revisions are applied atomically exactly as for a `SIGHUP` reload: see [Reload, drain and lifecycle](lifecycle.md#reload-a-configuration). Certificates can be rotated this way too ([Listeners and TLS](tls.md#hot-certificate-reload)).
@@ -202,6 +203,7 @@ Every admin action, successful or refused, is one JSON line. With `persistenceDi
 ```
 
 - `actor` is `token@<peer-ip>` (or `token@unix`), or `mtls:<subject>@<peer-ip>` when a client certificate was used. There is one shared token, so the log cannot tell two token holders apart. Use mTLS identities for per-person attribution.
+- A `SIGHUP` reload has `actor` `system:sighup` and `action` `reload`, whether it was applied or refused.
 - `result` is `ok` or a refusal such as `conflict`, `unauthenticated`, `denied` or `denied_role`.
 - The log holds no request bodies and no secrets. Writes go through a bounded queue, so under extreme pressure lines are dropped and counted rather than blocking requests.
 
@@ -209,7 +211,7 @@ Every admin action, successful or refused, is one JSON line. With `persistenceDi
 
 With `persistenceDir`, the gateway writes the active revision and the retained history to `state.json` with a crash-safe sequence (temporary file, fsync, rename, directory fsync) and keeps the previous generation as `state.prev.json`.
 
-- **The persisted state wins at startup.** On restart the gateway starts from `state.json`, not from the configuration file, and validates it again. An edit to the file takes effect only after you submit it: send `SIGHUP`, or `PUT` it. The `admin` section is the exception: it always comes from the file, and it replaces the one in the recovered revision and in the history. To change it, edit the file and restart.
+- **The persisted state wins at startup.** On restart the gateway starts from `state.json`, not from the configuration file, and validates it again. An edit to the file takes effect only after you submit it: send `SIGHUP`, or `PUT` it. The settings that [only a restart can change](lifecycle.md#what-needs-a-restart) are the exception: the `admin` section, the listeners with their addresses, `limits.maxInFlight` and `limits.maxConnections` always come from the file. To change one, edit the file, restart, then send `SIGHUP` to apply the rest of the file, such as the routes of a new listener. Recovered routes whose listener is no longer in the file are left out, and the gateway names them on stderr.
 - A damaged `state.json` falls back to `state.prev.json` (`recoveredFromBackup: true` in `/v1/status`). If every generation is damaged, startup fails with exit code 1 instead of silently using the file.
 - If the install step fails after a commit, the revision stays committed, the API answers `503`, `/readyz` answers `503`, and `appliedRevision` lags `committedRevision`. Fix forward with another `PUT`.
 

@@ -38,7 +38,7 @@ use tokio::{
 
 use crate::{
     audit::{AuditRecord, AuditSink},
-    redact::redact_config,
+    redact::{redact_config, restore_redacted},
     service::{ConfigManager, ManagerError},
     tenant_http::tenants_subpath,
     tenants::{AuditRings, TenantService},
@@ -801,7 +801,7 @@ fn bind_unix_with(
     result
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -1335,8 +1335,13 @@ impl Inner {
     where
         B: ReqBody,
     {
-        let current = self.manager.current().revision;
-        let config = match self.read_config_body(ctx, req).await {
+        let view = self.manager.current();
+        let current = view.revision;
+        let config = match self
+            .read_config_body(ctx, req)
+            .await
+            .and_then(|c| unredact(ctx, c, &view.config))
+        {
             Ok(c) => c,
             Err(r) => {
                 self.audit(ctx, "validate", Some(current), None, None, "invalid");
@@ -1382,10 +1387,18 @@ impl Inner {
             Ok(n) => n,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "apply", None, None, None, "invalid");
                 return r;
             }
         };
-        let config = match self.read_config_body(ctx, req).await {
+        let config = match self.read_config_body(ctx, req).await.and_then(|c| {
+            let view = self.manager.current();
+            if view.revision == expected {
+                unredact(ctx, c, &view.config)
+            } else {
+                Ok(c) // refused as a conflict below
+            }
+        }) {
             Ok(c) => c,
             Err(r) => {
                 self.manager.record_rejected();
@@ -1414,6 +1427,7 @@ impl Inner {
             Ok(n) => n,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "rollback", None, None, None, "invalid");
                 return r;
             }
         };
@@ -1421,6 +1435,7 @@ impl Inner {
             Ok(b) => b,
             Err(r) => {
                 self.manager.record_rejected();
+                self.audit(ctx, "rollback", Some(expected), None, None, "invalid");
                 return r;
             }
         };
@@ -1602,6 +1617,24 @@ impl Inner {
         };
         parsed.map_err(|e| config_error(ctx, &e))
     }
+}
+
+/// Put back the values that the view of `current` does not show (see `redact.rs`).
+pub(crate) fn unredact<T: serde::Serialize + serde::de::DeserializeOwned>(
+    ctx: &Ctx,
+    candidate: T,
+    current: &T,
+) -> Result<T, Resp> {
+    restore_redacted(candidate, current).map_err(|place| {
+        error(
+            ctx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "redacted_value",
+            "the value is the redaction marker and the active configuration has no such entry; \
+             send the real value",
+            Some(&place),
+        )
+    })
 }
 
 /// 400 for syntax problems, 422 for schema and semantic errors of a parsed document.

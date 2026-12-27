@@ -67,7 +67,7 @@ If any step fails, the previous configuration (the last-known-good) stays in eff
 A reload that changes any of these is rejected, and the old configuration stays active:
 
 - the set of listeners, or a listener's `name`, `bind`, `protocol`, `tenant` or `maxConnections`,
-- `limits.maxInFlight` and `limits.maxConnections`,
+- `limits.maxInFlight` and `limits.maxConnections`, and the connection budget of a tenant (`budgets.maxConnections`),
 - the `admin` section, including adding or removing it. The file it names in `authTokenFile` is also read only at start: replacing its content needs a restart too.
 
 Certificates, routes, upstreams, policies and `limits.maxHeaderBytes` and `limits.maxBodyBytes` all reload live. Environment variables are read once at start and never reload.
@@ -76,7 +76,7 @@ Certificates, routes, upstreams, policies and `limits.maxHeaderBytes` and `limit
 
 When the config has an `admin` section, `SIGHUP`, `PUT /v1/config` and rollback all go through the same service: validate, persist, publish. `SIGHUP` re-reads the file and submits it as a new revision.
 
-> **Warning:** With `admin.persistenceDir` set, the persisted state wins on restart. If you changed the API configuration since the file was written, restarting with an edited file does not apply your edit. Send `SIGHUP` (or `PUT /v1/config`) to make the file the new revision. See [Admin API](admin-api.md#last-known-good-and-restart).
+> **Warning:** With `admin.persistenceDir` set, the persisted state wins on restart. If you changed the API configuration since the file was written, restarting with an edited file applies only the settings listed above; routes, upstreams and policies stay as persisted. Send `SIGHUP` (or `PUT /v1/config`) to make the file the new revision. See [Admin API](admin-api.md#last-known-good-and-restart).
 
 ## Shut down
 

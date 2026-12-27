@@ -47,9 +47,10 @@ impl ReloadService {
                     Ok(config)
                 })();
                 match prepared {
-                    Ok(config) => Ok(hook(config)?),
+                    Ok(config) => Ok(hook(Ok(config))?),
                     Err(error) => {
                         metrics.record_reload(false);
+                        let _ = hook(Err(error.to_string()));
                         Err(error)
                     }
                 }

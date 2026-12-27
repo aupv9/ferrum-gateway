@@ -12,7 +12,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    io::{Read, Write},
+    io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -21,7 +21,7 @@ use std::{
 
 use arc_swap::ArcSwap;
 use ferrum_config::{
-    config_digest, sha256_hex,
+    config_digest,
     tenancy::{
         ComposeContext, ComposeError, Composed, compose, reject_tenant_objects,
         slice_canonical_bytes, split_tenant_objects, strip_tenant_objects,
@@ -29,17 +29,20 @@ use ferrum_config::{
 };
 use ferrum_model::{Config, Tenant, TenantBudgets, TenantSlice};
 use ferrum_tenancy::{
-    Exclusion, MAX_REPORTED_EXCLUSIONS, TenantComposition, TenantRuntimeUsage, TenantUsage,
+    Exclusion, MAX_REPORTED_EXCLUSIONS, ObjectKind, TenantComposition, TenantRuntimeUsage,
+    TenantUsage,
 };
-use openssl::{pkey::PKey, x509::X509};
+use openssl::x509::X509;
 use serde::Serialize;
 
 use crate::{
+    assets::{self, AssetKind, Plan},
     service::{Applied, ConfigManager, ConfigService, ManagerError},
+    startup::take_restart_only,
     tenant_store::{HistoryEntry, SidecarStore, State, TenantEntry},
 };
 
-/// Largest PEM asset a tenant may upload.
+/// Largest asset a tenant may upload.
 pub const MAX_ASSET_BYTES: usize = 1 << 20;
 /// Assets (files) per tenant asset directory.
 pub const MAX_ASSETS: usize = 32;
@@ -230,11 +233,19 @@ pub struct TenantStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AssetInfo {
     pub name: String,
-    pub sha256: String,
+    /// Absent for a file the platform put there that is none of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AssetKind>,
+    /// Not shown for a shared secret (see `assets::public_digest`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub bytes: usize,
     /// Unix seconds, for certificates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_after: Option<i64>,
+    /// A newer upload waits for the other half of its certificate.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +253,8 @@ pub struct AssetWrite {
     pub asset: AssetInfo,
     /// Set when the asset is referenced by the slice and the composed config was republished.
     pub composed_revision: Option<u64>,
+    /// Set when the file is not in service yet, with the reason.
+    pub waiting: Option<String>,
 }
 
 struct Bucket {
@@ -329,7 +342,7 @@ impl TenantService {
             .recover()
             .map_err(|e| TenantError::Unavailable(e.to_string()))?
         {
-            Some(r) => with_admin_of(r.state, initial),
+            Some(r) => with_restart_only_of(r.state, initial),
             None => initial_state(initial)?,
         };
         let composed = compose_state(&state, &asset_root, reserved)?;
@@ -353,7 +366,7 @@ impl TenantService {
             .map_err(|e| TenantError::Unavailable(e.to_string()))?;
         let fresh = recovered.is_none();
         let (mut state, from_backup) = match recovered {
-            Some(r) => (with_admin_of(r.state, &initial), r.from_backup),
+            Some(r) => (with_restart_only_of(r.state, &initial), r.from_backup),
             None => {
                 // No sidecar: start from the recovered composed configuration when it already
                 // is a tenancy configuration, otherwise from the file. The file also wins when
@@ -380,13 +393,13 @@ impl TenantService {
         let reserved = options.reserved;
         let composed = compose_state(&state, &asset_root, &reserved)?;
         state.statuses = composed.statuses;
-        if fresh {
+        if fresh || manager.restart_changed() {
             store
                 .commit(&state)
                 .map_err(|e| TenantError::Unavailable(e.to_string()))?;
         }
         let recovered_digest = config_digest(&manager.current().config);
-        if config_digest(&composed.config) != recovered_digest {
+        if manager.restart_changed() || config_digest(&composed.config) != recovered_digest {
             manager.adopt_startup(composed.config)?;
         }
         Ok(Self {
@@ -888,20 +901,37 @@ impl TenantService {
                 format!("an asset is 1 to {MAX_ASSET_BYTES} bytes"),
             ));
         }
-        if !is_pem(bytes) {
-            return Err(TenantError::invalid(
-                "invalid_asset",
-                "body",
-                "assets must be PEM certificates or private keys",
-            ));
-        }
+        let kind = assets::classify(bytes)
+            .map_err(|message| TenantError::invalid("invalid_asset", "body", message))?;
         let current = self.state.load_full();
-        if !current.tenants.contains_key(tenant) {
-            return Err(TenantError::NotFound);
-        }
+        let entry = current.tenants.get(tenant).ok_or(TenantError::NotFound)?;
         let dir = self.asset_dir(&current, tenant);
-        let (count, total, existing) = dir_usage(&dir, name);
-        let count_after = count + usize::from(existing.is_none());
+        let excluded = |id: &str| {
+            current.statuses.get(tenant).is_some_and(|c| {
+                c.excluded
+                    .iter()
+                    .any(|e| e.kind == ObjectKind::Certificate && e.id == id)
+            })
+        };
+        let pairs = assets::pairs_of(&entry.slice, excluded);
+        let (files, waiting) = match assets::plan(&dir, name, bytes, &pairs) {
+            Plan::Replace(files) => (files, None),
+            Plan::Wait(reason) => {
+                let file = assets::pending_name(name);
+                (BTreeMap::from([(file, bytes.to_vec())]), Some(reason))
+            }
+            Plan::Refuse(message) => {
+                return Err(TenantError::invalid("asset_unusable", "body", message));
+            }
+        };
+        // Files taken from the waiting ones already count, so only the upload is new.
+        let target = if waiting.is_some() {
+            assets::pending_name(name)
+        } else {
+            name.to_owned()
+        };
+        let (count, total, existing) = dir_usage(&dir, &target);
+        let count_after = count + usize::from(existing.is_none() && waiting.is_none());
         let total_after = total - existing.unwrap_or(0) + bytes.len();
         if count_after > MAX_ASSETS || total_after > MAX_ASSET_TOTAL_BYTES {
             return Err(TenantError::invalid(
@@ -912,27 +942,74 @@ impl TenantService {
                 ),
             ));
         }
-        write_private(&dir, name, bytes)
-            .map_err(|e| TenantError::Unavailable(format!("asset write failed: {e}")))?;
-        let asset = describe(name, bytes);
-        let referenced = current
-            .tenants
-            .get(tenant)
-            .is_some_and(|e| slice_references(&e.slice, name));
+        let failed = |e| TenantError::Unavailable(format!("asset write failed: {e}"));
+        let mut asset = describe(name, Some(kind), bytes);
+        if waiting.is_some() {
+            write_private(&dir, &target, bytes).map_err(failed)?;
+            asset.pending = true;
+            return Ok(AssetWrite {
+                asset,
+                composed_revision: None,
+                waiting,
+            });
+        }
+        let referenced = files
+            .keys()
+            .any(|name| slice_references(&entry.slice, name));
+        let previous: Vec<_> = files
+            .keys()
+            .map(|name| (name, assets::read(&dir, name)))
+            .collect();
+        let restore = || {
+            for (name, bytes) in &previous {
+                let _ = match bytes {
+                    Some(bytes) => write_private(&dir, name, bytes),
+                    None => std::fs::remove_file(dir.join(name)),
+                };
+            }
+        };
+        for (name, bytes) in &files {
+            if let Err(e) = write_private(&dir, name, bytes) {
+                restore();
+                return Err(failed(e));
+            }
+        }
         let composed_revision = if referenced {
-            // A replaced certificate or key takes effect only through a new snapshot.
-            Some(self.counted(|reached| {
+            // A replaced file takes effect only through a new snapshot.
+            let committed = Cell::new(false);
+            let outcome = self.counted(|reached| {
                 let next = (*current).clone();
                 let composed = self.compose(&next, None)?;
-                self.commit_and_apply(next, composed, reached)
-                    .map(|a| a.revision)
-            })?)
+                if let Some(lost) = newly_lost(&current, &composed, tenant, &files) {
+                    return Err(TenantError::invalid(
+                        "asset_unusable",
+                        "body",
+                        format!(
+                            "{} {} would no longer be served: {}",
+                            lost.kind.as_str(),
+                            lost.id,
+                            lost.message
+                        ),
+                    ));
+                }
+                let applied = self.commit_and_apply(next, composed, reached);
+                committed.set(reached.get());
+                applied.map(|a| a.revision)
+            });
+            if outcome.is_err() && !committed.get() {
+                restore();
+            }
+            Some(outcome?)
         } else {
             None
         };
+        for name in files.keys() {
+            let _ = std::fs::remove_file(dir.join(assets::pending_name(name)));
+        }
         Ok(AssetWrite {
             asset,
             composed_revision,
+            waiting: None,
         })
     }
 
@@ -952,18 +1029,12 @@ impl TenantService {
                 if !valid_asset_name(&name) {
                     continue;
                 }
-                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                let Some(bytes) = assets::read(&dir, &name) else {
                     continue;
                 };
-                if !meta.is_file() || meta.len() > MAX_ASSET_BYTES as u64 {
-                    continue;
-                }
-                let mut bytes = Vec::new();
-                let read = std::fs::File::open(entry.path())
-                    .and_then(|f| f.take(MAX_ASSET_BYTES as u64).read_to_end(&mut bytes));
-                if read.is_ok() {
-                    out.insert(name.clone(), describe(&name, &bytes));
-                }
+                let mut asset = describe(&name, assets::classify(&bytes).ok(), &bytes);
+                asset.pending = assets::read(&dir, &assets::pending_name(&name)).is_some();
+                out.insert(name, asset);
             }
         }
         Ok(out.into_values().collect())
@@ -987,7 +1058,9 @@ impl TenantService {
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
                 std::fs::remove_file(&path)
-                    .map_err(|e| TenantError::Unavailable(format!("asset delete failed: {e}")))
+                    .map_err(|e| TenantError::Unavailable(format!("asset delete failed: {e}")))?;
+                let _ = std::fs::remove_file(path.with_file_name(assets::pending_name(name)));
+                Ok(())
             }
             _ => Err(TenantError::NotFound),
         }
@@ -1015,10 +1088,12 @@ fn initial_state(source: &Config) -> Result<State, TenantError> {
     Ok(state)
 }
 
-/// A recovered sidecar with the `admin` section the process runs with (see
-/// [`ConfigService::open`]): composing with an older one would be refused as a change to it.
-fn with_admin_of(mut state: State, running: &Config) -> State {
-    state.platform_base.admin.clone_from(&running.admin);
+/// A recovered sidecar with the settings the process reads once at start taken from the file
+/// (see [`ConfigService::open`]): composing with older ones would be refused as a change to them.
+fn with_restart_only_of(mut state: State, file: &Config) -> State {
+    if take_restart_only(&mut state.platform_base, file).changed {
+        state.platform_revision = state.platform_revision.saturating_add(1);
+    }
     state
 }
 
@@ -1052,12 +1127,53 @@ fn sync_tenants(state: &mut State) {
     }
 }
 
-fn is_pem(bytes: &[u8]) -> bool {
-    X509::stack_from_pem(bytes).is_ok_and(|certs| !certs.is_empty())
-        || PKey::private_key_from_pem(bytes).is_ok()
+/// An object of `tenant` that uses one of `files` and is excluded only since they changed. (An
+/// object lost for another reason, such as a certificate that expired meanwhile, is not the
+/// fault of the upload.)
+fn newly_lost(
+    before: &State,
+    after: &Composed,
+    tenant: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Option<Exclusion> {
+    let slice = &before.tenants.get(tenant)?.slice;
+    let uses = |kind: ObjectKind, id: &str| {
+        let object = match kind {
+            ObjectKind::Certificate => slice
+                .certificates
+                .iter()
+                .find(|c| c.id == id)
+                .map(serde_json::to_value),
+            ObjectKind::Route => slice
+                .routes
+                .iter()
+                .find(|r| r.id == id)
+                .map(serde_json::to_value),
+            ObjectKind::Upstream => slice
+                .upstreams
+                .iter()
+                .find(|u| u.id == id)
+                .map(serde_json::to_value),
+            ObjectKind::Slice => None,
+        };
+        object.is_some_and(|o| o.is_ok_and(|o| files.keys().any(|name| mentions(&o, name))))
+    };
+    let known = before.statuses.get(tenant);
+    let excluded = &after.statuses.get(tenant)?.excluded;
+    excluded
+        .iter()
+        .find(|e| {
+            uses(e.kind, &e.id)
+                && !known.is_some_and(|c| {
+                    c.excluded
+                        .iter()
+                        .any(|old| old.kind == e.kind && old.id == e.id)
+                })
+        })
+        .cloned()
 }
 
-fn describe(name: &str, bytes: &[u8]) -> AssetInfo {
+fn describe(name: &str, kind: Option<AssetKind>, bytes: &[u8]) -> AssetInfo {
     let not_after = X509::stack_from_pem(bytes)
         .ok()
         .and_then(|certs| certs.into_iter().next())
@@ -1068,13 +1184,16 @@ fn describe(name: &str, bytes: &[u8]) -> AssetInfo {
         });
     AssetInfo {
         name: name.to_owned(),
-        sha256: sha256_hex(bytes),
+        kind,
+        sha256: assets::public_digest(bytes),
         bytes: bytes.len(),
         not_after,
+        pending: false,
     }
 }
 
-/// `(files, total bytes, size of `replacing` if it exists)` of regular files in `dir`.
+/// `(assets, total bytes, size of `replacing` if it exists)` of the regular files in `dir`.
+/// Files that wait to be put in place count for the bytes only.
 fn dir_usage(dir: &Path, replacing: &str) -> (usize, usize, Option<usize>) {
     let mut count = 0;
     let mut total = 0;
@@ -1088,9 +1207,10 @@ fn dir_usage(dir: &Path, replacing: &str) -> (usize, usize, Option<usize>) {
                 continue;
             }
             let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-            count += 1;
+            let file = entry.file_name();
+            count += usize::from(!file.to_string_lossy().starts_with('.'));
             total += size;
-            if entry.file_name().to_str() == Some(replacing) {
+            if file.to_str() == Some(replacing) {
                 existing = Some(size);
             }
         }
