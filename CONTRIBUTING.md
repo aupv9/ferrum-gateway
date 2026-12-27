@@ -39,6 +39,7 @@ Continuous integration runs these on Linux amd64 and arm64 ([`.github/workflows/
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo check --manifest-path fuzz/Cargo.toml --target-dir target --bins --locked   # the fuzz targets still compile
 cargo test --workspace --all-features --locked
 
 cargo build --workspace --all-features --locked

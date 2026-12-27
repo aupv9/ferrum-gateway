@@ -27,6 +27,10 @@ written back. A crash is written to `fuzz/artifacts/<target>/` (git-ignored) and
 non-zero. Reproduce with `cargo fuzz run -O <target> artifacts/<target>/<file>` inside the image, then
 minimise with `cargo fuzz tmin`. Save a minimised reproducer under `fuzz/regressions/<target>/`.
 
+CI does not fuzz. It only checks that every target compiles (`cargo check --manifest-path fuzz/Cargo.toml
+--locked`), so a change to a product crate that a target uses, or to its dependencies, must update `fuzz/`
+(`fuzz/Cargo.lock` included) in the same pull request.
+
 ## Targets
 
 | Target | Entry points | Input | Properties checked besides "no panic, no OOM, no hang" |
@@ -35,7 +39,7 @@ minimise with `cargo fuzz tmin`. Save a minimised reproducer under `fuzz/regress
 | `tenant_slice` | `parse_slice`, `slice_canonical_bytes`, `compose` (lenient and strict), `verify_composed`, `split_tenant_objects`, `redact_slice` | up to 3 slices split by 0x1E for tenants acme/globex/initech against a fixed 3-tenant platform | slice canonical round trip; compose deterministic; composed config passes `verify_composed` |
 | `router_match` | `RouteIndex::compile`, `find`, `find_request` | `arbitrary`-decoded routes (host, path, method, header and query matches, scope, order) and requests from small pools | every compiled unscoped route is found again by its own host and path |
 | `host_authority` | `normalize_authority`, `parse_route_host`, `dns_name`, `validate_route_path`, `normalize_host_pattern`, tenancy `normalize_host`/`covers`/`claims_overlap`, `TenantId::parse`, `classify_ref`, `Cidr::parse`/`overlaps`, `builtin_denied` | two newline separated strings | normalisation idempotent; `covers` implies overlap; overlap symmetric; CIDR contains its network address |
-| `gwapi_translate` | `translate_class`, `translate_gateway` (with and without delegated tenancy), `lower_grpc_route` | JSON array of Gateway, HTTPRoute, GRPCRoute, Service, EndpointSlice, ReferenceGrant, Namespace, Secret objects | deterministic output; config serialises |
+| `gwapi_translate` | `translate_class`, `translate_gateway` (with and without delegated tenancy, with and without a JWT policy that names every route), `lower_grpc_route` | JSON array of Gateway, HTTPRoute, GRPCRoute, Service, EndpointSlice, ReferenceGrant, Namespace, Secret objects | deterministic output; config serialises; a route the JWT policy names is never emitted without it; without tenancy the policy changes nothing but the authentication |
 | `k8s_contract` | `decode_secret`, `digest`, `asset_id`, then `ferrum_config::parse` of the decoded config | raw map mode, and structured mode that builds a self-consistent gzip Secret so the digest check passes | a self-consistent Secret is accepted unless it hits a size, count or duplicate cap; config bytes unchanged in transit |
 | `jwt_verify` | `JwtVerifier::verify`, `extract_token`, `authenticate`, `KeySet::parse`, `JwksStore::from_bytes` | raw token, JWS header, payload, JWKS (0x1E separated); header and payload are re-encoded and HMAC-signed with the verifier's secret so claim validation is reached | an accepted token has issuer `iss`, a not-expired `exp`, a valid `nbf`, and the required `sub` |
 | `admin_body` | `ferrum_config::parse`, `parse_slice`, `redact_config`, `redact_slice` | arbitrary bytes | redaction idempotent; no URL credentials survive |
@@ -83,6 +87,10 @@ target: **zero product bugs found** in about 27 million executions. Two things t
   highest per-input cost. Treat the three results as valid but with an unexplained scheduling anomaly.
 - Before the campaign, a first `jwt_verify` smoke run crashed on an empty input; that was a bug in the
   harness (verifier built without a JWKS store for non-HMAC algorithms, `NoKeySource`), fixed.
+
+- `gwapi_translate` in this campaign did not enable `GRPCRoute` in its options, so the translator refused every
+  GRPCRoute and only `lower_grpc_route` was covered. Fixed on 2026-12-27, together with the JWT policy checks. The
+  target has had only short runs since then: three of 100 s on x86_64, 180,305 executions, cov 11,409, no finding.
 
 The harness validates itself only by being green; it was not mutation tested, so absence of findings
 shows that these entry points withstood about 10 minutes of coverage-guided input each from the seed
