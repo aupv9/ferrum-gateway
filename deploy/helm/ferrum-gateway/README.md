@@ -14,6 +14,8 @@ helm install ferrum deploy/helm/ferrum-gateway -n ferrum-system --create-namespa
 |---|---|---|
 | `image.repository`, `image.tag`, `image.pullPolicy` | `ghcr.io/aupv9/ferrum-gateway`, empty (`v<appVersion>`), `IfNotPresent` | One image carries `ferrum` and `ferrum-controller`; the default is the image of the chart's own release |
 | `dataPlane.image` | same as `image` | Image of provisioned data planes |
+| `imagePullSecrets` | `[]` | Pull secrets (`[{name: regcred}]`) of the controller, in the release namespace |
+| `dataPlane.imagePullSecrets` | same names as `imagePullSecrets` | `--data-plane-image-pull-secrets`. The Secret must exist in the namespace of every Gateway; the controller does not copy it |
 | `dataPlane.replicas` | 2 | `--default-replicas` (conformance values use 1) |
 | `dataPlane.resources` | requests 25m / 96Mi, no limit | `--data-plane-resources` (JSON, validated; a change rolls every data-plane Deployment). Sizing formula in `values.yaml`. Per-Gateway override is not supported: `GatewayInfrastructure.parametersRef` is rejected (Accepted=False/InvalidParameters), so resources are chart-wide. `--set dataPlane.resources=null` omits the flag (controller built-in default); Helm merges maps, so drop a single default key with e.g. `--set dataPlane.resources.requests.cpu=null` |
 | `replicaCount` | 2 | Controller replicas (leader election via Lease `controller.leaseName`) |
@@ -43,7 +45,7 @@ helm template ferrum deploy/helm/ferrum-gateway -n ferrum-system | kubectl apply
 The data plane runs with `ferrum run --kubernetes-secret` (features `kubernetes`) in the same image. The controller flags used by the
 chart are `--controller-name --class-name --namespace --leader-election --lease-name --data-plane-image --default-replicas
 --metrics-addr --debounce-ms`, plus `--supported-features` and `--data-plane-resources` (both set by the default values) and
-`--tenancy-configmap` (when `tenancy.enabled`), `--rate-limit-policy` (when `distributedRateLimit.enabled`) and `--jwt-policy` (when `jwt.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
+`--data-plane-image-pull-secrets` (when pull secrets are set), `--tenancy-configmap` (when `tenancy.enabled`), `--rate-limit-policy` (when `distributedRateLimit.enabled`) and `--jwt-policy` (when `jwt.enabled`); it serves `/healthz`, `/readyz`, `/metrics` on `--metrics-addr`, which the chart sets to 0.0.0.0:8081 (the
 controller's own default is 0.0.0.0:8080), for kubelet httpGet probes. All flags and values: `docs/book/src/reference/controller.md`.
 
 ## Hardening notes (RBAC, ACK trust, fencing)

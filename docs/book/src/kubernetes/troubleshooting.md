@@ -121,7 +121,7 @@ done
 
 > **Note:** Imported images can disappear later. When a node's disk is nearly full (about 85 percent), the kubelet garbage-collects unused images (`FreeDiskSpaceFailed` events), and a locally imported image that no pod currently uses can be removed. Re-import it and confirm with `crictl images`. In the project's own testing this caused an `ImagePullBackOff` on one node after an apparently successful import.
 
-For a registry image, check `imagePullSecrets` and that the tag exists. The controller and the data planes use the same image unless `dataPlane.image` is set. The data-plane image must be built with `FERRUM_FEATURES=kubernetes`. Otherwise `ferrum run --kubernetes-secret` fails at start with a message that the flags need the `kubernetes` feature, and the pod goes into `CrashLoopBackOff`.
+For a registry image, check that the tag exists. If the registry needs credentials, check that `imagePullSecrets` is set and that the Secret exists in the namespace of the failing pod: a data-plane pod runs in the namespace of its Gateway, not in the release namespace (see [Private registry](helm.md#private-registry)). The controller and the data planes use the same image unless `dataPlane.image` is set. The data-plane image must be built with `FERRUM_FEATURES=kubernetes`. Otherwise `ferrum run --kubernetes-secret` fails at start with a message that the flags need the `kubernetes` feature, and the pod goes into `CrashLoopBackOff`.
 
 ## Data-plane pods are not Ready
 

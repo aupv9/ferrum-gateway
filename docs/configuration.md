@@ -132,9 +132,8 @@ tls:
   material never does.
 - **Rotation caveats**: certificate content is read from the configured paths at each apply; an admin
   rollback restores the exact certificate bytes that were validated for the target revision
-  (`revalidate_retained`, checked by `tests/integration/tls_sni_smoke.py`), not the current file contents. TLS session tickets are keyed per listener at startup and are not rotated
-  with certificates; a client holding a ticket may resume until it expires (restart to
-  invalidate). Routing and certificates are published one after the other (writers are
+  (`revalidate_retained`, checked by `tests/integration/tls_sni_smoke.py`), not the current file contents. TLS sessions and tickets
+  issued before a certificate change are not resumed: those clients do a full handshake. Routing and certificates are published one after the other (writers are
   serialized), so a handshake in that instant may see new routes with the old certificate.
 - **Metrics**: `tls_certificate_expiry_timestamp_seconds{listener}` (earliest leaf `notAfter` per
   HTTPS listener, Unix seconds) and `tls_certificate_reloads_total` (applied changes to a

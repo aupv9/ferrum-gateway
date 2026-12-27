@@ -39,6 +39,7 @@ If every listener of a Gateway is invalid, the controller removes the Deployment
 | Setting | Value |
 |---|---|
 | Image | `--data-plane-image` (chart `dataPlane.image`, default the controller image) |
+| Pull secrets | `--data-plane-image-pull-secrets` (chart `dataPlane.imagePullSecrets`, default the names in `imagePullSecrets`), read from the namespace of the Gateway |
 | Command | the image entrypoint `ferrum` with `run --kubernetes-secret <ns>/<config> --kubernetes-status <ns>/<status>` |
 | Ports | one container port per listener port |
 | Update strategy | `RollingUpdate`, `maxUnavailable: 0`, `maxSurge: 1` |

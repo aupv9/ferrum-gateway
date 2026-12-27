@@ -47,6 +47,9 @@ spec:
             - --leader-election={{ .Values.controller.leaderElection }}
             - --lease-name={{ .Values.controller.leaseName }}
             - --data-plane-image={{ include "ferrum.dataPlaneImage" . }}
+            {{- with include "ferrum.dataPlaneImagePullSecrets" . }}
+            - --data-plane-image-pull-secrets={{ . }}
+            {{- end }}
             - --default-replicas={{ .Values.dataPlane.replicas }}
             {{- if .Values.dataPlane.resources }}
             - --data-plane-resources={{ toJson .Values.dataPlane.resources }}

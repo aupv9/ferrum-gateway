@@ -2,7 +2,7 @@
 
 Ferrum runs on Kubernetes as a Gateway API controller, `ferrum-controller`. You describe traffic with `Gateway`, `HTTPRoute` and `GRPCRoute` resources. The controller turns them into running Ferrum data planes and keeps them current. Read this page to learn what the controller does, what it creates, and how it behaves when something goes wrong.
 
-> **Note:** Ferrum is version 0.1.0 and pre-1.0. The controller passes the Gateway API v1.7.0 conformance suite (see [Conformance and supported features](conformance.md)), but no container image is published yet. You build the image yourself (see [Installing with Helm](helm.md)).
+> **Note:** Ferrum is pre-1.0. The controller passes the Gateway API v1.7.0 conformance suite (see [Conformance and supported features](conformance.md)). The image and the chart are published on `ghcr.io` (see [Installing with Helm](helm.md)).
 
 ## What the controller does
 

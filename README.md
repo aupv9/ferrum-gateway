@@ -60,7 +60,7 @@ Ferrum Gateway is a memory-safe edge proxy for HTTP and gRPC traffic. One binary
 
 ## Status
 
-Ferrum Gateway is **pre-1.0** and has not tagged a release. The feature set above is implemented and tested: 749 Rust tests plus integration, security and tenant suites run in CI on native Linux amd64 and arm64, and the Kubernetes controller passes the Gateway API conformance suite. What is still missing before a stable release: a 72-hour soak, benchmarks on dedicated hosts against an NGINX baseline, and published binaries and signed images. Until then, build from source and evaluate it outside critical paths. See [Roadmap and status](docs/book/src/project/roadmap.md).
+Ferrum Gateway is **pre-1.0**. The current release is [v0.1.0](https://github.com/aupv9/ferrum-gateway/releases/tag/v0.1.0): a signed image and Helm chart on `ghcr.io` and Linux binaries ([installation](docs/book/src/getting-started/installation.md)). The feature set above is implemented and tested: more than 900 Rust tests plus integration, security and tenant suites run in CI on native Linux amd64 and arm64, and the Kubernetes controller passes the Gateway API conformance suite. What is still missing before a stable release: a 72-hour soak and benchmarks on dedicated hosts against an NGINX baseline. Until then, evaluate it outside critical paths. See [Roadmap and status](docs/book/src/project/roadmap.md).
 
 ## Quick start
 

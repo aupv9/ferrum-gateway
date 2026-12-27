@@ -10,7 +10,7 @@ The admin API is off unless the config has an `admin` section ([Configuration re
 |---|---|
 | Listener | Loopback TCP (`admin.bind`) or a unix socket (`admin.unixSocket`, mode 0600). A non-loopback bind requires `admin.mtls`. |
 | Credentials | `Authorization: Bearer <token>`, where the token is the content of `admin.authTokenFile` (32 to 4096 bytes, owner-only). There are no default credentials. |
-| mTLS | With `admin.mtls`, the client certificate maps to a role through `identities`: `write` (everything) or `readOnly` (GET endpoints and `config:validate`). The bearer token is still required. A verified certificate without an identity entry gets 403. |
+| mTLS | With `admin.mtls`, the client certificate maps to a role through `identities`: `write` (everything) or `readOnly` (`GET` endpoints only, not `config:validate`). The bearer token is still required. A verified certificate without an identity entry gets 403. |
 | Unauthenticated paths | `/healthz` and `/readyz` only. Every other path, including unknown ones, needs the token (so route existence is not leaked). |
 | Bodies | `application/json`, or `application/yaml`, `application/x-yaml`, `text/yaml`. No `Content-Type` means JSON. Anything else is 415. Default body cap 1 MiB (`admin.maxBodyBytes`, at most 16 MiB). |
 | Limits | At most 64 concurrent connections, 5 s to send headers, 60 s per connection. |

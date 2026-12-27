@@ -7,7 +7,7 @@ Ferrum is version 0.1.0 and pre-1.0. The checklist ends with [known limitations]
 ## Topology
 
 - [ ] **Run at least two replicas.** The project makes no availability promise for a single instance. Put them behind a load balancer or a Kubernetes Service. The Helm chart defaults to 2 data-plane replicas and 2 controller replicas and ships a PodDisruptionBudget.
-- [ ] **Remember that state is per process.** Rate limits, retry budgets, circuit breakers and health state are local to each replica. With N replicas a `requestsPerSecond: 100` limit admits up to about N times 100 requests per second in total.
+- [ ] **Remember that state is per process.** Local rate limits, retry budgets, circuit breakers and health state are local to each replica. With N replicas a `requestsPerSecond: 100` limit admits up to about N times 100 requests per second in total. A [distributed rate limit](../guide/distributed-rate-limiting.md) (pilot) is the exception: it is shared through Redis.
 - [ ] **Keep every replica on the same configuration.** In standalone mode there is no distribution layer: apply the same file (or the same admin API call) to every instance. On Kubernetes the controller does this for you through a per-Gateway Secret; see [Data-plane provisioning](../kubernetes/data-plane.md).
 - [ ] **Roll the controller and its data planes from the same image tag.** The controller emits fields that an older data-plane image rejects as unknown. The Helm chart does this for you.
 

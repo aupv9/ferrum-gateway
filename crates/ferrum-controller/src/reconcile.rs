@@ -95,6 +95,8 @@ impl From<StatusError> for ReconcileError {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub image: String,
+    /// Pull Secrets of the data-plane pods (`--data-plane-image-pull-secrets`).
+    pub image_pull_secrets: Vec<String>,
     pub replicas: i32,
     pub service_type: String,
     /// Operator-configured data-plane resources (`--data-plane-resources`, already validated by
@@ -994,6 +996,7 @@ impl Reconciler {
                 gw,
                 gw_uid: uid,
                 image: &self.settings.image,
+                image_pull_secrets: &self.settings.image_pull_secrets,
                 replicas: self.settings.replicas,
                 service_type: &self.settings.service_type,
                 listener_hash: &outcome.listener_hash,
@@ -2054,6 +2057,7 @@ mod tests {
             },
             Settings {
                 image: "ferrum:test".into(),
+                image_pull_secrets: vec![],
                 replicas: 2,
                 service_type: "ClusterIP".into(),
                 data_plane_resources: None,
@@ -4016,6 +4020,32 @@ mod tests {
         assert_eq!(
             published_objects(&h),
             ["bulk", "a", "b"].map(String::from).into()
+        );
+    }
+
+    #[tokio::test]
+    async fn fr16_image_pull_secrets_reach_the_data_plane_pods() {
+        let mut h = start();
+        let pod_spec = |h: &H| {
+            let dep = h
+                .api
+                .peek(Kind::Deployment, Some(NS), &h.names.deployment)
+                .unwrap_or_default();
+            dep["spec"]["template"]["spec"].clone()
+        };
+        h.rec.reconcile_gateway(&gw_key()).await.expect("default");
+        assert!(
+            pod_spec(&h).get("imagePullSecrets").is_none(),
+            "an upgrade must not roll the pods of an installation without pull Secrets"
+        );
+        h.rec.settings.image_pull_secrets = vec!["regcred".into(), "second".into()];
+        h.rec
+            .reconcile_gateway(&gw_key())
+            .await
+            .expect("configured");
+        assert_eq!(
+            pod_spec(&h)["imagePullSecrets"],
+            json!([{"name": "regcred"}, {"name": "second"}])
         );
     }
 
