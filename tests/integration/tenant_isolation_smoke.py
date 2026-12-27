@@ -186,7 +186,8 @@ def main(binary):
         r.check(all(f.result(timeout=15)[0] == 200 for f in held), "held requests complete after release")
         pool.shutdown()
         eventually(lambda: s.serve("acme.test", "/app")[0] == 200, "acme recovers after release")
-        r.check(tenant_view(s, "acme", "/status")[1]["runtime"]["inFlight"] == 0, "in-flight returns to zero")
+        # The slot is freed just after the client has the whole response, so a single read can still see it taken.
+        eventually(lambda: tenant_view(s, "acme", "/status")[1]["runtime"]["inFlight"] == 0, "in-flight returns to zero")
 
         # ---- budgets: rate (429) ---------------------------------------------------------
         s.slice("initech", slice_for([upstream("ui", one)], [route("app", "initech.test", "/app", "ui")]))
