@@ -1054,15 +1054,20 @@ async fn new_connections_enable_tcp_keepalive() {
     assert!(on, "SO_KEEPALIVE");
     // On Linux the idle socket's pending timer is the keepalive timer, due within
     // `TCP_KEEPIDLE` (the system default would be two hours). Fields of `/proc/net/tcp`:
-    // `local_address`, ..., `tr:tm->when` in USER_HZ (100) ticks.
+    // `local_address`, `rem_address`, ..., `tr:tm->when` in USER_HZ (100) ticks. The local port
+    // alone does not name the socket: a closed connection to another server may have had the same
+    // one, and stays in the table for a minute (TIME_WAIT).
     #[cfg(target_os = "linux")]
     if std::fs::metadata("/proc/net/tcp").is_ok() {
-        let local = format!("0100007F:{port:04X}");
+        let ends = [
+            format!("0100007F:{port:04X}"),
+            format!("0100007F:{:04X}", server.addr.port()),
+        ];
         let timer = || {
             let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
             let line = table
                 .lines()
-                .find(|l| l.split_whitespace().nth(1) == Some(local.as_str()))
+                .find(|l| l.split_whitespace().skip(1).take(2).eq(ends.iter()))
                 .expect("socket listed")
                 .to_owned();
             let field = line.split_whitespace().nth(5).unwrap().to_owned();
